@@ -16,8 +16,8 @@ restore encrypted wallet backups and contacts on another device.
 
 | Contract | What it does |
 | --- | --- |
-| [**Token (ERC-20)**](evm/token/evm/src/FortisNetToken.sol) | Implements FortisNet Token (XFN) with six decimals. Tracks cross-chain burns and mints and limits supply to two billion XFN per deployment. |
-| [**WalletRegistry (EVM)**](evm/wallet_registry/src/WalletRegistry.sol) | Stores encrypted wallet backups and contacts separately. Each update requires an EIP-712 signature and a WOTS+ signature. |
+| [**Token (ERC-20)**](token/evm/src/FortisNetToken.sol) | Implements FortisNet Token (XFN) with six decimals. Tracks cross-chain burns and mints and limits supply to two billion XFN per deployment. |
+| [**WalletRegistry (EVM)**](wallet_registry/src/WalletRegistry.sol) | Stores encrypted wallet backups and contacts separately. Each update requires an EIP-712 signature and a WOTS+ signature. |
 
 ## Build and test
 
@@ -26,8 +26,8 @@ repository root. Both projects include their test dependencies.
 
 ```sh
 # Token (ERC-20)
-(cd evm/token/evm && forge build && forge test -vv)
+(cd token/evm && forge build && forge test -vv)
 
 # WalletRegistry (EVM)
-(cd evm/wallet_registry && forge build && forge test -vv)
+(cd wallet_registry && forge build && forge test -vv)
 ```

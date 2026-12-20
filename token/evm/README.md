@@ -1,6 +1,6 @@
 # FortisNet Token
 
-[All FortisNet contracts](../../../README.md)
+[All FortisNet contracts](../../README.md)
 
 ```text
 src/ChainTypes.sol          Chain-type constants (EVM, RAW32, TAGGED20), each the layout of accounts
@@ -767,7 +767,7 @@ without a live network or signing credentials.
 ## Build and test
 
 ```bash
-cd evm/token/evm
+cd token/evm
 forge build
 forge test -vv
 ```

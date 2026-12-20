@@ -79,7 +79,7 @@ function spawnSync(command, args, options = {}) {
   }
   if (command === 'cast' || command === 'forge') {
     opts.cwd = project;
-    for (const dir of [project, path.resolve(project, '../../..')]) {
+    for (const dir of [project, path.resolve(project, '../..')]) {
       if (fs.existsSync(path.join(dir, '.env'))) throw new Error('Move root .env settings to deploy/.env before running Foundry.');
     }
     if (argv.includes('--private-key') || argv.includes('--password')) throw new Error('Raw credentials are forbidden.');

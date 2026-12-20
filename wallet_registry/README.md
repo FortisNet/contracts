@@ -113,7 +113,7 @@ project’s copy of [forge-std](../token/evm/lib/forge-std/) through the
 `lib/forge-std` symlink. From the repository root, run
 
 ```sh
-cd evm/wallet_registry
+cd wallet_registry
 forge build
 forge test -vv
 ```
