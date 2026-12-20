@@ -1,0 +1,12 @@
+# Foundry build artifacts
+out/
+cache/
+broadcast/
+
+# Use the shared forge-std checkout for tests.
+lib/*
+
+# Secrets
+.env
+
+!lib/forge-std

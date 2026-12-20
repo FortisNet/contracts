@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>XFN Cross-Chain Transfer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+html { color-scheme: light; }
+body { margin: 0; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+
+:root {
+  --bg: #F3F5F8;
+  --surface: #FFFFFF;
+  --ink: #141B24;
+  --muted: #5A6675;
+  --rule: #D6DCE4;
+  --soft: #E9EDF2;
+  --chain-a: #2E4DC2;
+  --chain-a-tint: #ECF0FC;
+  --chain-b: #0A7C70;
+  --chain-b-tint: #E4F3F1;
+  --alert: #B5302A;
+  --alert-tint: #FBE9E7;
+  --warn: #946000;
+  --warn-tint: #FAF0DA;
+  --ok: #2D7A38;
+  --code-bg: #ECEFF4;
+  --display: 'IBM Plex Sans Condensed', 'Arial Narrow', 'Helvetica Neue', Arial, sans-serif;
+  --body: 'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0E131A;
+    --surface: #151C25;
+    --ink: #E3E8EE;
+    --muted: #97A2B2;
+    --rule: #2A3441;
+    --soft: #1C2531;
+    --chain-a: #8FA3F7;
+    --chain-a-tint: #19223D;
+    --chain-b: #47C8B6;
+    --chain-b-tint: #0F2E2B;
+    --alert: #F17C6E;
+    --alert-tint: #3A1D1A;
+    --warn: #E4AF55;
+    --warn-tint: #342712;
+    --ok: #6FC97C;
+    --code-bg: #1C2531;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0E131A;
+  --surface: #151C25;
+  --ink: #E3E8EE;
+  --muted: #97A2B2;
+  --rule: #2A3441;
+  --soft: #1C2531;
+  --chain-a: #8FA3F7;
+  --chain-a-tint: #19223D;
+  --chain-b: #47C8B6;
+  --chain-b-tint: #0F2E2B;
+  --alert: #F17C6E;
+  --alert-tint: #3A1D1A;
+  --warn: #E4AF55;
+  --warn-tint: #342712;
+  --ok: #6FC97C;
+  --code-bg: #1C2531;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 15.5px;
+  line-height: 1.6;
+  padding-inline: 20px;
+  padding-block: 40px 72px;
+}
+.page { max-width: 1000px; margin: 0 auto; display: grid; gap: 56px; }
+header { display: grid; gap: 14px; }
+.eyebrow {
+  font-family: var(--mono); font-size: 12.5px; letter-spacing: .04em; color: var(--muted);
+  text-transform: uppercase;
+}
+h1, h2, h3 { font-family: var(--display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(34px, 5vw, 46px); font-weight: 600; letter-spacing: -.01em; }
+h2 { font-size: 27px; font-weight: 600; }
+h3 { font-size: 19px; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+.lede { font-size: 17.5px; max-width: 64ch; }
+section { display: grid; gap: 18px; }
+section > .intro { color: var(--ink); }
+code, .mono { font-family: var(--mono); font-size: .88em; }
+p code, li code, td code {
+  background: var(--code-bg); border-radius: 4px; padding: .05em .35em; white-space: nowrap;
+}
+a { color: var(--chain-a); }
+
+.verdict {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1px;
+  background: var(--rule); border: 1px solid var(--rule); border-radius: 10px; overflow: hidden;
+}
+.verdict > div { background: var(--surface); padding: 16px 18px; display: grid; gap: 4px; align-content: start; }
+.verdict .k { font-family: var(--mono); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.verdict .v { font-family: var(--display); font-size: 21px; font-weight: 600; }
+.verdict .v.good { color: var(--ok); }
+.verdict .v.bad { color: var(--alert); }
+.verdict .d { color: var(--muted); font-size: 14px; }
+
+figure { margin: 0; display: grid; gap: 10px; }
+.fig-frame {
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 10px;
+  overflow-x: auto; padding: 14px;
+}
+.fig-frame svg { display: block; width: 100%; min-width: 760px; height: auto; }
+figcaption { color: var(--muted); font-size: 14px; max-width: 80ch; }
+figcaption b { color: var(--ink); font-weight: 600; }
+
+/* diagram vocabulary */
+.dg { color: var(--ink); font-family: var(--body); }
+.dg text { fill: currentColor; font-size: 13px; }
+.dg .title { font-weight: 600; font-size: 13.5px; }
+.dg .sm { font-size: 11px; fill: var(--muted); }
+.dg .cap { font-size: 10.5px; fill: var(--muted); letter-spacing: .07em; font-family: var(--mono); }
+.dg .code { font-family: var(--mono); font-size: 12px; }
+.dg .code-sm { font-family: var(--mono); font-size: 11px; }
+.dg .box { fill: var(--surface); stroke: currentColor; stroke-width: 1.25; }
+.dg .chip { fill: var(--soft); stroke: var(--rule); stroke-width: 1; }
+.dg .chip-alert { fill: var(--alert-tint); stroke: var(--alert); stroke-width: 1.25; }
+.dg .frame-a { fill: var(--chain-a-tint); stroke: var(--chain-a); stroke-width: 1.25; }
+.dg .frame-b { fill: var(--chain-b-tint); stroke: var(--chain-b); stroke-width: 1.25; }
+.dg .box-a { fill: var(--surface); stroke: var(--chain-a); stroke-width: 1.25; }
+.dg .box-b { fill: var(--surface); stroke: var(--chain-b); stroke-width: 1.25; }
+.dg .pill-a { fill: var(--chain-a-tint); stroke: var(--chain-a); stroke-width: 1; }
+.dg .pill-b { fill: var(--chain-b-tint); stroke: var(--chain-b); stroke-width: 1; }
+.dg .t-a { fill: var(--chain-a); }
+.dg .t-b { fill: var(--chain-b); }
+.dg .t-alert { fill: var(--alert); }
+.dg .line { stroke: currentColor; stroke-width: 1.25; fill: none; }
+.dg .line-muted { stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 4; fill: none; }
+.dg .line-alert { stroke: var(--alert); stroke-width: 1.4; stroke-dasharray: 4 3; fill: none; }
+.dg .life { stroke: var(--rule); stroke-width: 1.5; stroke-dasharray: 3 5; }
+.dg .life-a { stroke: var(--chain-a); stroke-opacity: .45; stroke-width: 1.5; stroke-dasharray: 3 5; }
+.dg .life-b { stroke: var(--chain-b); stroke-opacity: .45; stroke-width: 1.5; stroke-dasharray: 3 5; }
+.dg .fill-ink { fill: currentColor; }
+.dg .fill-muted { fill: var(--muted); }
+.dg .fill-alert { fill: var(--alert); }
+.dg .zone-ok { fill: var(--soft); stroke: var(--muted); stroke-width: 1; }
+.dg .zone-alert { fill: var(--alert-tint); stroke: var(--alert); stroke-width: 1.25; }
+.dg .tag rect { fill: var(--alert); }
+.dg .tag text { fill: var(--surface); font-family: var(--mono); font-size: 10.5px; font-weight: 500; }
+
+/* tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 11px 14px; border-bottom: 1px solid var(--rule); }
+tr:last-child td { border-bottom: 0; }
+th {
+  font-family: var(--mono); font-size: 11.5px; font-weight: 500; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--muted); background: var(--soft);
+}
+td.id { font-family: var(--mono); font-weight: 500; white-space: nowrap; }
+td.where { font-family: var(--mono); font-size: 12px; color: var(--muted); width: 26%; }
+td.where span { display: block; overflow-wrap: anywhere; }
+.findings td:nth-child(3) { min-width: 340px; }
+.findings .fix { display: block; margin-top: 8px; color: var(--muted); }
+.findings .fix b { color: var(--ink); font-weight: 600; }
+.sev {
+  display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 500; letter-spacing: .05em;
+  text-transform: uppercase; padding: 2px 8px; border-radius: 999px; border: 1px solid; white-space: nowrap;
+}
+.sev.high { color: var(--alert); background: var(--alert-tint); border-color: var(--alert); }
+.sev.medium { color: var(--warn); background: var(--warn-tint); border-color: var(--warn); }
+.sev.low { color: var(--muted); background: var(--soft); border-color: var(--rule); }
+.sev.info { color: var(--muted); background: transparent; border-color: var(--rule); }
+.pinned { font-family: var(--mono); font-size: 12px; color: var(--ok); white-space: nowrap; }
+.unpinned { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+td strong { font-weight: 600; }
+
+.checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; max-width: 80ch; }
+.checks li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; }
+.checks li::before {
+  content: "✓"; color: var(--ok); font-weight: 600; font-family: var(--mono);
+}
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; align-items: start; }
+.defect { display: grid; gap: 12px; }
+.defect-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; }
+pre {
+  margin: 0; background: var(--code-bg); border-radius: 8px; padding: 14px 16px; overflow-x: auto;
+  font-family: var(--mono); font-size: 13px; line-height: 1.55;
+}
+.note { color: var(--muted); font-size: 14px; max-width: 80ch; }
+footer { color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--rule); padding-top: 18px; }
+@media (max-width: 560px) {
+  body { font-size: 15px; padding-block: 28px 56px; }
+  .page { gap: 44px; }
+}
+
+/* journey page additions */
+.dg .lane-plain { fill: var(--surface); }
+.dg .lane-soft { fill: var(--soft); }
+.dg .lane-a { fill: var(--chain-a-tint); }
+.dg .lane-b { fill: var(--chain-b-tint); }
+.dg .rule { stroke: var(--rule); stroke-width: 1; }
+.dg .band { fill: var(--soft); fill-opacity: .6; }
+.dg .sep { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 4; }
+.dg .sep-bg { fill: var(--surface); }
+.dg .badge circle { fill: currentColor; }
+.dg .badge text { fill: var(--surface); font-family: var(--mono); font-size: 10.5px; font-weight: 500; }
+.dg .box-abort { fill: var(--surface); stroke: var(--muted); stroke-width: 1.25; stroke-dasharray: 5 3; }
+.dg .zone-warn { fill: var(--warn-tint); stroke: var(--warn); stroke-width: 1; }
+.dg .zone-fade { fill: var(--soft); stroke: var(--rule); stroke-width: 1; }
+.steps-table td:nth-child(1) { white-space: nowrap; }
+.steps-table td:nth-child(2) { min-width: 220px; }
+.steps-table td:nth-child(3) { min-width: 260px; }
+.steps-table td:nth-child(4) { min-width: 280px; }
+ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 12px; max-width: 70ch; }
+ol.steps li { counter-increment: step; position: relative; padding-left: 36px; }
+ol.steps li::before {
+  content: counter(step); position: absolute; left: 0; top: 1px;
+  font-family: var(--mono); font-size: 12px; font-weight: 500;
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--ink); color: var(--surface);
+}
+ol.steps li b { font-weight: 600; }
+.aside { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; display: grid; gap: 10px; }
+.aside p { font-size: 14.5px; }
+ul.plain { margin: 0; padding-left: 18px; display: grid; gap: 9px; max-width: 70ch; }
+ul.plain li b { font-weight: 600; }
+.failures-table td:nth-child(1) { min-width: 200px; }
+.failures-table td:nth-child(2), .failures-table td:nth-child(3) { min-width: 260px; }
+td .note { display: block; font-size: 12.5px; margin-top: 2px; font-weight: 400; }
+#failures h3 { margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <div class="eyebrow">XFN · InterledgerBridge v2 · chain A to chain B</div>
+  <h1>Moving XFN between chains</h1>
+  <p class="lede">A transfer is locked on the source chain, registered on the destination, burned on the source, and minted on the destination. The user acts twice: to lock, and to reveal the secret that allows the burn. The oracle does everything in between, and every step it takes needs signatures from validators who check both chains themselves. The contracts refuse anything that doesn't match. B to A is the same journey with the chains swapped.</p>
+</header>
+
+<section id="overview">
+  <h2>Who acts, and when</h2>
+  <p>Seven steps from left to right. Each box sits in the lane of whoever acts, and each arrow shows the state it leaves on a chain. Every oracle step waits until the step before it is final on its chain.</p>
+  <figure>
+    <div class="fig-frame">
+      <svg class="dg" viewBox="0 0 1000 400" role="img" aria-label="Swimlane of a transfer from chain A to chain B. 1: the user locks, leaving the deposit Locked on chain A. 2: the oracle registers on chain B, opening the registry AwaitingBurn. 3: the oracle marks the deposit Processing on chain A. 4: the user reveals the secret to the oracle. 5: the oracle burns on chain A. 6: the oracle mints on chain B. 7: the recipient receives the tokens on chain B.">
+        <defs>
+          <marker id="o-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fill-ink"/></marker>
+        </defs>
+        <!-- lanes -->
+        <rect x="0" y="30" width="1000" height="90" class="lane-plain"/>
+        <rect x="0" y="120" width="1000" height="90" class="lane-soft"/>
+        <rect x="0" y="210" width="1000" height="90" class="lane-a"/>
+        <rect x="0" y="300" width="1000" height="90" class="lane-b"/>
+        <line x1="0" y1="120" x2="1000" y2="120" class="rule"/>
+        <line x1="0" y1="210" x2="1000" y2="210" class="rule"/>
+        <line x1="0" y1="300" x2="1000" y2="300" class="rule"/>
+        <text x="12" y="70" class="title">User</text>
+        <text x="12" y="87" class="sm">wallet and app</text>
+        <text x="12" y="160" class="title">Oracle</text>
+        <text x="12" y="177" class="sm">relayer, validators</text>
+        <text x="12" y="250" class="title t-a">Chain A</text>
+        <text x="12" y="267" class="sm">token and bridge</text>
+        <text x="12" y="340" class="title t-b">Chain B</text>
+        <text x="12" y="357" class="sm">bridge and token</text>
+        <line x1="126" y1="16" x2="988" y2="16" class="line-muted" marker-end="url(#o-m)"/>
+        <text x="126" y="11" class="sm">time</text>
+        <defs>
+          <marker id="o-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fill-muted"/></marker>
+        </defs>
+
+        <!-- 1 lock -->
+        <rect x="126" y="45" width="112" height="60" rx="6" class="box"/>
+        <text x="182" y="67" text-anchor="middle" class="title">Lock</text>
+        <text x="182" y="83" text-anchor="middle" class="code-sm">lockForBridge</text>
+        <text x="182" y="97" text-anchor="middle" class="sm">after approve</text>
+        <line x1="182" y1="105" x2="182" y2="223" class="line" marker-end="url(#o-a)"/>
+        <rect x="126" y="225" width="112" height="60" rx="6" class="box-a"/>
+        <text x="182" y="247" text-anchor="middle" class="title t-a">Locked</text>
+        <text x="182" y="263" text-anchor="middle" class="code-sm">TransferLocked</text>
+        <text x="182" y="277" text-anchor="middle" class="sm">tokens in escrow</text>
+        <!-- 2 register -->
+        <rect x="250" y="135" width="112" height="60" rx="6" class="box"/>
+        <text x="306" y="157" text-anchor="middle" class="title">Register on B</text>
+        <text x="306" y="173" text-anchor="middle" class="code-sm">registerTransfer</text>
+        <text x="306" y="187" text-anchor="middle" class="sm">LOCK_FINALIZED · A</text>
+        <line x1="306" y1="195" x2="306" y2="313" class="line" marker-end="url(#o-a)"/>
+        <rect x="250" y="315" width="112" height="60" rx="6" class="box-b"/>
+        <text x="306" y="337" text-anchor="middle" class="title t-b">AwaitingBurn</text>
+        <text x="306" y="353" text-anchor="middle" class="code-sm" style="font-size:10px">TransferRegistered</text>
+        <text x="306" y="367" text-anchor="middle" class="sm">registry open</text>
+        <!-- 3 process -->
+        <rect x="374" y="135" width="112" height="60" rx="6" class="box"/>
+        <text x="430" y="157" text-anchor="middle" class="title">Process on A</text>
+        <text x="430" y="173" text-anchor="middle" class="code-sm">markProcessing</text>
+        <text x="430" y="187" text-anchor="middle" class="sm">REGISTRY_FINALIZED · A</text>
+        <line x1="430" y1="195" x2="430" y2="223" class="line" marker-end="url(#o-a)"/>
+        <rect x="374" y="225" width="112" height="60" rx="6" class="box-a"/>
+        <text x="430" y="247" text-anchor="middle" class="title t-a">Processing</text>
+        <text x="430" y="263" text-anchor="middle" class="code-sm" style="font-size:10px">TransferProcessing</text>
+        <text x="430" y="277" text-anchor="middle" class="sm">refund closed</text>
+        <!-- 4 reveal -->
+        <rect x="498" y="45" width="112" height="60" rx="6" class="box"/>
+        <text x="554" y="67" text-anchor="middle" class="title">Reveal secret</text>
+        <text x="554" y="83" text-anchor="middle" class="code-sm">POST /preimage</text>
+        <text x="554" y="97" text-anchor="middle" class="sm">after checking A and B</text>
+        <line x1="554" y1="105" x2="554" y2="133" class="line" marker-end="url(#o-a)"/>
+        <rect x="498" y="135" width="112" height="60" rx="6" class="chip"/>
+        <text x="554" y="160" text-anchor="middle" class="title" style="font-size:12.5px">secret held</text>
+        <text x="554" y="177" text-anchor="middle" class="sm">never shown publicly</text>
+        <!-- 5 burn -->
+        <rect x="622" y="135" width="112" height="60" rx="6" class="box"/>
+        <text x="678" y="157" text-anchor="middle" class="title">Burn on A</text>
+        <text x="678" y="173" text-anchor="middle" class="code-sm">burnTransfer</text>
+        <text x="678" y="187" text-anchor="middle" class="sm">AUTHORIZE_BURN · B</text>
+        <line x1="678" y1="195" x2="678" y2="223" class="line" marker-end="url(#o-a)"/>
+        <rect x="622" y="225" width="112" height="60" rx="6" class="box-a"/>
+        <text x="678" y="247" text-anchor="middle" class="title t-a">Burned</text>
+        <text x="678" y="263" text-anchor="middle" class="code-sm">BridgeBurn</text>
+        <text x="678" y="277" text-anchor="middle" class="sm">supply A − amount</text>
+        <!-- 6 mint -->
+        <rect x="746" y="135" width="112" height="60" rx="6" class="box"/>
+        <text x="802" y="157" text-anchor="middle" class="title">Mint on B</text>
+        <text x="802" y="173" text-anchor="middle" class="code-sm">mintFromBurn</text>
+        <text x="802" y="187" text-anchor="middle" class="sm">BURN_FINALIZED · A + B</text>
+        <line x1="802" y1="195" x2="802" y2="313" class="line" marker-end="url(#o-a)"/>
+        <rect x="746" y="315" width="112" height="60" rx="6" class="box-b"/>
+        <text x="802" y="337" text-anchor="middle" class="title t-b">Minted</text>
+        <text x="802" y="353" text-anchor="middle" class="code-sm">BridgeMint</text>
+        <text x="802" y="367" text-anchor="middle" class="sm">supply B + amount</text>
+        <!-- 7 receive -->
+        <rect x="870" y="45" width="112" height="60" rx="6" class="box"/>
+        <text x="926" y="67" text-anchor="middle" class="title">Receive</text>
+        <text x="926" y="83" text-anchor="middle" class="code-sm">recipient on B</text>
+        <text x="926" y="97" text-anchor="middle" class="sm">net of the bridge fee</text>
+        <rect x="870" y="315" width="112" height="60" rx="6" class="chip"/>
+        <text x="926" y="340" text-anchor="middle" class="code-sm">Transfer</text>
+        <text x="926" y="357" text-anchor="middle" class="sm">0 → recipient</text>
+        <line x1="926" y1="315" x2="926" y2="107" class="line" marker-end="url(#o-a)"/>
+        <!-- step numbers -->
+        <g class="badge"><circle cx="126" cy="45" r="9"/><text x="126" y="49" text-anchor="middle">1</text></g>
+        <g class="badge"><circle cx="250" cy="135" r="9"/><text x="250" y="139" text-anchor="middle">2</text></g>
+        <g class="badge"><circle cx="374" cy="135" r="9"/><text x="374" y="139" text-anchor="middle">3</text></g>
+        <g class="badge"><circle cx="498" cy="45" r="9"/><text x="498" y="49" text-anchor="middle">4</text></g>
+        <g class="badge"><circle cx="622" cy="135" r="9"/><text x="622" y="139" text-anchor="middle">5</text></g>
+        <g class="badge"><circle cx="746" cy="135" r="9"/><text x="746" y="139" text-anchor="middle">6</text></g>
+        <g class="badge"><circle cx="870" cy="45" r="9"/><text x="870" y="49" text-anchor="middle">7</text></g>
+      </svg>
+    </div>
+    <figcaption><b>Only steps 1 and 4 need the user.</b> Steps 2, 3, 5 and 6 are the oracle's. Each needs a certificate signed by the validator groups named in its box. Each group supplies exactly its quorum, and each validator re-reads the chains itself before signing. Step 6 has no deadline. Once the burn has happened, the mint is retried until it lands.</figcaption>
+  </figure>
+
+  <div class="table-wrap">
+    <table class="steps-table">
+      <thead><tr><th>Step</th><th>User</th><th>Oracle</th><th>Contracts</th></tr></thead>
+      <tbody>
+        <tr><td class="id">1 Lock</td>
+          <td>Approves Bridge A for the amount. Creates a random 32-byte secret and calls <code>lockForBridge</code> with the recipient on B, the amount, both minimums, <code>sha256(secret)</code> and the two deadlines. Keeps the secret and the transfer ID.</td>
+          <td>Indexes <code>TransferLocked</code> once its block is final on A.</td>
+          <td>Bridge A pulls the tokens, measures what arrived and commits the whole transfer under its ID as <code>Locked</code>. Token A logs the transfer into escrow.</td></tr>
+        <tr><td class="id">2 Register on B</td>
+          <td>Waits.</td>
+          <td>Asks group A for <code>LOCK_FINALIZED</code>. Each validator finds the lock at its own finalized head and checks the route, the deadline policy and the recipient. The relayer sends <code>registerTransfer</code> to B.</td>
+          <td>Bridge B checks that the transfer comes from its counterpart and is addressed to it, that <code>refundAfter</code> is still ahead, and the group-A certificate. It opens the registry as <code>AwaitingBurn</code>.</td></tr>
+        <tr><td class="id">3 Process on A</td>
+          <td>Waits.</td>
+          <td>Once the registration is final on B, asks group A for <code>REGISTRY_FINALIZED</code> and sends <code>markProcessing</code> to A.</td>
+          <td>Bridge A checks the deposit is <code>Locked</code>, the time is before <code>refundAfter</code>, and the certificate. It moves to <code>Processing</code> and stores the registry receipt hash. The ordinary refund is now closed.</td></tr>
+        <tr><td class="id">4 Reveal</td>
+          <td>Checks that A shows <code>Processing</code> and B shows <code>AwaitingBurn</code>, then reveals the secret, at least 2 minutes before <code>burnBefore</code>.</td>
+          <td>Accepts the secret only if it hashes to the hashlock and the deposit is indexed as <code>Processing</code>. It never returns the secret from its public API.</td>
+          <td>Nothing on chain.</td></tr>
+        <tr><td class="id">5 Burn on A</td>
+          <td>Waits.</td>
+          <td>Asks group B for <code>AUTHORIZE_BURN</code>. Group B reads the deposit and the registry at both finalized heads. The relayer sends <code>burnTransfer(id, secret)</code>.</td>
+          <td>Bridge A checks <code>Processing</code>, that the time is before <code>burnBefore</code>, <code>sha256(secret)</code> and the group-B certificate bound to the stored registry receipt. Then Token A burns the escrow and logs <code>BridgeBurn</code>.</td></tr>
+        <tr><td class="id">6 Mint on B</td>
+          <td>Waits.</td>
+          <td>Once the burn is final on A, asks both groups for <code>BURN_FINALIZED</code> and sends <code>mintFromBurn</code>. If the mint reverts (bridge minting paused, over the per-mint limit, fee too high, cap reached), it retries with backoff.</td>
+          <td>Bridge B checks the registry is <code>AwaitingBurn</code> and has both groups' signatures. Token B then checks its minter role, bridge-mint pause, per-mint limit, that this source burn was never minted, the fee against <code>minimumRecipientAmount</code>, and the cap. It mints net to the recipient and the fee to the treasury.</td></tr>
+        <tr><td class="id">7 Done</td>
+          <td>The recipient holds the tokens on B.</td>
+          <td>Reconciliation pairs <code>BridgeBurn</code> on A with <code>BridgeMint</code> on B by transfer ID.</td>
+          <td>Supply on A fell by the amount and supply on B rose by it, so the global supply is unchanged.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="sequence">
+  <h2>Every call, in order</h2>
+  <p>The same journey at the level of contract calls and oracle requests. Shaded bands are the five phases. Dashed lines between them are finality waits, where nothing moves until a chain has finalized the step before.</p>
+  <figure>
+    <div class="fig-frame">
+      <svg class="dg" viewBox="0 0 1000 1135" role="img" aria-label="Detailed sequence across seven participants: user, token A, bridge A, relayer, validators, bridge B, token B. Lock: approve, lockForBridge, transferFrom into escrow. Register: the relayer requests LOCK_FINALIZED, validators re-read the lock, return group A signatures, and the relayer calls registerTransfer on bridge B. Process: REGISTRY_FINALIZED from group A and markProcessing on bridge A. Reveal and burn: the user reveals the secret, group B authorizes the burn after reading both chains, the relayer calls burnTransfer, bridge A calls burnForBridge on token A. Mint: both groups sign BURN_FINALIZED, the relayer calls mintFromBurn, bridge B calls mintForBridge on token B, and the recipient receives the tokens.">
+        <defs>
+          <marker id="s-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fill-ink"/></marker>
+          <marker id="s-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fill-muted"/></marker>
+        </defs>
+        <!-- phase bands -->
+        <rect x="0" y="58" width="1000" height="158" class="band"/>
+        <rect x="0" y="238" width="1000" height="172" class="band"/>
+        <rect x="0" y="432" width="1000" height="172" class="band"/>
+        <rect x="0" y="626" width="1000" height="242" class="band"/>
+        <rect x="0" y="890" width="1000" height="230" class="band"/>
+        <text x="992" y="72" text-anchor="end" class="cap">1 · LOCK</text>
+        <text x="992" y="252" text-anchor="end" class="cap">2 · REGISTER ON B</text>
+        <text x="992" y="446" text-anchor="end" class="cap">3 · PROCESS ON A</text>
+        <text x="992" y="640" text-anchor="end" class="cap">4 · REVEAL AND BURN</text>
+        <text x="992" y="904" text-anchor="end" class="cap">5 · MINT ON B</text>
+        <!-- heads -->
+        <rect x="5" y="10" width="110" height="40" rx="6" class="box"/>
+        <text x="60" y="27" text-anchor="middle" class="title">User</text>
+        <text x="60" y="42" text-anchor="middle" class="sm">depositor</text>
+        <rect x="130" y="10" width="110" height="40" rx="6" class="box-a"/>
+        <text x="185" y="27" text-anchor="middle" class="title t-a">Token A</text>
+        <text x="185" y="42" text-anchor="middle" class="sm">FortisNetToken</text>
+        <rect x="255" y="10" width="110" height="40" rx="6" class="box-a"/>
+        <text x="310" y="27" text-anchor="middle" class="title t-a">Bridge A</text>
+        <text x="310" y="42" text-anchor="middle" class="sm">InterledgerBridge</text>
+        <rect x="425" y="10" width="110" height="40" rx="6" class="box"/>
+        <text x="480" y="27" text-anchor="middle" class="title">Relayer</text>
+        <text x="480" y="42" text-anchor="middle" class="sm">indexer + planner</text>
+        <rect x="585" y="10" width="110" height="40" rx="6" class="box"/>
+        <text x="640" y="27" text-anchor="middle" class="title">Validators</text>
+        <text x="640" y="42" text-anchor="middle" class="sm">groups A and B</text>
+        <rect x="745" y="10" width="110" height="40" rx="6" class="box-b"/>
+        <text x="800" y="27" text-anchor="middle" class="title t-b">Bridge B</text>
+        <text x="800" y="42" text-anchor="middle" class="sm">InterledgerBridge</text>
+        <rect x="875" y="10" width="110" height="40" rx="6" class="box-b"/>
+        <text x="930" y="27" text-anchor="middle" class="title t-b">Token B</text>
+        <text x="930" y="42" text-anchor="middle" class="sm">FortisNetToken</text>
+        <!-- lifelines -->
+        <line x1="60" y1="50" x2="60" y2="1125" class="life"/>
+        <line x1="185" y1="50" x2="185" y2="1125" class="life-a"/>
+        <line x1="310" y1="50" x2="310" y2="1125" class="life-a"/>
+        <line x1="480" y1="50" x2="480" y2="1125" class="life"/>
+        <line x1="640" y1="50" x2="640" y2="1125" class="life"/>
+        <line x1="800" y1="50" x2="800" y2="1125" class="life-b"/>
+        <line x1="930" y1="50" x2="930" y2="1125" class="life-b"/>
+
+        <!-- 1 lock -->
+        <line x1="60" y1="90" x2="183" y2="90" class="line" marker-end="url(#s-a)"/>
+        <text x="122" y="82" text-anchor="middle" class="code-sm">approve(bridge, amount)</text>
+        <line x1="60" y1="124" x2="308" y2="124" class="line" marker-end="url(#s-a)"/>
+        <text x="185" y="116" text-anchor="middle" class="code-sm">lockForBridge(recipient, amount, …)</text>
+        <line x1="310" y1="158" x2="187" y2="158" class="line" marker-end="url(#s-a)"/>
+        <text x="247" y="150" text-anchor="middle" class="code-sm">transferFrom(user → bridge)</text>
+        <rect x="318" y="172" width="80" height="22" rx="11" class="pill-a"/>
+        <text x="358" y="187" text-anchor="middle" class="t-a" style="font-size:11.5px">Locked</text>
+        <text x="318" y="208" class="sm">emits TransferLocked</text>
+
+        <line x1="0" y1="227" x2="1000" y2="227" class="sep"/>
+        <rect x="355" y="219" width="250" height="16" class="sep-bg"/>
+        <text x="480" y="231" text-anchor="middle" class="sm">wait until the lock is final on A</text>
+
+        <!-- 2 register -->
+        <line x1="480" y1="262" x2="638" y2="262" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="254" text-anchor="middle" class="code-sm">attest LOCK_FINALIZED</text>
+        <line x1="640" y1="294" x2="312" y2="294" class="line-muted" marker-end="url(#s-m)"/>
+        <text x="475" y="286" text-anchor="middle" class="sm">re-reads TransferLocked at its own finalized head</text>
+        <line x1="640" y1="326" x2="482" y2="326" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="318" text-anchor="middle" class="sm">2 of 3 signatures, group A</text>
+        <line x1="480" y1="358" x2="798" y2="358" class="line" marker-end="url(#s-a)"/>
+        <text x="640" y="350" text-anchor="middle" class="code-sm">registerTransfer(transfer, lockReceipt, cert)</text>
+        <rect x="808" y="372" width="100" height="22" rx="11" class="pill-b"/>
+        <text x="858" y="387" text-anchor="middle" class="t-b" style="font-size:11.5px">AwaitingBurn</text>
+        <text x="808" y="405" class="sm">TransferRegistered</text>
+
+        <line x1="0" y1="421" x2="1000" y2="421" class="sep"/>
+        <rect x="345" y="413" width="270" height="16" class="sep-bg"/>
+        <text x="480" y="425" text-anchor="middle" class="sm">wait until the registration is final on B</text>
+
+        <!-- 3 process -->
+        <line x1="480" y1="456" x2="638" y2="456" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="448" text-anchor="middle" class="code-sm">attest REGISTRY_FINALIZED</text>
+        <line x1="640" y1="488" x2="798" y2="488" class="line-muted" marker-end="url(#s-m)"/>
+        <text x="720" y="480" text-anchor="middle" class="sm">re-reads TransferRegistered</text>
+        <line x1="640" y1="520" x2="482" y2="520" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="512" text-anchor="middle" class="sm">2 of 3 signatures, group A</text>
+        <line x1="480" y1="552" x2="312" y2="552" class="line" marker-end="url(#s-a)"/>
+        <text x="395" y="544" text-anchor="middle" class="code-sm">markProcessing(id, receipt, cert)</text>
+        <rect x="222" y="566" width="80" height="22" rx="11" class="pill-a"/>
+        <text x="262" y="581" text-anchor="middle" class="t-a" style="font-size:11.5px">Processing</text>
+        <text x="262" y="600" text-anchor="middle" class="sm">refund now closed</text>
+
+        <line x1="0" y1="615" x2="1000" y2="615" class="sep"/>
+        <rect x="355" y="607" width="250" height="16" class="sep-bg"/>
+        <text x="480" y="619" text-anchor="middle" class="sm">wait until processing is final on A</text>
+
+        <!-- 4 reveal and burn -->
+        <line x1="60" y1="650" x2="478" y2="650" class="line" marker-end="url(#s-a)"/>
+        <text x="100" y="642" style="font-size:12px">reveals the secret, after checking A and B</text>
+        <text x="100" y="666" class="code-sm">POST /transfers/:id/preimage</text>
+        <line x1="480" y1="690" x2="638" y2="690" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="682" text-anchor="middle" class="code-sm">attest AUTHORIZE_BURN</text>
+        <line x1="640" y1="722" x2="312" y2="722" class="line-muted" marker-end="url(#s-m)"/>
+        <line x1="640" y1="722" x2="798" y2="722" class="line-muted" marker-end="url(#s-m)"/>
+        <text x="475" y="714" text-anchor="middle" class="sm">reads the deposit and the registry at finalized heads</text>
+        <line x1="640" y1="754" x2="482" y2="754" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="746" text-anchor="middle" class="sm">2 of 3 signatures, group B</text>
+        <line x1="480" y1="786" x2="312" y2="786" class="line" marker-end="url(#s-a)"/>
+        <text x="395" y="778" text-anchor="middle" class="code-sm">burnTransfer(id, secret, cert)</text>
+        <line x1="310" y1="818" x2="187" y2="818" class="line" marker-end="url(#s-a)"/>
+        <text x="247" y="810" text-anchor="middle" class="code-sm">burnForBridge(id, amount)</text>
+        <rect x="222" y="832" width="80" height="22" rx="11" class="pill-a"/>
+        <text x="262" y="847" text-anchor="middle" class="t-a" style="font-size:11.5px">Burned</text>
+        <text x="262" y="864" text-anchor="middle" class="sm">emits BridgeBurn</text>
+
+        <line x1="0" y1="879" x2="1000" y2="879" class="sep"/>
+        <rect x="355" y="871" width="250" height="16" class="sep-bg"/>
+        <text x="480" y="883" text-anchor="middle" class="sm">wait until the burn is final on A</text>
+
+        <!-- 5 mint -->
+        <line x1="480" y1="914" x2="638" y2="914" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="906" text-anchor="middle" class="code-sm">attest BURN_FINALIZED</text>
+        <line x1="640" y1="946" x2="312" y2="946" class="line-muted" marker-end="url(#s-m)"/>
+        <text x="475" y="938" text-anchor="middle" class="sm">re-reads TransferBurned: amount and supply</text>
+        <line x1="640" y1="978" x2="482" y2="978" class="line" marker-end="url(#s-a)"/>
+        <text x="560" y="970" text-anchor="middle" class="sm">2 of 3 from each group</text>
+        <line x1="480" y1="1010" x2="798" y2="1010" class="line" marker-end="url(#s-a)"/>
+        <text x="640" y="1002" text-anchor="middle" class="code-sm">mintFromBurn(transfer, burnEvidence, cert)</text>
+        <line x1="800" y1="1042" x2="928" y2="1042" class="line" marker-end="url(#s-a)"/>
+        <text x="865" y="1034" text-anchor="middle" class="code-sm">mintForBridge(…)</text>
+        <text x="808" y="1058" class="sm">net → recipient, fee → treasury</text>
+        <rect x="712" y="1051" width="80" height="22" rx="11" class="pill-b"/>
+        <text x="752" y="1066" text-anchor="middle" class="t-b" style="font-size:11.5px">Minted</text>
+        <text x="752" y="1087" text-anchor="middle" class="sm">emits BridgeMint</text>
+        <line x1="930" y1="1105" x2="62" y2="1105" class="line" marker-end="url(#s-a)"/>
+        <text x="495" y="1097" text-anchor="middle" class="sm">the recipient receives the tokens on chain B</text>
+      </svg>
+    </div>
+    <figcaption><b>Solid arrows are calls and replies. Dashed grey arrows are validators reading a chain on their own RPC.</b> Validators sign under the EIP-712 domain of the bridge that will consume the certificate, and the relayer submits exactly the quorum of each required group, sorted by signer. Each finality wait lasts one chain's finality: about 13 minutes on Ethereum mainnet, and on an L2, until its batch is final on L1.</figcaption>
+  </figure>
+</section>
+
+<section id="states">
+  <h2>How it ends, including when it doesn't complete</h2>
+  <p>Both chains keep their own record of the transfer. Solid arrows move a record from one state to the next. Dashed arrows mark what the other chain must show first. Before the burn every transfer can be aborted, and the depositor gets their tokens back on chain A. After the burn the mint is the only outcome.</p>
+  <figure>
+    <div class="fig-frame">
+      <svg class="dg" viewBox="0 0 1000 400" role="img" aria-label="State charts on both chains. Chain A deposit: Locked to Processing by markProcessing before refundAfter, Processing to Burned by burnTransfer with the secret before burnBefore; Locked to Refunded from refundAfter; Processing to Cancelled from burnBefore. Chain B registry: opened AwaitingBurn by registerTransfer once the lock is final; AwaitingBurn to Minted by mintFromBurn once the burn is final, with no deadline; AwaitingBurn to Cancelled by cancelRegistration from burnBefore.">
+        <defs>
+          <marker id="st-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fill-ink"/></marker>
+          <marker id="st-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fill-muted"/></marker>
+        </defs>
+        <text x="10" y="96" class="title t-a">Chain A</text>
+        <text x="10" y="112" class="sm">deposit</text>
+        <text x="10" y="276" class="title t-b">Chain B</text>
+        <text x="10" y="292" class="sm">registry</text>
+        <!-- source aborts -->
+        <rect x="120" y="20" width="150" height="42" rx="6" class="box-abort"/>
+        <text x="195" y="38" text-anchor="middle" class="title">Refunded</text>
+        <text x="195" y="54" text-anchor="middle" class="sm">tokens back to depositor</text>
+        <rect x="460" y="20" width="150" height="42" rx="6" class="box-abort"/>
+        <text x="535" y="38" text-anchor="middle" class="title">Cancelled</text>
+        <text x="535" y="54" text-anchor="middle" class="sm">tokens back to depositor</text>
+        <!-- source main -->
+        <rect x="120" y="110" width="150" height="42" rx="6" class="box-a"/>
+        <text x="195" y="136" text-anchor="middle" class="title t-a">Locked</text>
+        <rect x="460" y="110" width="150" height="42" rx="6" class="box-a"/>
+        <text x="535" y="136" text-anchor="middle" class="title t-a">Processing</text>
+        <rect x="790" y="110" width="150" height="42" rx="6" class="box-a"/>
+        <text x="865" y="136" text-anchor="middle" class="title t-a">Burned</text>
+        <!-- dest main -->
+        <rect x="120" y="250" width="150" height="42" rx="6" class="box-b"/>
+        <text x="195" y="276" text-anchor="middle" class="title t-b">AwaitingBurn</text>
+        <rect x="790" y="250" width="150" height="42" rx="6" class="box-b"/>
+        <text x="865" y="276" text-anchor="middle" class="title t-b">Minted</text>
+        <!-- dest abort -->
+        <rect x="120" y="340" width="150" height="42" rx="6" class="box-abort"/>
+        <text x="195" y="358" text-anchor="middle" class="title">Cancelled</text>
+        <text x="195" y="374" text-anchor="middle" class="sm">bookkeeping only</text>
+
+        <!-- source transitions -->
+        <line x1="270" y1="131" x2="458" y2="131" class="line" marker-end="url(#st-a)"/>
+        <text x="364" y="114" text-anchor="middle" class="code-sm">markProcessing</text>
+        <text x="364" y="126" text-anchor="middle" class="sm" style="font-size:10.5px">oracle · A · before refundAfter</text>
+        <line x1="610" y1="131" x2="788" y2="131" class="line" marker-end="url(#st-a)"/>
+        <text x="699" y="114" text-anchor="middle" class="code-sm">burnTransfer</text>
+        <text x="699" y="126" text-anchor="middle" class="sm" style="font-size:10.5px">secret + B · before burnBefore</text>
+        <line x1="195" y1="110" x2="195" y2="64" class="line" marker-end="url(#st-a)"/>
+        <text x="203" y="84" class="code-sm">refundDeposit</text>
+        <text x="203" y="97" class="sm" style="font-size:10.5px">anyone · from refundAfter</text>
+        <line x1="535" y1="110" x2="535" y2="64" class="line" marker-end="url(#st-a)"/>
+        <text x="543" y="84" class="code-sm">cancelProcessing</text>
+        <text x="543" y="97" class="sm" style="font-size:10.5px">anyone · from burnBefore</text>
+        <!-- dest transitions -->
+        <line x1="270" y1="271" x2="788" y2="271" class="line" marker-end="url(#st-a)"/>
+        <text x="529" y="263" text-anchor="middle" class="code-sm">mintFromBurn</text>
+        <text x="529" y="286" text-anchor="middle" class="sm" style="font-size:10.5px">oracle · A + B · no deadline</text>
+        <line x1="195" y1="292" x2="195" y2="338" class="line" marker-end="url(#st-a)"/>
+        <text x="203" y="312" class="code-sm">cancelRegistration</text>
+        <text x="203" y="325" class="sm" style="font-size:10.5px">oracle · A + B · from burnBefore, after the source refund</text>
+        <!-- cross-chain preconditions -->
+        <line x1="165" y1="152" x2="165" y2="248" class="line-muted" marker-end="url(#st-m)"/>
+        <text x="157" y="196" text-anchor="end" class="code-sm">registerTransfer</text>
+        <text x="157" y="209" text-anchor="end" class="sm" style="font-size:10.5px">oracle · A · lock final</text>
+        <polyline points="270,262 300,262 300,135" class="line-muted" marker-end="url(#st-m)"/>
+        <text x="308" y="200" class="sm">registry final on B</text>
+        <line x1="865" y1="152" x2="865" y2="248" class="line-muted" marker-end="url(#st-m)"/>
+        <text x="857" y="200" text-anchor="end" class="sm">burn final on A</text>
+      </svg>
+    </div>
+    <figcaption><b>Every path ends in a terminal state on both chains.</b> <code>refundAfter</code> separates the steps before processing from the ordinary refund, and <code>burnBefore</code> separates the burn from the cancellation, so exactly one of each pair is possible at any moment. When <code>AUTO_REFUND=true</code> (the default) the relayer sends the refund and the cancellation itself, but anyone may.</figcaption>
+  </figure>
+</section>
+
+<section id="deadlines">
+  <h2>The deadlines, to scale</h2>
+  <p>An example lock at 00:00 with <code>refundAfter</code> at 01:00 and <code>burnBefore</code> at 03:00. Red slivers are the oracle's 2-minute safety margin, inside which it will not start a deadline-bound step.</p>
+  <figure>
+    <div class="fig-frame">
+      <svg class="dg" viewBox="0 0 960 250" role="img" aria-label="Timeline from 00:00 to 03:30. Register and process are possible until refundAfter at 01:00. The burn is possible until burnBefore at 03:00. The mint has no deadline. From 01:00 a still-locked deposit can be refunded; from 03:00 a still-processing deposit can be cancelled. A two-minute safety margin precedes each deadline.">
+        <line x1="383" y1="36" x2="383" y2="214" class="line-muted"/>
+        <line x1="829" y1="36" x2="829" y2="214" class="line-muted"/>
+        <text x="160" y="28" class="code-sm">lock · 00:00</text>
+        <text x="383" y="28" text-anchor="middle" class="code-sm">refundAfter · 01:00</text>
+        <text x="829" y="28" text-anchor="middle" class="code-sm">burnBefore · 03:00</text>
+        <text x="10" y="59" style="font-size:12.5px">Register, process</text>
+        <rect x="160" y="44" width="215.6" height="22" class="zone-ok"/>
+        <rect x="375.6" y="44" width="7.4" height="22" class="zone-alert"/>
+        <text x="10" y="95" style="font-size:12.5px">Burn, with the secret</text>
+        <rect x="160" y="80" width="661.2" height="22" class="zone-ok"/>
+        <rect x="821.2" y="80" width="7.4" height="22" class="zone-alert"/>
+        <text x="10" y="131" style="font-size:12.5px">Mint</text>
+        <rect x="160" y="116" width="780" height="22" class="zone-fade"/>
+        <text x="550" y="131" text-anchor="middle" class="sm">any time after the burn · no deadline</text>
+        <text x="10" y="167" style="font-size:12.5px">Refund, if Locked</text>
+        <rect x="383" y="152" width="557" height="22" class="zone-warn"/>
+        <text x="393" y="167" class="sm">refundDeposit · anyone, the relayer by default</text>
+        <text x="10" y="203" style="font-size:12.5px">Cancel, if Processing</text>
+        <rect x="829" y="188" width="111" height="22" class="zone-warn"/>
+        <text x="835" y="203" class="sm">anyone</text>
+        <line x1="160" y1="222" x2="940" y2="222" class="line"/>
+        <line x1="160" y1="222" x2="160" y2="228" class="line"/>
+        <line x1="271.4" y1="222" x2="271.4" y2="228" class="line"/>
+        <line x1="382.9" y1="222" x2="382.9" y2="228" class="line"/>
+        <line x1="494.3" y1="222" x2="494.3" y2="228" class="line"/>
+        <line x1="605.7" y1="222" x2="605.7" y2="228" class="line"/>
+        <line x1="717.1" y1="222" x2="717.1" y2="228" class="line"/>
+        <line x1="828.6" y1="222" x2="828.6" y2="228" class="line"/>
+        <line x1="940" y1="222" x2="940" y2="228" class="line"/>
+        <text x="160" y="242" text-anchor="middle" class="code-sm">00:00</text>
+        <text x="271.4" y="242" text-anchor="middle" class="code-sm">00:30</text>
+        <text x="382.9" y="242" text-anchor="middle" class="code-sm">01:00</text>
+        <text x="494.3" y="242" text-anchor="middle" class="code-sm">01:30</text>
+        <text x="605.7" y="242" text-anchor="middle" class="code-sm">02:00</text>
+        <text x="717.1" y="242" text-anchor="middle" class="code-sm">02:30</text>
+        <text x="828.6" y="242" text-anchor="middle" class="code-sm">03:00</text>
+        <text x="940" y="242" text-anchor="end" class="code-sm">03:30</text>
+      </svg>
+    </div>
+    <figcaption><b>Validators refuse to attest windows that are too short.</b> <code>refundAfter</code> must be at least 30 minutes after the lock, <code>burnBefore</code> at least 60 minutes after <code>refundAfter</code>, and the whole window no longer than 7 days (<code>MIN_REFUND_WINDOW_SECONDS</code>, <code>MIN_BURN_WINDOW_SECONDS</code>, <code>MAX_TRANSFER_WINDOW_SECONDS</code>). A lock that breaks this is never registered, and it is refunded once <code>refundAfter</code> passes.</figcaption>
+  </figure>
+</section>
+
+<section id="failures">
+  <h2>If the user cancels or the oracle fails</h2>
+  <p>No stop loses tokens. The burn on chain A is the point of no return. Wherever a transfer stops before it, the depositor gets the full amount back on chain A once a deadline passes. After the burn the only outcome is the mint on chain B, which has no deadline and may arrive late.</p>
+  <figure>
+    <div class="fig-frame">
+      <svg class="dg" viewBox="0 0 1000 300" role="img" aria-label="Where a transfer can stop and what follows. Before the burn the transfer is abortable: stopped before registration or before processing, it is refunded from refundAfter; stopped while processing, it is cancelled and refunded from burnBefore. In each case the full amount goes back to the depositor on chain A. After the burn it is committed: the mint has no deadline and is retried until the amount arrives on chain B.">
+        <rect x="10" y="30" width="666" height="100" class="lane-a"/>
+        <rect x="676" y="30" width="314" height="100" class="lane-b"/>
+        <text x="24" y="50" class="cap t-a">ABORTABLE</text>
+        <text x="24" y="66" class="sm">the deposit goes back to the depositor on chain A</text>
+        <text x="690" y="50" class="cap t-b">COMMITTED</text>
+        <text x="690" y="66" class="sm">the tokens can only arrive on chain B</text>
+        <!-- track -->
+        <line x1="40" y1="108" x2="908" y2="108" class="line"/>
+        <circle cx="40" cy="108" r="5" class="fill-ink"/>
+        <circle cx="228" cy="108" r="5" class="fill-ink"/>
+        <circle cx="444" cy="108" r="5" class="fill-ink"/>
+        <circle cx="700" cy="108" r="5" class="fill-ink"/>
+        <circle cx="908" cy="108" r="5" class="fill-ink"/>
+        <text x="34" y="94" class="code-sm">Locked</text>
+        <text x="228" y="94" text-anchor="middle" class="code-sm">Registered on B</text>
+        <text x="444" y="94" text-anchor="middle" class="code-sm">Processing</text>
+        <text x="708" y="94" class="code-sm">Burned</text>
+        <text x="908" y="94" text-anchor="end" class="code-sm">Minted</text>
+        <!-- point of no return -->
+        <line x1="676" y1="24" x2="676" y2="270" class="line" stroke-dasharray="6 4"/>
+        <text x="676" y="288" text-anchor="middle" class="sm">the burn: the point of no return</text>
+        <!-- stops -->
+        <line x1="134" y1="108" x2="134" y2="158" class="line-muted"/>
+        <line x1="336" y1="108" x2="336" y2="158" class="line-muted"/>
+        <line x1="552" y1="108" x2="552" y2="158" class="line-muted"/>
+        <line x1="804" y1="108" x2="804" y2="158" class="line-muted"/>
+        <rect x="39" y="160" width="190" height="90" rx="6" class="box-a"/>
+        <text x="134" y="182" text-anchor="middle" class="title" style="font-size:12.5px">Not registered yet</text>
+        <text x="134" y="200" text-anchor="middle" class="code-sm">refundDeposit</text>
+        <text x="134" y="216" text-anchor="middle" class="sm">from refundAfter, by anyone</text>
+        <text x="134" y="236" text-anchor="middle" class="t-a" style="font-size:12px">full amount back on A</text>
+        <rect x="241" y="160" width="190" height="90" rx="6" class="box-a"/>
+        <text x="336" y="182" text-anchor="middle" class="title" style="font-size:12.5px">Registered, not processed</text>
+        <text x="336" y="200" text-anchor="middle" class="code-sm">refundDeposit</text>
+        <text x="336" y="216" text-anchor="middle" class="sm">from refundAfter, by anyone</text>
+        <text x="336" y="236" text-anchor="middle" class="t-a" style="font-size:12px">full amount back on A</text>
+        <rect x="457" y="160" width="190" height="90" rx="6" class="box-a"/>
+        <text x="552" y="182" text-anchor="middle" class="title" style="font-size:12.5px">Processing, not burned</text>
+        <text x="552" y="200" text-anchor="middle" class="code-sm">cancelProcessing</text>
+        <text x="552" y="216" text-anchor="middle" class="sm">from burnBefore, by anyone</text>
+        <text x="552" y="236" text-anchor="middle" class="t-a" style="font-size:12px">full amount back on A</text>
+        <rect x="709" y="160" width="190" height="90" rx="6" class="box-b"/>
+        <text x="804" y="182" text-anchor="middle" class="title" style="font-size:12.5px">Burned, not minted</text>
+        <text x="804" y="200" text-anchor="middle" class="code-sm">mintFromBurn</text>
+        <text x="804" y="216" text-anchor="middle" class="sm">no deadline, retried</text>
+        <text x="804" y="236" text-anchor="middle" class="t-b" style="font-size:12px">amount arrives on B, late</text>
+      </svg>
+    </div>
+    <figcaption><b>Where a transfer can stop, and what follows.</b> A refund or cancellation needs no validators, so the user can send it themselves once its deadline passes. The oracle's relayer sends it by default (<code>AUTO_REFUND=true</code>). In both cases the tokens go to the depositor, whoever sends the transaction. A registry left open on chain B is closed later with <code>cancelRegistration</code>. That is bookkeeping only, and it cannot mint anything.</figcaption>
+  </figure>
+
+  <div class="two">
+    <div class="defect">
+      <h3>If the user wants to cancel</h3>
+      <ul class="plain">
+        <li><b>There is no cancel button.</b> A lock cannot be withdrawn early. The user controls two things: the secret, and the deadlines chosen at lock time.</li>
+        <li><b>Before revealing the secret, keep it.</b> A deposit not processed by <code>refundAfter</code> is refunded. A processed deposit cannot be burned without the secret, so it is cancelled and refunded from <code>burnBefore</code>.</li>
+        <li><b>After revealing the secret, it cannot be taken back.</b> The relayer burns on its next tick and the transfer completes on chain B.</li>
+        <li><b>A lost secret</b> ends the same way as one never revealed: a refund by <code>burnBefore</code> at the latest.</li>
+        <li><b>What comes back:</b> the full locked amount, to the depositor's address on chain A. The appointed bridge pays no transfer fee, so only gas is spent.</li>
+        <li><b>How long it takes:</b> until <code>refundAfter</code> or <code>burnBefore</code>, whichever applies. The validators accept windows of at most 7 days.</li>
+      </ul>
+    </div>
+    <div class="defect">
+      <h3>What no failure can do</h3>
+      <ul class="checks">
+        <li><span>Send a refund anywhere but the depositor.</span></li>
+        <li><span>Change the recipient or the amount. Both are part of the transfer ID that every signature covers.</span></li>
+        <li><span>Refund before <code>refundAfter</code>, or cancel before <code>burnBefore</code>.</span></li>
+        <li><span>Burn without the depositor's secret and a group-B certificate.</span></li>
+        <li><span>Mint without both validator groups. One honest group is enough to block an unbacked mint.</span></li>
+        <li><span>Mint the same burn twice. The token refuses a second mint of the same source burn.</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>If the oracle fails</h3>
+  <div class="table-wrap">
+    <table class="failures-table">
+      <thead><tr><th>What fails</th><th>Stopped before the burn</th><th>Stopped after the burn</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>The relayer is down</b></td>
+          <td>Nothing moves forward. Once the deadline passes, anyone can refund or cancel, including the user. See the commands below.</td>
+          <td>The mint waits. Any relayer that runs again completes it with fresh validator signatures. It is not tied to the one that started.</td>
+        </tr>
+        <tr>
+          <td><b>Validators fall below quorum</b><br><span class="note">offline, RPC down, finalized head unreadable</span></td>
+          <td>Steps that need a certificate stop, and the deadline turns the transfer into a refund. A validator that cannot read its finalized head refuses rather than guesses.</td>
+          <td>The mint waits until each group has its quorum again. A group with a 2-of-3 quorum keeps working with one validator down.</td>
+        </tr>
+        <tr>
+          <td><b>Validators refuse the transfer</b><br><span class="note">windows outside policy, recipient is the destination bridge or token</span></td>
+          <td>It is never registered, and it is refunded from <code>refundAfter</code>.</td>
+          <td>Cannot happen: a transfer is only burned after it is registered.</td>
+        </tr>
+        <tr>
+          <td><b>A deadline passes during a step</b></td>
+          <td>The contract refuses the late step. The relayer re-reads both chains and takes the abort path.</td>
+          <td>No deadline applies to the mint.</td>
+        </tr>
+        <tr>
+          <td><b>The mint reverts on chain B</b><br><span class="note">bridge minting paused, over the per-mint limit, fee above the minimum, cap reached</span></td>
+          <td>Does not apply.</td>
+          <td>The relayer retries with backoff and never gives up on it. The transfer completes once the token administrator lifts the cause.</td>
+        </tr>
+        <tr>
+          <td><b>The oracle submits something wrong</b></td>
+          <td colspan="2">The contracts reject it and nothing moves. An error that can never succeed marks the transfer stranded for an operator, who clears it with <code>POST /transfers/:id/retry</code> once the cause is fixed.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Refunding without the oracle</h3>
+  <p>Anyone can send these once the deadline has passed. The tokens always go to the depositor.</p>
+  <pre># Deposit status on chain A: 1 Locked, 2 Processing, 3 Burned, 4 Refunded, 5 Cancelled
+cast call "$BRIDGE_A" "deposits(bytes32)(uint8,bytes32)" "$TRANSFER_ID" --rpc-url "$CHAIN_A_RPC"
+
+# Locked, and refundAfter has passed
+cast send "$BRIDGE_A" "refundDeposit(bytes32)" "$TRANSFER_ID" --rpc-url "$CHAIN_A_RPC" --account depositor
+
+# Processing, and burnBefore has passed
+cast send "$BRIDGE_A" "cancelProcessing(bytes32)" "$TRANSFER_ID" --rpc-url "$CHAIN_A_RPC" --account depositor</pre>
+</section>
+
+<section id="user">
+  <h2>What the user does</h2>
+  <div class="two">
+    <ol class="steps">
+      <li><b>Choose the recipient on chain B.</b> It is fixed once locked. A smart-contract wallet may have a different address on B.</li>
+      <li><b>Approve Bridge A</b> on Token A for the amount.</li>
+      <li><b>Create a random 32-byte secret</b> and compute <code>hashlock = sha256(secret)</code>. Keep the secret safe. Nobody can burn the deposit without it.</li>
+      <li><b>Call <code>lockForBridge</code></b> with deadlines the validators accept, and save the transfer ID from <code>TransferLocked</code>.</li>
+      <li><b>Wait</b> until chain A shows <code>Processing</code> and chain B shows <code>AwaitingBurn</code>.</li>
+      <li><b>Reveal the secret</b> through the app, which calls <code>POST /transfers/:id/preimage</code>, at least 2 minutes before <code>burnBefore</code>. The oracle refuses it while the deposit is still <code>Locked</code>.</li>
+      <li><b>Wait for the mint.</b> The recipient receives the amount minus any bridge fee, and never less than <code>minimumRecipientAmount</code>.</li>
+    </ol>
+    <div class="aside">
+      <h3>If something goes wrong</h3>
+      <p>Before the burn, any stop ends in a full refund on chain A once a deadline passes. After the burn, the mint on chain B always follows, possibly late.</p>
+      <p>See <a href="#failures">If the user cancels or the oracle fails</a> for every case, and for the commands to refund without the oracle.</p>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th><code>lockForBridge</code> argument</th><th>Meaning</th><th>Choose</th></tr></thead>
+      <tbody>
+        <tr><td><code>recipient</code></td><td>Address on chain B that receives the tokens</td><td>Cannot be changed. The destination bridge and token are refused.</td></tr>
+        <tr><td><code>amount</code></td><td>Tokens to move</td><td>Pulled with <code>transferFrom</code>, so it needs the approval</td></tr>
+        <tr><td><code>minimumReceived</code></td><td>Least the bridge must receive</td><td>Equal to <code>amount</code>: the appointed bridge is exempt from the transfer fee</td></tr>
+        <tr><td><code>minimumRecipientAmount</code></td><td>Least the recipient accepts after the destination bridge fee</td><td>The mint waits rather than pay less. <code>0</code> accepts any fee up to the 2% cap.</td></tr>
+        <tr><td><code>hashlock</code></td><td><code>sha256(secret)</code></td><td>A fresh secret for every transfer</td></tr>
+        <tr><td><code>refundAfter</code></td><td>Unix time from which an unprocessed deposit can be refunded</td><td>At least 30 minutes after the lock</td></tr>
+        <tr><td><code>burnBefore</code></td><td>Unix time until which the deposit can be burned</td><td>At least 60 minutes after <code>refundAfter</code>, and at most 7 days after the lock</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="track">
+  <h2>Tracking a transfer</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Where</th><th>What it shows</th></tr></thead>
+      <tbody>
+        <tr><td><code>GET /transfers/:id</code> on the oracle</td><td>Both statuses as indexed, whether a secret was revealed, the plan right now (for example "waiting for the depositor to reveal the preimage"), and every event, signature and transaction for the transfer</td></tr>
+        <tr><td><code>deposits(id)</code> on Bridge A</td><td><code>Locked</code>, <code>Processing</code>, <code>Burned</code>, <code>Refunded</code> or <code>Cancelled</code></td></tr>
+        <tr><td><code>getRegistry(id)</code> on Bridge B</td><td><code>AwaitingBurn</code>, <code>Minted</code> or <code>Cancelled</code>, with the lock receipt and the burn evidence</td></tr>
+        <tr><td>Token logs</td><td><code>BridgeBurn</code> on A and <code>BridgeMint</code> on B carry the same transfer ID. <code>GET /reconciliation</code> pairs them.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<footer>
+  Describes <code>InterledgerBridge</code> and <code>FortisNetToken</code> in <code>evm/src</code> and the oracle in <code>oracle/</code>, including the audit hardening: the oracle accepts the secret only while the deposit is <code>Processing</code> and never returns it publicly. Deadline and policy values are the oracle defaults in <code>oracle/.env.example</code>. For every branch and revert see the <a href="bridge.md">bridge flow reference</a>. The cross-chain suite in <code>oracle/src/__e2e__</code> runs each path on this page.
+</footer>
+
+</div>
+</body>
+</html>

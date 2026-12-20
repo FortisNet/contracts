@@ -1,0 +1,118 @@
+{
+  "0x9662722957FA311C184f1ABDeD0d8D75c9700Ad8": {
+    "salt": "FNT v1",
+    "admin": "0x297bF464Ff45324D9e9bbDb2e5C59411e5f085bC",
+    "initCodeHash": "0x96f5e2b500cc5c73321c926fa59a80755b6b17d35ba6f749eb02a933be2ec932",
+    "chains": {
+      "base-sepolia": {
+        "chainId": 84532,
+        "label": "Base Sepolia",
+        "explorer": "https://sepolia.basescan.org/address/0x9662722957FA311C184f1ABDeD0d8D75c9700Ad8",
+        "txHash": "0xc52376c7068bca7e312601db9540fba54e6a3d8b7382255ee56aa3deb981538d",
+        "deployedAt": "2026-09-27T22:47:32.000Z",
+        "commit": "b65912f",
+        "dirtyTree": false
+      },
+      "sepolia": {
+        "chainId": 11155111,
+        "label": "Ethereum Sepolia",
+        "explorer": "https://sepolia.etherscan.io/address/0x9662722957FA311C184f1ABDeD0d8D75c9700Ad8",
+        "txHash": "0x3b91940ddafc0c00d711f2402a613fadd40380cd6e4e28fad3c97f1e11203f9f",
+        "deployedAt": "2026-09-27T22:48:00.000Z",
+        "commit": "b65912f",
+        "dirtyTree": false
+      }
+    },
+    "bridges": {
+      "base-sepolia": {
+        "chainId": 84532,
+        "label": "Base Sepolia",
+        "bridge": "0xfD9Ef0D832d8d986aF6B37947e1d044F89cfd21d",
+        "counterpartChainId": 11155111,
+        "explorer": "https://sepolia.basescan.org/address/0xfD9Ef0D832d8d986aF6B37947e1d044F89cfd21d",
+        "validators": {
+          "groupA": [
+            "0x3a360357c49203da6aeA84b79465A8f46bEA10b3"
+          ],
+          "groupB": [
+            "0xafA674474A74278932A6890Bc17060e70768c22D"
+          ],
+          "quorumA": 1,
+          "quorumB": 1
+        },
+        "salt": "FNT bridge v1"
+      },
+      "sepolia": {
+        "chainId": 11155111,
+        "label": "Ethereum Sepolia",
+        "bridge": "0x2a681CBc0F910c2Be1A0BB9358A493FD85e91d8d",
+        "counterpartChainId": 84532,
+        "explorer": "https://sepolia.etherscan.io/address/0x2a681CBc0F910c2Be1A0BB9358A493FD85e91d8d",
+        "validators": {
+          "groupA": [
+            "0x3a360357c49203da6aeA84b79465A8f46bEA10b3"
+          ],
+          "groupB": [
+            "0xafA674474A74278932A6890Bc17060e70768c22D"
+          ],
+          "quorumA": 1,
+          "quorumB": 1
+        },
+        "salt": "FNT bridge v1"
+      }
+    }
+  },
+  "0xd608fF4B43348891217Aa03AF054D85f8e1BC464": {
+    "salt": "FNT v1",
+    "admin": "0x297bF464Ff45324D9e9bbDb2e5C59411e5f085bC",
+    "initialSupply": "100000000",
+    "initCodeHash": "0x1dc4fae8c53bdb175c3872824d77a227ae38711ed498666e657fdd808182f1a6",
+    "chains": {
+      "ethereum": {
+        "chainId": 1,
+        "label": "Ethereum",
+        "explorer": "https://etherscan.io/address/0xd608fF4B43348891217Aa03AF054D85f8e1BC464",
+        "txHash": "0x525c58deb3b6de5322786c1c274a761838bf9d8bc4d29fde26ac4c5f29cd8446",
+        "deployedAt": "2026-10-14T00:58:47.000Z",
+        "commit": "d4529ff0",
+        "dirtyTree": false
+      },
+      "base": {
+        "chainId": 8453,
+        "label": "Base",
+        "explorer": "https://basescan.org/address/0xd608fF4B43348891217Aa03AF054D85f8e1BC464",
+        "txHash": "0x8dc5519ded3e1dd6386efe2a650190685c93402b7f460cdbfe680539e7ac43df",
+        "deployedAt": "2026-10-14T00:59:23.000Z",
+        "commit": "d4529ff0",
+        "dirtyTree": false
+      },
+      "bnb": {
+        "chainId": 56,
+        "label": "BNB Smart Chain",
+        "explorer": "https://bscscan.com/address/0xd608fF4B43348891217Aa03AF054D85f8e1BC464",
+        "txHash": "0xf157015a5a59b587fc0e7b91d0145f954382dd2de020e67e0feba49e2e48bcff",
+        "deployedAt": "2026-10-14T00:59:50.000Z",
+        "commit": "d4529ff0",
+        "dirtyTree": false
+      },
+      "robinhood": {
+        "chainId": 4663,
+        "label": "Robinhood Chain",
+        "explorer": "https://robinhoodchain.blockscout.com/address/0xd608fF4B43348891217Aa03AF054D85f8e1BC464",
+        "txHash": "0xe9e7ebd086477b19b935c3c2cdcf2fec39be937bb140f23a9eb2ffc4216b13cb",
+        "deployedAt": "2026-10-14T01:03:24.000Z",
+        "commit": "d4529ff0",
+        "dirtyTree": true
+      },
+      "avalanche": {
+        "chainId": 43114,
+        "label": "Avalanche C-Chain",
+        "explorer": "https://snowtrace.io/address/0xd608fF4B43348891217Aa03AF054D85f8e1BC464",
+        "txHash": "0xf549c05723bd868a606f996c1a0ca2b4fe13b85ad44a74ba1003adbb31b78eb7",
+        "deployedAt": "2026-10-14T01:03:57.000Z",
+        "commit": "d4529ff0",
+        "dirtyTree": true
+      }
+    }
+  }
+}

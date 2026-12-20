@@ -1,0 +1,30 @@
+.claude
+.cursor
+.idea
+.vscode
+.cache
+!.vscode/
+.vscode/*
+!.vscode/launch.json
+!.vscode/settings.json
+*.log
+*.tmp
+*.bak
+*.swp
+.DS_Store
+.example
+
+# Deployment secrets. `deploy/deploy.js` reads configuration from deploy/.env; the committed
+# template is deploy/.env.example. Never commit a filled-in .env.
+.env
+.env.*
+!.env.example
+
+# Foundry build outputs and caches
+out/
+cache/
+broadcast/
+!broadcast/**/dry-run/
+
+# Administrator call batches written by deploy/deploy-bridge.js for a Safe or Timelock admin.
+deploy/admin-calls/

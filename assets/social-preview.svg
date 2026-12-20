@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="390" viewBox="0 0 1200 390" role="img" aria-labelledby="title">
+  <title id="title">FortisNet cross-chain contracts</title>
+  <defs>
+    <radialGradient id="night" cx=".74" cy=".72" r=".76">
+      <stop stop-color="#006277"/><stop offset=".48" stop-color="#032834"/><stop offset="1" stop-color="#031017"/>
+    </radialGradient>
+    <linearGradient id="lid" x2="1" y2="1">
+      <stop stop-color="#075469"/><stop offset=".56" stop-color="#041923"/><stop offset="1" stop-color="#00afc9"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#04deef"/><stop offset=".05" stop-color="#074353"/><stop offset=".47" stop-color="#041621"/><stop offset=".5" stop-color="#0db4cd"/><stop offset=".53" stop-color="#036077"/><stop offset=".96" stop-color="#021921"/><stop offset="1" stop-color="#02cada"/>
+    </linearGradient>
+    <linearGradient id="beam">
+      <stop stop-color="#00ebff" stop-opacity="0"/><stop offset=".5" stop-color="#a3ffff"/><stop offset="1" stop-color="#00ebff" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="mesh" width="92" height="46" patternUnits="userSpaceOnUse">
+      <path d="M0 23 46 0 92 23 46 46Z" fill="none" stroke="#46efff" stroke-opacity=".13"/>
+      <circle cx="46" r="1.8" fill="#5ff" opacity=".48"/>
+    </pattern>
+    <filter id="bloom" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="6"/></filter>
+    <g id="plate" stroke-linejoin="round" stroke="#2ef3ff">
+      <path d="M-95 0 0 46 95 0V23L0 69 -95 23Z" fill="url(#edge)"/>
+      <path d="M-95 0 0 -46 95 0 0 46Z" fill="url(#lid)"/>
+      <path d="M-95 19 0 65 95 19" fill="none" stroke-width="4" filter="url(#bloom)"/>
+      <path d="M-95 19 0 65 95 19" fill="none" stroke-width="2" stroke="#8dffff"/>
+    </g>
+    <g id="chain">
+      <use href="#plate" y="76"/><use href="#plate" y="38"/><use href="#plate"/>
+      <path d="M-95 0V-80L0 -126 95 -80V0L0 46Z" fill="#00defb" fill-opacity=".14" stroke="#6ff"/>
+      <path d="M-95 -80 0 -34 95 -80M0 -34V46" stroke="#83ffff" stroke-width="2" fill="none"/>
+      <path d="M-46 -80 0 -102 46 -80 0 -58Z" fill="#0ef" filter="url(#bloom)"/>
+      <path d="M-46 -80 0 -102 46 -80 0 -58Z" stroke="#baffff" stroke-width="2" fill="#00e3fd" fill-opacity=".5"/>
+      <path d="M-77 -40 -52 -28M-77 -30 -36 -10M-77 -20 -63 -13" stroke="#96ffff" stroke-width="3"/>
+    </g>
+    <path id="link" d="M664 194 696 210 908 104 935 117M685 205 700 222 915 115 953 133M645 184 690 198 902 92 915 98" fill="none"/>
+  </defs>
+  <rect width="1200" height="390" fill="url(#night)"/>
+  <path d="M380 390 1200 -20V390Z" fill="url(#mesh)"/>
+  <path d="M438 349H1200" stroke="url(#beam)" stroke-width="12" filter="url(#bloom)"/>
+  <g fill="#fff" font-family="Avenir Next, Arial, sans-serif">
+    <text x="60" y="148" font-size="59" font-weight="700" letter-spacing="-1">Cross-Chain</text>
+    <text x="60" y="211" font-size="59" font-weight="700" letter-spacing="-1">Contracts</text>
+    <text x="64" y="279" font-size="27" font-weight="700" letter-spacing="2" fill="#00e7ff">FORTISNET</text>
+  </g>
+  <use href="#chain" x="1016" y="152"/>
+  <use href="#link" stroke="#00eaff" stroke-width="10" filter="url(#bloom)"/>
+  <use href="#link" stroke="#92ffff" stroke-width="2.5"/>
+  <use href="#chain" x="671" y="206"/>
+  <g fill="#efffff"><circle cx="827" cy="144.5" r="5"/><circle cx="867" cy="139" r="4"/><circle cx="809" cy="167.5" r="4"/></g>
+</svg>

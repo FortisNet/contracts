@@ -1,0 +1,28 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+test = "test"
+solc_version = "0.8.37"
+# Pinned rather than left to the Foundry default. Cancun is a floor, not a preference: OpenZeppelin
+# uses MCOPY (utils/Bytes.sol, the post-Cancun path in proxy/Clones.sol) and TSTORE/TLOAD
+# (utils/TransientSlot.sol, utils/ReentrancyGuardTransient.sol), so a Shanghai or Paris target fails
+# to compile the moment any of those enters the import graph -- directly or through a dependency
+# upgrade. This deployment therefore targets Cancun-and-later chains only. Confirm every target
+# chain's EVM version before announcing support for it; several L2s and sidechains lag mainnet.
+evm_version = "cancun"
+optimizer = true
+# 800 rather than the usual 200: it captures nearly all the runtime gain (within 6 gas of 2000 on
+# both the transfer and bridge-mint paths) while leaving InterledgerBridge about a kilobyte more
+# headroom under the 24,576-byte limit. Raising it further costs size for almost no gas.
+optimizer_runs = 800
+fuzz = { runs = 256 }
+invariant = { runs = 256, depth = 500, fail_on_revert = true }
+
+[fmt]
+line_length = 120
+tab_width = 4
+
+# The deployment helper passes this endpoint only to the selected forge process.
+[rpc_endpoints]
+xfn_deployment = "${XFN_DEPLOY_RPC_URL}"

@@ -1,0 +1,31 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.34"
+optimizer = true
+optimizer_runs = 2000
+fuzz = { runs = 256 }
+
+# See https://github.com/foundry-rs/foundry/tree/master/config for more options.
+
+[rpc_endpoints]
+ethereum = "${ETH_RPC_URL}"
+bnb = "${BNB_RPC_URL}"
+base = "${BASE_RPC_URL}"
+# Testnets (optional): dry-run the deterministic address before mainnet.
+sepolia = "${SEPOLIA_RPC_URL}"
+bnb_testnet = "${BNB_TESTNET_RPC_URL}"
+base_sepolia = "${BASE_SEPOLIA_RPC_URL}"
+
+# Etherscan v2 uses a single API key across all supported chains; `chain` selects
+# the network for verification. See https://docs.etherscan.io/etherscan-v2
+[etherscan]
+ethereum = { key = "${ETHERSCAN_API_KEY}", chain = 1 }
+bnb = { key = "${ETHERSCAN_API_KEY}", chain = 56 }
+base = { key = "${ETHERSCAN_API_KEY}", chain = 8453 }
+sepolia = { key = "${ETHERSCAN_API_KEY}", chain = 11155111 }
+bnb_testnet = { key = "${ETHERSCAN_API_KEY}", chain = 97 }
+base_sepolia = { key = "${ETHERSCAN_API_KEY}", chain = 84532 }
