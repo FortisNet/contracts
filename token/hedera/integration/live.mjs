@@ -1,0 +1,420 @@
+// Runs the controller against a real Hedera consensus node on this machine. See ../README.md.
+//
+// The unit tests use a mock of the Hedera Token Service; this proves the mock's assumptions against
+// the network's own code. A live clock cannot be warped, so it compiles a temporary copy of the
+// source with CONFIG_DELAY shortened to 2 seconds. Nothing else is changed.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as H from '@hiero-ledger/sdk';
+import { AbiCoder, Interface, Wallet, concat, id as keccakText, keccak256, sha256, toBeHex, zeroPadValue } from 'ethers';
+
+const NODE = process.env.HEDERA_NODE ?? '127.0.0.1:50211';
+if (!/^(127\.0\.0\.1|localhost):\d+$/.test(NODE)) throw new Error('This test only runs against a local node.');
+if (!process.env.HEDERA_OPERATOR_KEY) throw new Error("Set HEDERA_OPERATOR_KEY to the local node's genesis key.");
+const CHAIN_ID = 298;
+const XFN = 1_000_000n;
+const MAX_SUPPLY = 2_000_000_000n * XFN;
+const GENESIS = 10_000_000n * XFN;
+const SOURCE_CHAIN = 1n;
+
+let failures = 0;
+const check = (label, ok, detail = '') => {
+  if (!ok) failures++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail === '' ? '' : `  [${detail}]`}`);
+};
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------- build
+const project = path.resolve(import.meta.dirname, '..');
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'xfn-hedera-'));
+let abi, bytecode, bridgeAbi, bridgeBytecode, realBridgeAbi, realBridgeBytecode;
+try {
+  const copy = path.join(work, 'hedera');
+  fs.mkdirSync(copy);
+  for (const name of ['src', 'lib', 'foundry.toml', 'remappings.txt']) {
+    fs.cpSync(path.join(project, name), path.join(copy, name), { recursive: true });
+  }
+  fs.cpSync(path.join(project, 'test/helpers/BridgeHarness.sol'), path.join(copy, 'src/BridgeHarness.sol'));
+  fs.symlinkSync(path.resolve(project, '../evm'), path.join(work, 'evm'));
+  const patch = (file, from, to) => {
+    const text = fs.readFileSync(file, 'utf8');
+    if (!text.includes(from)) throw new Error(`Cannot patch ${file}`);
+    fs.writeFileSync(file, text.replace(from, to));
+  };
+  patch(path.join(copy, 'src/FortisNetTokenController.sol'), 'CONFIG_DELAY = 2 days', 'CONFIG_DELAY = 2 seconds');
+  patch(path.join(copy, 'src/BridgeHarness.sol'), '../../src/', './');
+  patch(path.join(copy, 'foundry.toml'), '"../evm"', JSON.stringify(fs.realpathSync(path.join(work, 'evm'))));
+  execFileSync('forge', ['build', '--silent', 'src'], { cwd: copy, stdio: ['ignore', 'ignore', 'inherit'] });
+  const read = (n) => JSON.parse(fs.readFileSync(path.join(copy, 'out', `${n}.sol`, `${n}.json`), 'utf8'));
+  ({ abi, bytecode: { object: bytecode } } = read('FortisNetTokenController'));
+  ({ abi: bridgeAbi, bytecode: { object: bridgeBytecode } } = read('BridgeHarness'));
+  ({ abi: realBridgeAbi, bytecode: { object: realBridgeBytecode } } = read('InterledgerBridgeHedera'));
+} finally {
+  fs.rmSync(work, { recursive: true, force: true });
+}
+
+const controllerI = new Interface(abi);
+const bridgeI = new Interface(bridgeAbi);
+const realBridgeI = new Interface(realBridgeAbi);
+const erc20I = new Interface([
+  'function transfer(address,uint256) returns (bool)',
+  'function approve(address,uint256) returns (bool)',
+  'function name() view returns (string)',
+  'function symbol() view returns (string)',
+  'function decimals() view returns (uint8)',
+  'function balanceOf(address) view returns (uint256)',
+  'function totalSupply() view returns (uint256)',
+]);
+const htsI = new Interface(['function mintToken(address,int64,bytes[]) returns (int64,int64,int64[])']);
+
+// ---------------------------------------------------------------- client
+const client = H.Client.forNetwork({ [NODE]: new H.AccountId(3) });
+client.setOperator(H.AccountId.fromString('0.0.2'), H.PrivateKey.fromStringDer(process.env.HEDERA_OPERATOR_KEY));
+
+async function account(name, autoAssociations) {
+  const key = H.PrivateKey.generateECDSA();
+  const receipt = await (await new H.AccountCreateTransaction()
+    .setECDSAKeyWithAlias(key).setInitialBalance(new H.Hbar(2000))
+    .setMaxAutomaticTokenAssociations(autoAssociations).execute(client)).getReceipt(client);
+  const wallet = new Wallet(`0x${key.toStringRaw()}`);
+  return { name, key, id: receipt.accountId, wallet, address: wallet.address, nonce: 0 };
+}
+
+// Every EVM call goes in as a signed Ethereum transaction, exactly as from MetaMask or Foundry.
+async function send(from, to, data, { gas = 3_000_000n, hbar = 0 } = {}) {
+  const raw = await from.wallet.signTransaction({
+    type: 2, chainId: CHAIN_ID, nonce: from.nonce++, to, data, gasLimit: gas,
+    value: BigInt(hbar) * 10n ** 18n, maxFeePerGas: 2_000n * 10n ** 9n, maxPriorityFeePerGas: 0n,
+  });
+  const response = await new H.EthereumTransaction()
+    .setEthereumData(Buffer.from(raw.slice(2), 'hex')).setMaxGasAllowanceHbar(new H.Hbar(0)).execute(client);
+  const record = await new H.TransactionRecordQuery()
+    .setTransactionId(response.transactionId).setValidateReceiptStatus(false).execute(client);
+  const result = record.contractFunctionResult;
+  return {
+    ok: record.receipt.status === H.Status.Success, status: record.receipt.status.toString(), record,
+    gasUsed: Number(result?.gasUsed ?? 0), error: result?.errorMessage ?? '',
+    address: result?.evmAddress ? `0x${Buffer.from(result.evmAddress).toString('hex')}` : undefined,
+    contractId: record.receipt.contractId,
+  };
+}
+const revertName = (r) => {
+  try {
+    const parsed = controllerI.parseError(r.error) ?? realBridgeI.parseError(r.error);
+    return `${parsed.name}(${parsed.args.join(',')})`;
+  } catch { return r.error || r.status; }
+};
+async function native(tx, ...keys) {
+  try {
+    tx.freezeWith(client);
+    for (const key of keys) await tx.sign(key);
+    return (await (await tx.execute(client)).getReceipt(client)).status.toString();
+  } catch (error) { return error.status?.toString() ?? String(error); }
+}
+const view = async (contractId, iface, fn, args = []) => {
+  const result = await new H.ContractCallQuery().setContractId(contractId).setGas(300_000)
+    .setFunctionParameters(Buffer.from(iface.encodeFunctionData(fn, args).slice(2), 'hex')).execute(client);
+  return iface.decodeFunctionResult(fn, result.bytes);
+};
+
+// ---------------------------------------------------------------- deployment
+const [admin, alice, bob, feeAccount, closed] = await Promise.all([
+  account('admin', 0), account('alice', -1), account('bob', -1), account('fees', 0), account('closed', 0),
+]);
+const poor = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, 0])]),
+  { gas: 8_000_000n, hbar: 0 });
+check('deployment without the creation fee reverts', !poor.ok, revertName(poor));
+
+const args = controllerI.encodeDeploy([admin.address, GENESIS]);
+// The gas limits of these two deployments are the ones the README tells deployers to use.
+const deployed = await send(alice, null, concat([bytecode, args]), { gas: 5_500_000n, hbar: 200 });
+check('controller deploys and creates the token in its constructor', deployed.ok, revertName(deployed));
+if (!deployed.ok) process.exit(1);
+const controllerId = deployed.contractId;
+const controller = deployed.address;
+console.log(`     gas used ${deployed.gasUsed}`);
+const call = (from, fn, a = [], o) => send(from, controller, controllerI.encodeFunctionData(fn, a), o);
+
+const [token] = await view(controllerId, controllerI, 'token');
+// A token's EVM address is its entity number, left-padded to 20 bytes.
+const tokenId = H.TokenId.fromString(`0.0.${BigInt(token)}`);
+const tokenInfo = () => new H.TokenInfoQuery().setTokenId(tokenId).execute(client);
+const supply = async () => BigInt((await tokenInfo()).totalSupply.toString());
+const tokenAsContract = H.ContractId.fromString(tokenId.toString());
+const balance = async (address) => (await view(tokenAsContract, erc20I, 'balanceOf', [address]))[0];
+const hbarOf = async (contractId) =>
+  (await new H.ContractInfoQuery().setContractId(contractId).execute(client)).balance.toTinybars();
+const info = await tokenInfo();
+const isController = (key) => key?.toString().includes(controllerId.toString())
+  || (key instanceof H.ContractId && key.num.equals(controllerId.num));
+check('name, symbol, decimals', `${info.name}|${info.symbol}|${info.decimals}` === 'FortisNet Token|XFN|6');
+check('finite supply capped at 2bn', info.supplyType === H.TokenSupplyType.Finite && BigInt(info.maxSupply.toString()) === MAX_SUPPLY);
+check('no admin, KYC, freeze, wipe, pause or metadata key',
+  [info.adminKey, info.kycKey, info.freezeKey, info.wipeKey, info.pauseKey, info.metadataKey].every((k) => k == null));
+check('supply and fee keys are the controller', isController(info.supplyKey) && isController(info.feeScheduleKey));
+check('controller is the HTS treasury', info.treasuryAccountId.num.equals(controllerId.num));
+check('supply key is not delegatable', !(info.supplyKey instanceof H.DelegateContractId));
+check('unused HBAR went back to the deployer', (await hbarOf(controllerId)).isZero());
+const spent = 2000 - (await new H.AccountInfoQuery().setAccountId(alice.id).execute(client)).balance.toBigNumber().toNumber();
+console.log(`     HBAR spent by the deployer: ${spent.toFixed(2)} of the 200 sent`);
+for (const [fn, want] of [['name', 'FortisNet Token'], ['symbol', 'XFN'], ['decimals', 6n]]) {
+  const [got] = await view(tokenAsContract, erc20I, fn).catch((e) => [String(e)]);
+  check(`ERC-20 ${fn}() on the token address`, got === want, got);
+}
+
+// ---------------------------------------------------------------- genesis
+let r = await call(bob, 'mintGenesis');
+check('genesis waits for the administrator to associate', !r.ok && (await supply()) === 0n, revertName(r));
+check('administrator associates', (await native(new H.TokenAssociateTransaction().setAccountId(admin.id).setTokenIds([tokenId]), admin.key)) === 'SUCCESS');
+r = await call(bob, 'mintGenesis');
+check('genesis mints to the administrator', r.ok && (await balance(admin.address)) === GENESIS, revertName(r));
+r = await call(bob, 'mintGenesis');
+check('genesis cannot run twice', !r.ok, revertName(r));
+
+// ---------------------------------------------------------------- no back doors
+const sdkTransfer = (from, to, amount) => native(new H.TransferTransaction()
+  .addTokenTransfer(tokenId, from.id, H.Long.fromString((-amount).toString()))
+  .addTokenTransfer(tokenId, to.id, H.Long.fromString(amount.toString())), from.key);
+check('native mint signed by the administrator is refused', (await native(new H.TokenMintTransaction().setTokenId(tokenId).setAmount(1), admin.key)) === 'INVALID_SIGNATURE');
+for (const [label, tx, want] of [
+  ['rename', new H.TokenUpdateTransaction().setTokenId(tokenId).setTokenName('X'), 'TOKEN_IS_IMMUTABLE'],
+  ['delete', new H.TokenDeleteTransaction().setTokenId(tokenId), 'TOKEN_IS_IMMUTABLE'],
+  ['freeze', new H.TokenFreezeTransaction().setTokenId(tokenId).setAccountId(alice.id), 'TOKEN_HAS_NO_FREEZE_KEY'],
+  ['pause', new H.TokenPauseTransaction().setTokenId(tokenId), 'TOKEN_HAS_NO_PAUSE_KEY'],
+  ['wipe', new H.TokenWipeTransaction().setTokenId(tokenId).setAccountId(admin.id).setAmount(1), 'TOKEN_HAS_NO_WIPE_KEY'],
+]) {
+  const got = await native(tx, admin.key);
+  check(`${label} is impossible`, got === want, got);
+}
+const before = await supply();
+await send(alice, zeroPadValue('0x0167', 20), htsI.encodeFunctionData('mintToken', [token, 1, []]));
+check('direct mint through the system contract changes nothing', (await supply()) === before);
+
+// ---------------------------------------------------------------- transfers and the native fee
+check('native SDK transfer', (await sdkTransfer(admin, alice, 1_000n * XFN)) === 'SUCCESS' && (await balance(alice.address)) === 1_000n * XFN);
+r = await send(alice, token, erc20I.encodeFunctionData('transfer', [bob.address, 100n * XFN]));
+check('ERC-20 transfer', r.ok && (await balance(bob.address)) === 100n * XFN);
+r = await call(admin, 'setTransferFee', [100]);
+check('a fee needs a treasury', !r.ok, revertName(r));
+r = await call(admin, 'setTransferFee', [0]);
+check('clearing an empty fee is harmless', r.ok, revertName(r));
+r = await call(admin, 'setTreasury', [feeAccount.address]);
+check('treasury set', r.ok, revertName(r));
+r = await call(admin, 'setTransferFee', [100]);
+check('transfer fee refused while the treasury is not associated', !r.ok, revertName(r));
+await native(new H.TokenAssociateTransaction().setAccountId(feeAccount.id).setTokenIds([tokenId]), feeAccount.key);
+r = await call(admin, 'setTransferFee', [201]);
+check('fee above 2% refused', !r.ok, revertName(r));
+r = await call(admin, 'setTransferFee', [100]);
+check('1% transfer fee set', r.ok, revertName(r));
+let bobBefore = await balance(bob.address);
+await sdkTransfer(alice, bob, 100n * XFN + 99n);
+const [net, fee] = await view(controllerId, controllerI, 'quoteTransfer', [alice.address, bob.address, 100n * XFN + 99n]);
+check('native transfer charges the quoted fee', (await balance(bob.address)) - bobBefore === net && (await balance(feeAccount.address)) === fee, `${net}+${fee}`);
+let feesBefore = await balance(feeAccount.address);
+bobBefore = await balance(bob.address);
+await send(alice, token, erc20I.encodeFunctionData('transfer', [bob.address, 100n * XFN]));
+check('ERC-20 transfer charges it too', (await balance(bob.address)) - bobBefore === 99n * XFN && (await balance(feeAccount.address)) - feesBefore === XFN);
+
+// ---------------------------------------------------------------- holder burn (fee still on)
+r = await call(bob, 'burn', [50n * XFN]);
+check('burn needs an approval', !r.ok, revertName(r));
+await send(bob, token, erc20I.encodeFunctionData('approve', [controller, 50n * XFN]));
+let supplyBefore = await supply();
+bobBefore = await balance(bob.address);
+feesBefore = await balance(feeAccount.address);
+r = await call(bob, 'burn', [50n * XFN]);
+check('burn is exact and free of the transfer fee', r.ok && supplyBefore - (await supply()) === 50n * XFN
+  && bobBefore - (await balance(bob.address)) === 50n * XFN && (await balance(feeAccount.address)) === feesBefore, revertName(r));
+
+// ---------------------------------------------------------------- bridge
+const bridgeDeploy = await send(alice, null, concat([bridgeBytecode, bridgeI.encodeDeploy([controller])]), { gas: 2_000_000n });
+const bridge = bridgeDeploy.address;
+const viaBridge = (fn, a, o) => send(alice, bridge, bridgeI.encodeFunctionData(fn, a), o);
+await call(admin, 'proposeBridgeMinter', [bridge]);
+await call(admin, 'proposeChain', [SOURCE_CHAIN, 1]);
+await sleep(4000);
+r = await call(bob, 'activateBridgeMinter');
+check('bridge minter appointed', r.ok, revertName(r));
+r = await call(bob, 'activateChain', [SOURCE_CHAIN]);
+check('counterpart chain registered', r.ok, revertName(r));
+await call(admin, 'setBridgeFee', [200]);
+const mint = (n, to, gross, min = 0n) => viaBridge('mint', [toBeHex(n, 32), SOURCE_CHAIN, keccakText(`burn ${n}`), to, gross, min]);
+
+bobBefore = await balance(bob.address);
+feesBefore = await balance(feeAccount.address);
+supplyBefore = await supply();
+r = await mint(1, bob.address, 100n * XFN);
+check('bridge mint splits the fee exactly, with both fees on', r.ok && (await balance(bob.address)) - bobBefore === 98n * XFN
+  && (await balance(feeAccount.address)) - feesBefore === 2n * XFN && (await supply()) - supplyBefore === 100n * XFN, revertName(r));
+r = await mint(1, bob.address, 100n * XFN);
+check('replay refused', !r.ok, revertName(r));
+supplyBefore = await supply();
+r = await mint(2, closed.address, 10n * XFN);
+check('mint to an unassociated account reverts and mints nothing', !r.ok && (await supply()) === supplyBefore, revertName(r));
+await native(new H.TokenAssociateTransaction().setAccountId(closed.id).setTokenIds([tokenId]), closed.key);
+r = await mint(2, closed.address, 10n * XFN);
+check('the same mint succeeds once associated', r.ok && (await balance(closed.address)) === 98n * XFN / 10n, revertName(r));
+const fresh = Wallet.createRandom().address;
+r = await mint(3, fresh, 10n * XFN);
+const freshBalance = await balance(fresh).catch((e) => String(e));
+check('mint to a never-used EVM address creates its account', r.ok && freshBalance === 98n * XFN / 10n, `${revertName(r)} gas ${r.gasUsed}`);
+r = await mint(4, `0x${controllerId.num.toString(16).padStart(40, '0')}`, XFN);
+check('mint to the controller under its long-zero address is refused', !r.ok, revertName(r));
+supplyBefore = await supply();
+
+// checkDelivery: asks the network itself, and leaves nothing behind
+const delivery = async (to, amount = XFN, target = controller) => {
+  const result = await send(bob, target, controllerI.encodeFunctionData('checkDelivery', [to, amount]));
+  return result.ok ? Number(BigInt(`0x${Buffer.from(result.record.contractFunctionResult.bytes).toString('hex')}`)) : revertName(result);
+};
+const stranger = await account('stranger', 0);
+const longZero = (id) => `0x${id.num.toString(16).padStart(40, '0')}`;
+const unused = Wallet.createRandom().address;
+for (const [label, to, want] of [
+  ['a payable account', bob.address, 22], ['an unassociated account', stranger.address, 184],
+  ['a never-used EVM address', unused, 22],
+]) { const got = await delivery(to); check(`checkDelivery: ${label}`, got === want, got); }
+for (const [label, to] of [
+  ['a non-canonical (long-zero) address', longZero(bob.id)], ['a system account', toBeHex(0x167, 20)],
+  ['an entity that does not exist', toBeHex(99_999_999, 20)], ['another contract\'s token address', token],
+]) { const got = await delivery(to); check(`checkDelivery refuses ${label}`, got !== 22, got); }
+const unusedCode = await new H.AccountInfoQuery().setAccountId(H.AccountId.fromEvmAddress(0, 0, unused)).execute(client).then(() => 'exists', () => 'absent');
+check('checkDelivery changes neither supply nor accounts', (await supply()) === supplyBefore && unusedCode === 'absent', unusedCode);
+
+const full = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, MAX_SUPPLY])]), { gas: 8_000_000n, hbar: 200 });
+const fullToken = (await view(full.contractId, controllerI, 'token'))[0];
+const overCap = async () => delivery(bob.address, 1n, full.address);
+check('below the cap a mint is possible', (await overCap()) === 22);
+await native(new H.TokenAssociateTransaction().setAccountId(admin.id).setTokenIds([H.TokenId.fromString(`0.0.${BigInt(fullToken)}`)]), admin.key);
+const fullGenesis = await send(bob, full.address, controllerI.encodeFunctionData('mintGenesis', []));
+const capCode = await overCap();
+check('the network enforces the 2bn cap', fullGenesis.ok && capCode === 236, capCode);
+
+// ---------------------------------------------------------------- a treasury that cannot be paid
+r = await call(bob, 'disableBrokenTransferFee');
+check('a working transfer fee cannot be disabled by anyone', !r.ok, revertName(r));
+for (const gas of [150_000n, 250_000n, 400_000n, 600_000n]) await call(bob, 'disableBrokenTransferFee', [], { gas });
+check('nor by starving the check of gas', (await view(controllerId, controllerI, 'getTransferFee'))[0] === 100n);
+await sdkTransfer(feeAccount, admin, await balance(feeAccount.address));
+const left = await native(new H.TokenDissociateTransaction().setAccountId(feeAccount.id).setTokenIds([tokenId]), feeAccount.key);
+const blocked = await sdkTransfer(alice, bob, XFN);
+check('a dissociated treasury blocks fee-paying transfers', left === 'SUCCESS' && blocked !== 'SUCCESS', blocked);
+r = await call(bob, 'disableBrokenTransferFee');
+check('any holder can then switch the fee off', r.ok && (await sdkTransfer(alice, bob, XFN)) === 'SUCCESS', revertName(r));
+await native(new H.TokenAssociateTransaction().setAccountId(feeAccount.id).setTokenIds([tokenId]), feeAccount.key);
+
+r = await viaBridge('associate', []);
+console.log(`     bridge explicit association: ${r.ok ? 'done' : 'already automatic'}`);
+await send(bob, token, erc20I.encodeFunctionData('transfer', [bridge, 20n * XFN]));
+r = await viaBridge('burn', [toBeHex(9, 32), SOURCE_CHAIN, 20n * XFN]);
+check('bridge burn needs an approval', !r.ok);
+await viaBridge('approve', [20n * XFN]);
+supplyBefore = await supply();
+r = await viaBridge('burn', [toBeHex(9, 32), SOURCE_CHAIN, 20n * XFN]);
+check('bridge burn destroys the escrow', r.ok && supplyBefore - (await supply()) === 20n * XFN
+  && (await balance(bridge)) === 0n, revertName(r));
+
+// ---------------------------------------------------------------- InterledgerBridgeHedera, transfer fee on
+const abiCoder = AbiCoder.defaultAbiCoder();
+const groupA = [Wallet.createRandom(), Wallet.createRandom()];
+const groupB = [Wallet.createRandom(), Wallet.createRandom()];
+const addresses = (group) => group.map((w) => w.address);
+const real = await send(alice, null, concat([realBridgeBytecode, realBridgeI.encodeDeploy(
+  [admin.address, controller, SOURCE_CHAIN, [addresses(groupA), addresses(groupB), 2, 2]])]), { gas: 7_500_000n });
+check('InterledgerBridgeHedera deploys and associates itself', real.ok, `${revertName(real)} gas ${real.gasUsed}`);
+const onBridge = (from, fn, a = [], o) => send(from, real.address, realBridgeI.encodeFunctionData(fn, a), o);
+await call(admin, 'setTransferFee', [200]);
+await call(admin, 'proposeBridgeMinter', [real.address]);
+await sleep(4000);
+r = await call(bob, 'activateBridgeMinter');
+check('it is appointed minter', r.ok, revertName(r));
+const party = (address) => zeroPadValue(address, 32);
+const remoteBridge = party(Wallet.createRandom().address);
+const remoteToken = party(Wallet.createRandom().address);
+r = await onBridge(admin, 'setCounterpart', [remoteBridge, remoteToken]);
+check('it is paired', r.ok, revertName(r));
+
+const receiptType = 'tuple(bytes32,uint256,uint256,bytes32)';
+const receipt = (label) => [keccakText(label), 0, 1, keccakText(`${label} block`)];
+const digestOf = (types, values) => keccak256(abiCoder.encode(types, values));
+const transferType = realBridgeI.getFunction('computeTransferId').inputs[0].format('full');
+const transferId = (t) => digestOf(['bytes32', transferType], [keccakText('FNX_BRIDGE_TRANSFER_V1'), t]);
+const certificate = async (stage, id, evidence) => {
+  const validUntil = Math.floor(Date.now() / 1000) + 3600;
+  const domain = { name: 'FortisNet Interledger Bridge', version: '1', chainId: CHAIN_ID, verifyingContract: real.address };
+  const types = { Attestation: [['bytes32', 'stage'], ['bytes32', 'transferId'], ['bytes32', 'evidenceHash'],
+    ['uint256', 'validatorEpoch'], ['uint64', 'validUntil']].map(([type, name]) => ({ type, name })) };
+  const message = { stage: keccakText(stage), transferId: id, evidenceHash: evidence, validatorEpoch: 1, validUntil };
+  const sign = (group) => Promise.all([...group]
+    .sort((a, b) => (BigInt(a.address) < BigInt(b.address) ? -1 : 1)).map((w) => w.signTypedData(domain, types, message)));
+  return [1, validUntil, await sign(groupA), await sign(groupB)];
+};
+const secret = toBeHex(0x123456, 32);
+const now = () => Math.floor(Date.now() / 1000);
+
+// Outbound: lock, process, burn.
+const lock = async (refundIn, burnIn) => {
+  await send(bob, token, erc20I.encodeFunctionData('approve', [real.address, 10n * XFN]));
+  const result = await onBridge(bob, 'lockForBridge', [party(alice.address), 10n * XFN, 10n * XFN, 0, sha256(secret), now() + refundIn, now() + burnIn]);
+  return { result, id: result.ok ? `0x${Buffer.from(result.record.contractFunctionResult.bytes).toString('hex')}` : undefined };
+};
+bobBefore = await balance(bob.address);
+feesBefore = await balance(feeAccount.address);
+const refunded = await lock(6, 600);
+check('lock is free of the 2% transfer fee', refunded.result.ok && (await balance(real.address)) === 10n * XFN
+  && (await balance(feeAccount.address)) === feesBefore, revertName(refunded.result));
+await sleep(8000);
+r = await onBridge(alice, 'refundDeposit', [refunded.id]);
+check('refund returns the exact deposit', r.ok && (await balance(bob.address)) === bobBefore, revertName(r));
+const outbound = await lock(300, 600);
+const registryReceipt = receipt('registry');
+const registryHash = digestOf([receiptType], [registryReceipt]);
+r = await onBridge(alice, 'markProcessing', [outbound.id, registryReceipt, await certificate('REGISTRY_FINALIZED', outbound.id, registryHash)]);
+check('deposit marked processing', r.ok, revertName(r));
+supplyBefore = await supply();
+r = await onBridge(alice, 'burnTransfer', [outbound.id, secret, await certificate('AUTHORIZE_BURN', outbound.id, registryHash)]);
+check('outbound burn destroys exactly the deposit', r.ok && supplyBefore - (await supply()) === 10n * XFN
+  && (await balance(real.address)) === 0n, revertName(r));
+
+// Inbound: register, mint.
+const incoming = (n, recipient) => [SOURCE_CHAIN, remoteBridge, remoteToken, CHAIN_ID, party(real.address), party(token), n,
+  party(alice.address), party(recipient), 100n * XFN, 0, sha256(secret), now() + 600, now() + 1200];
+const register = async (t) => {
+  const lockReceipt = receipt('lock');
+  return onBridge(alice, 'registerTransfer', [t, lockReceipt,
+    await certificate('LOCK_FINALIZED', transferId(t), digestOf([receiptType], [lockReceipt]))]);
+};
+r = await register(incoming(0, longZero(bob.id)));
+check('a non-canonical recipient is refused before the source burn', !r.ok && revertName(r).startsWith('RecipientCannotReceive'), revertName(r));
+r = await register(incoming(1, stranger.address));
+check('an unassociated recipient is refused before the source burn', !r.ok && revertName(r).startsWith('RecipientCannotReceive'), revertName(r));
+const inbound = incoming(2, bob.address);
+r = await register(inbound);
+check('a payable recipient is registered', r.ok, `${revertName(r)} gas ${r.gasUsed}`);
+const evidence = [receipt('burn'), 0];
+bobBefore = await balance(bob.address);
+r = await onBridge(alice, 'mintFromBurn', [inbound, evidence,
+  await certificate('BURN_FINALIZED', transferId(inbound), digestOf([`tuple(${receiptType},uint256)`], [evidence]))]);
+check('inbound mint pays the recipient, less the 2% bridge fee', r.ok && (await balance(bob.address)) - bobBefore === 98n * XFN, `${revertName(r)} gas ${r.gasUsed}`);
+await call(admin, 'setTransferFee', [0]);
+
+// ---------------------------------------------------------------- mistakes
+check('controller holds no XFN at rest', (await balance(controller)) === 0n);
+await native(new H.TransferTransaction().addHbarTransfer(alice.id, new H.Hbar(-5))
+  .addHbarTransfer(H.AccountId.fromString(controllerId.toString()), new H.Hbar(5)), alice.key);
+r = await call(admin, 'recoverHbar', [admin.address]);
+check('HBAR sent natively is recoverable', r.ok
+  && (await hbarOf(controllerId)).isZero(), revertName(r));
+await sdkTransfer(bob, { id: H.AccountId.fromString(controllerId.toString()) }, XFN);
+bobBefore = await balance(bob.address);
+r = await call(admin, 'recoverERC20', [token, bob.address, XFN]);
+check('XFN sent by mistake is recoverable', r.ok && (await balance(bob.address)) - bobBefore === XFN, revertName(r));
+const contractInfo = await new H.ContractInfoQuery().setContractId(controllerId).execute(client);
+check('nobody outside holds an admin key on the controller contract', contractInfo.adminKey == null || isController(contractInfo.adminKey), String(contractInfo.adminKey));
+
+client.close();
+console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
+process.exit(failures ? 1 : 0);

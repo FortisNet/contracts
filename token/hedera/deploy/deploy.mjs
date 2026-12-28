@@ -1,0 +1,497 @@
+#!/usr/bin/env node
+// Deploys XFN's contracts to Hedera and checks the result. See "Deploy" in ../README.md.
+//
+//   node deploy/deploy.mjs controller testnet --admin 0x...            check everything, send nothing
+//   node deploy/deploy.mjs controller testnet --admin 0x... --account deployer --broadcast
+//   node deploy/deploy.mjs bridge testnet --admin 0x... --remote-chain 11155111 \
+//     --validators-a 0x...,0x... --quorum-a 2 --validators-b 0x...,0x... --quorum-b 2
+//
+// Nothing here can be undone on chain: the token, its keys and the genesis amount are permanent. So the
+// script only plans unless given --broadcast, refuses to deploy a second time by accident, and afterwards
+// reads every permanent setting back from the network instead of trusting that it was sent.
+//
+// It needs Foundry and Node.js 22+ and has no npm dependencies. Signing is done by Foundry with an
+// encrypted keystore; the script never sees a private key or a password.
+import child from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { parseArgs } from 'node:util';
+
+const PROJECT = path.resolve(import.meta.dirname, '..');
+const REPOSITORY = path.resolve(PROJECT, '../..');
+const RECORDS = path.join(import.meta.dirname, 'deployments.json');
+
+export const NETWORKS = {
+  mainnet: { chainId: 295, rpc: 'https://mainnet.hashio.io/api', mirror: 'https://mainnet.mirrornode.hedera.com' },
+  testnet: { chainId: 296, rpc: 'https://testnet.hashio.io/api', mirror: 'https://testnet.mirrornode.hedera.com' },
+  // For deploy.test.mjs, whose mock of the token service needs more gas than the real one.
+  local: { chainId: 298, rpc: 'http://127.0.0.1:8545', mirror: 'http://127.0.0.1:5551', controllerGas: 9_000_000 },
+};
+
+// The same limits as integration/live.mjs, which proves them on a real node.
+const GAS = { controller: 5_500_000, bridge: 7_500_000 };
+const CONTRACTS = { controller: 'FortisNetTokenController', bridge: 'InterledgerBridgeHedera' };
+const UNIT = 1_000_000n;
+const MAX_SUPPLY = 2_000_000_000n; // whole XFN
+const DEFAULT_GENESIS = '10000000'; // whole XFN
+const ZERO = `0x${'0'.repeat(40)}`;
+// 1 USD plus the 20% that Hedera adds for creating a token from a contract.
+const CREATION_FEE_CENTS = 120;
+const MAX_VALIDATORS = 32;
+
+export class DeployError extends Error {}
+const refuse = (message) => { throw new DeployError(message); };
+const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------- input
+
+export function readOptions(argv) {
+  const { values, positionals } = parseArgs({
+    args: argv, allowPositionals: true, strict: true,
+    options: {
+      admin: { type: 'string' }, genesis: { type: 'string', default: DEFAULT_GENESIS },
+      controller: { type: 'string' }, 'remote-chain': { type: 'string' },
+      'validators-a': { type: 'string' }, 'validators-b': { type: 'string' },
+      'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
+      account: { type: 'string' }, keystore: { type: 'string' }, 'password-file': { type: 'string' },
+      deployer: { type: 'string' }, check: { type: 'string' }, records: { type: 'string', default: RECORDS },
+      broadcast: { type: 'boolean', default: false }, verify: { type: 'boolean', default: false },
+      replace: { type: 'boolean', default: false }, 'allow-eoa-admin': { type: 'boolean', default: false },
+      help: { type: 'boolean', default: false },
+    },
+  });
+  if (values.help) return { help: true };
+  const [kind, networkName, ...rest] = positionals;
+  if (!Object.hasOwn(CONTRACTS, kind ?? '') || !Object.hasOwn(NETWORKS, networkName ?? '') || rest.length) {
+    refuse('Usage: deploy.mjs <controller|bridge> <testnet|mainnet> --admin <address> [options]');
+  }
+  const address = (name, value) => {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(value ?? '') || same(value, ZERO)) refuse(`--${name} must be a non-zero EVM address`);
+    return value;
+  };
+  const options = { ...values, kind, networkName, network: NETWORKS[networkName], admin: address('admin', values.admin) };
+  for (const name of ['controller', 'check', 'deployer']) if (values[name]) address(name, values[name]);
+  if (values.check && values.broadcast) refuse('--check inspects a contract that is already deployed; drop --broadcast');
+  if (values.broadcast && !values.account === !values.keystore) refuse('--broadcast needs either --account or --keystore');
+  if (values.account && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,62}$/.test(values.account)) refuse('--account must be a Foundry keystore name');
+
+  if (kind === 'controller') {
+    if (!/^\d+$/.test(values.genesis) || BigInt(values.genesis) > MAX_SUPPLY) {
+      refuse(`--genesis is in whole XFN, from 0 to ${MAX_SUPPLY}`);
+    }
+    options.genesisUnits = BigInt(values.genesis) * UNIT;
+    return options;
+  }
+  if (!/^[1-9]\d*$/.test(values['remote-chain'] ?? '') || BigInt(values['remote-chain']) >= 2n ** 64n) {
+    refuse('--remote-chain must be the chain ID of the other side');
+  }
+  options.remoteChain = values['remote-chain'];
+  if (options.remoteChain === String(options.network.chainId)) refuse('--remote-chain is this same chain');
+  options.groupA = (values['validators-a'] ?? '').split(',').filter(Boolean).map((v) => address('validators-a', v.trim()));
+  options.groupB = (values['validators-b'] ?? '').split(',').filter(Boolean).map((v) => address('validators-b', v.trim()));
+  const all = [...options.groupA, ...options.groupB].map((v) => v.toLowerCase());
+  if (new Set(all).size !== all.length) refuse('A validator is listed twice; the two groups must not overlap');
+  for (const [group, name] of [[options.groupA, 'a'], [options.groupB, 'b']]) {
+    const quorum = values[`quorum-${name}`];
+    if (!group.length || group.length > MAX_VALIDATORS) refuse(`--validators-${name} needs 1 to ${MAX_VALIDATORS} addresses`);
+    if (!/^[1-9]\d*$/.test(quorum ?? '') || Number(quorum) > group.length) refuse(`--quorum-${name} must be from 1 to ${group.length}`);
+  }
+  options.quorumA = values['quorum-a'];
+  options.quorumB = values['quorum-b'];
+  return options;
+}
+
+// ---------------------------------------------------------------- pure checks, tested on their own
+
+/** Contract number in a protobuf-encoded `Key { contractID }` as the mirror node reports it, or null. */
+export function contractKeyNumber(key) {
+  if (key?._type !== 'ProtobufEncoded') return null;
+  const bytes = Buffer.from(key.key, 'hex');
+  // Field 1 (contractID), its length, then field 3 (contractNum). Zero shard and realm are omitted.
+  // Field 8 would be a delegatable key, which is weaker and must not be accepted as this one.
+  if (bytes.length < 4 || bytes[0] !== 0x0a || bytes[1] !== bytes.length - 2 || bytes[2] !== 0x18) return null;
+  let number = 0n;
+  for (let i = 3; i < bytes.length; i++) {
+    number |= BigInt(bytes[i] & 0x7f) << BigInt(7 * (i - 3));
+    if (!(bytes[i] & 0x80)) return i === bytes.length - 1 ? number : null;
+  }
+  return null;
+}
+
+/** Whether on-chain code is this build's code. Immutable values are zero in the build, so they are skipped. */
+export function sameCode(onChain, artifact) {
+  const actual = Buffer.from(onChain.slice(2), 'hex');
+  const expected = Buffer.from(artifact.deployedBytecode.object.slice(2), 'hex');
+  if (actual.length === 0 || actual.length !== expected.length) return false;
+  for (const places of Object.values(artifact.deployedBytecode.immutableReferences ?? {})) {
+    for (const { start, length } of places) actual.fill(0, start, start + length);
+  }
+  return actual.equals(expected);
+}
+
+/** HBAR to send with the token creation: twice the fee, because the exchange rate moves. The rest returns. */
+export function creationHbar({ cent_equivalent: cents, hbar_equivalent: hbar }) {
+  if (!(cents > 0 && hbar > 0)) refuse('The mirror node returned no usable HBAR exchange rate');
+  return Math.ceil((2 * CREATION_FEE_CENTS * hbar) / cents);
+}
+
+/** Everything about the native token that can never be changed. Returns [label, passed] pairs. */
+export function tokenChecks(token, controllerId) {
+  const number = BigInt(controllerId.split('.')[2]);
+  const absent = ['admin_key', 'kyc_key', 'freeze_key', 'wipe_key', 'pause_key', 'metadata_key'];
+  return [
+    ['token is FortisNet Token, XFN, 6 decimals',
+      token.name === 'FortisNet Token' && token.symbol === 'XFN' && String(token.decimals) === '6'],
+    ['network enforces a 2,000,000,000 XFN cap',
+      token.supply_type === 'FINITE' && String(token.max_supply) === String(MAX_SUPPLY * UNIT)],
+    ['no admin, KYC, freeze, wipe, pause or metadata key', absent.every((key) => token[key] === null)],
+    ['only the controller can change the supply', contractKeyNumber(token.supply_key) === number],
+    ['only the controller can change the fee', contractKeyNumber(token.fee_schedule_key) === number],
+    ['the controller is the treasury account', token.treasury_account_id === controllerId],
+    ['the token is not deleted', token.deleted === false],
+  ];
+}
+
+// ---------------------------------------------------------------- Foundry, RPC and mirror node
+
+const rpcUrl = (network) => process.env.HEDERA_RPC_URL || network.rpc;
+const mirrorUrl = (network) => process.env.HEDERA_MIRROR_URL || network.mirror;
+// A private endpoint can contain an API key.
+const redact = (text) => [process.env.HEDERA_RPC_URL, process.env.HEDERA_MIRROR_URL].filter(Boolean)
+  .reduce((result, url) => result.replaceAll(url, '[endpoint]'), String(text));
+
+function run(command, args, { network, prompt = false } = {}) {
+  // Foundry gets only what it needs, so no FOUNDRY_* or ETH_* variable can change the build or the signer.
+  const env = {};
+  for (const name of ['HOME', 'PATH', 'TMPDIR', 'TERM', 'LANG']) if (process.env[name]) env[name] = process.env[name];
+  if (network) env.ETH_RPC_URL = rpcUrl(network);
+  const result = child.spawnSync(command, args, {
+    cwd: PROJECT, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    stdio: [prompt ? 'inherit' : 'ignore', 'pipe', prompt ? 'inherit' : 'pipe'],
+  });
+  if (result.error) refuse(`Could not run ${command}: ${result.error.message}`);
+  if (result.status !== 0) refuse(redact(`${command} ${args[0]} failed\n${result.stderr ?? ''}${result.stdout}`.trim()));
+  return result.stdout.trim();
+}
+
+async function rpc(network, method, params = []) {
+  const response = await fetch(rpcUrl(network), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20_000),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const body = await response.json();
+  if (body.error) refuse(redact(`${method}: ${body.error.message}`));
+  return body.result;
+}
+
+/** GET from the mirror node; null when it does not know the entity. */
+async function mirror(network, route) {
+  const response = await fetch(`${mirrorUrl(network)}/api/v1/${route}`, { signal: AbortSignal.timeout(20_000) });
+  if (response.status === 404) return null;
+  if (!response.ok) refuse(`The mirror node answered HTTP ${response.status}`);
+  return response.json();
+}
+
+/** The mirror node runs a few seconds behind consensus. */
+async function eventually(read, what) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const value = await read();
+    if (value) return value;
+    await sleep(2_000);
+  }
+  return refuse(`${what} did not appear within a minute`);
+}
+
+const view = (network, to, signature, ...args) =>
+  JSON.parse(run('cast', ['call', to, signature, ...args, '--json'], { network }));
+const artifactOf = (name) => JSON.parse(fs.readFileSync(path.join(PROJECT, 'out', `${name}.sol`, `${name}.json`), 'utf8'));
+const tokenIdOf = (address) => `0.0.${BigInt(address)}`;
+
+// ---------------------------------------------------------------- records
+
+const readRecords = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+
+/** Stores `entry`, keeping an entry it replaces under `previous`. */
+function record(options, entry, { replaces = false } = {}) {
+  const records = readRecords(options.records);
+  const network = (records[options.networkName] ??= { chainId: options.network.chainId });
+  const old = network[options.kind];
+  // A pending entry that is replaced never became a contract.
+  if (replaces && old && old.status !== 'pending') (network.previous ??= []).push({ kind: options.kind, ...old });
+  network[options.kind] = entry;
+  const temporary = `${options.records}.tmp`;
+  fs.writeFileSync(temporary, `${JSON.stringify(records, null, 2)}\n`);
+  fs.renameSync(temporary, options.records);
+}
+
+function sourceState() {
+  const git = (...args) => run('git', ['-C', REPOSITORY, ...args]);
+  const changed = git('status', '--porcelain', '--', 'token/hedera', 'token/evm/src', 'token/evm/lib',
+    ':!token/hedera/deploy/deployments.json');
+  return { commit: git('rev-parse', 'HEAD'), dirtyTree: changed !== '' };
+}
+
+// ---------------------------------------------------------------- before
+
+async function preflight(options) {
+  const { network, networkName, kind } = options;
+  for (const folder of [PROJECT, REPOSITORY]) {
+    if (fs.existsSync(path.join(folder, '.env'))) refuse(`Foundry would read ${path.join(folder, '.env')}; move it away first`);
+  }
+  const chainId = Number(await rpc(network, 'eth_chainId'));
+  if (chainId !== network.chainId) refuse(`The RPC endpoint is chain ${chainId}, not ${networkName} (${network.chainId})`);
+
+  const source = sourceState();
+  if (networkName === 'mainnet' && source.dirtyTree && !options.check) {
+    refuse('Commit the contract sources first, so the deployed code can be traced to a commit');
+  }
+  const existing = readRecords(options.records)[networkName]?.[kind];
+  if (existing && !options.replace && !options.check) {
+    refuse(existing.status === 'pending'
+      ? `An earlier ${kind} deployment may have gone through. Look up the deployer on HashScan. If a contract was ` +
+        'created, run this again with --check <address>. If not, use --replace.'
+      : `${networkName} already has a ${kind} at ${existing.address}. Another one would be a separate ` +
+        `${kind === 'controller' ? 'token' : 'bridge'}. Use --replace if that is intended.`);
+  }
+
+  // Minting to an address that is not the account's own fails, so an administrator named by the wrong
+  // form of its address could never receive the genesis supply.
+  const admin = await mirror(network, `accounts/${options.admin}`);
+  if (!admin || admin.deleted) refuse('The administrator has no Hedera account at that address yet');
+  if (!same(admin.evm_address, options.admin)) refuse(`Use the administrator's own EVM address, ${admin.evm_address}`);
+  const adminIsContract = (await rpc(network, 'eth_getCode', [options.admin, 'latest'])).length > 2;
+  if (networkName === 'mainnet' && !adminIsContract && !options['allow-eoa-admin']) {
+    refuse('The administrator is a single key. Use a TimelockController or multisig, or pass --allow-eoa-admin');
+  }
+
+  run('forge', ['build', 'src']);
+  const plan = { source, adminIsContract, gas: (kind === 'controller' && network.controllerGas) || GAS[kind], hbar: 0 };
+  if (kind === 'controller') {
+    plan.args = [options.admin, String(options.genesisUnits)];
+    plan.hbar = creationHbar((await mirror(network, 'network/exchangerate')).current_rate);
+  } else {
+    const recorded = readRecords(options.records)[networkName]?.controller;
+    if (!options.controller && recorded?.status !== 'checked') refuse('Deploy and check the controller first, or pass --controller');
+    plan.controller = options.controller ?? recorded.address;
+    // A wrong address here would be permanent, so prove it controls the token before using it.
+    await report(await inspectToken(network, plan.controller));
+    plan.args = [options.admin, plan.controller, options.remoteChain,
+      `([${options.groupA}],[${options.groupB}],${options.quorumA},${options.quorumB})`];
+  }
+  const gasPrice = BigInt(await rpc(network, 'eth_gasPrice'));
+  // JSON-RPC uses 18 decimals for HBAR.
+  plan.maximumCost = BigInt(plan.hbar) * 10n ** 18n + BigInt(plan.gas) * gasPrice;
+  if (options.deployer) {
+    const balance = BigInt(await rpc(network, 'eth_getBalance', [options.deployer, 'latest']));
+    if (balance < plan.maximumCost) refuse(`The deployer needs ${hbar(plan.maximumCost)} HBAR and has ${hbar(balance)}`);
+  }
+  return plan;
+}
+
+const hbar = (wei) => (Number(wei / 10n ** 14n) / 10_000).toFixed(2);
+
+function printPlan(options, plan) {
+  const rows = [
+    ['network', `${options.networkName} (chain ${options.network.chainId})`],
+    ['contract', CONTRACTS[options.kind]],
+    ['commit', `${plan.source.commit.slice(0, 12)}${plan.source.dirtyTree ? ', with uncommitted changes' : ''}`],
+    ['administrator', `${options.admin} (${plan.adminIsContract ? 'contract' : 'single key'})`],
+  ];
+  if (options.kind === 'controller') {
+    rows.push(['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN, permanent`]);
+  } else {
+    rows.push(['controller', plan.controller], ['remote chain', options.remoteChain],
+      ['validators A', `${options.quorumA} of ${options.groupA.join(', ')}`],
+      ['validators B', `${options.quorumB} of ${options.groupB.join(', ')}`]);
+  }
+  if (!options.check) rows.push(['at most', `${hbar(plan.maximumCost)} HBAR, unused creation fee returned`]);
+  for (const [name, value] of rows) console.log(`  ${name.padEnd(15)} ${value}`);
+}
+
+// ---------------------------------------------------------------- after
+
+async function report({ checks }) {
+  for (const [label, passed] of checks) console.log(`  ${passed ? 'ok  ' : 'FAIL'} ${label}`);
+  if (checks.some(([, passed]) => !passed)) refuse('The deployed contract is not what was intended. Do not use it.');
+}
+
+async function inspectToken(network, controller) {
+  const contract = await eventually(() => mirror(network, `contracts/${controller}`), 'The controller');
+  const [token] = view(network, controller, 'token()(address)');
+  const entity = await eventually(() => mirror(network, `tokens/${tokenIdOf(token)}`), 'The token');
+  return { token, tokenId: entity.token_id, entity, contract, checks: tokenChecks(entity, contract.contract_id) };
+}
+
+/** Whether nobody holds a key that could delete or replace the contract. */
+const hasNoOutsideKey = (contract) =>
+  contract.admin_key === null || contractKeyNumber(contract.admin_key) === BigInt(contract.contract_id.split('.')[2]);
+
+async function inspect(options, plan, address) {
+  const { network } = options;
+  const code = await eventually(async () => {
+    const found = await rpc(network, 'eth_getCode', [address, 'latest']);
+    return found.length > 2 && found;
+  }, 'The contract');
+  const checks = [['code is exactly this build', sameCode(code, artifactOf(CONTRACTS[options.kind]))]];
+  // Calling a different contract below would only produce confusing errors.
+  if (!checks[0][1]) return { checks };
+  const read = (signature, ...args) => view(network, address, signature, ...args);
+  checks.push(['administrator is the intended one', same(read('defaultAdmin()(address)')[0], options.admin)]);
+
+  if (options.kind === 'controller') {
+    const { token, tokenId, entity, contract, checks: found } = await inspectToken(network, address);
+    const pending = BigInt(read('pendingGenesisSupply()(uint256)')[0]);
+    const minted = pending === 0n && options.genesisUnits !== 0n;
+    checks.push(
+      ['nobody holds a key to the controller', hasNoOutsideKey(contract)],
+      ...found,
+      ['genesis goes to the administrator', same(read('genesisRecipient()(address)')[0], options.admin)],
+      [minted ? 'genesis supply is already minted' : 'genesis supply is the intended amount, not minted yet',
+        minted ? BigInt(entity.total_supply) === options.genesisUnits
+          : pending === options.genesisUnits && BigInt(entity.total_supply) === 0n],
+      ['transfer and bridge fees are zero',
+        BigInt(read('getTransferFee()(uint256)')[0]) === 0n && BigInt(read('getBridgeFee()(uint256)')[0]) === 0n],
+      ['no bridge can mint yet', same(read('getBridgeMinter()(address)')[0], ZERO)],
+    );
+    return { checks, details: { token, tokenId, contractId: contract.contract_id, genesisSupply: String(options.genesisUnits) } };
+  }
+
+  const contract = await eventually(() => mirror(network, `contracts/${address}`), 'The bridge');
+  const [token] = view(network, plan.controller, 'token()(address)');
+  const tokenId = tokenIdOf(token);
+  const held = await mirror(network, `accounts/${contract.contract_id}/tokens?token.id=${tokenId}`);
+  const [groupA, groupB] = read('validators()(address[],address[])');
+  const list = (value) => (Array.isArray(value) ? value : value.replace(/[[\]\s]/g, '').split(',')).join().toLowerCase();
+  checks.push(
+    ['nobody holds a key to the bridge', hasNoOutsideKey(contract)],
+    ['bridge uses this controller and token',
+      same(read('controller()(address)')[0], plan.controller) && same(read('token()(address)')[0], token)],
+    ['bridge connects the intended chains',
+      BigInt(read('localChainId()(uint256)')[0]) === BigInt(network.chainId)
+        && BigInt(read('counterpartChainId()(uint256)')[0]) === BigInt(options.remoteChain)],
+    ['validator groups are the intended ones',
+      list(groupA) === list(options.groupA) && list(groupB) === list(options.groupB)],
+    ['signature quorums are the intended ones',
+      String(read('quorumA()(uint256)')[0]) === options.quorumA && String(read('quorumB()(uint256)')[0]) === options.quorumB],
+    ['bridge is associated with the token', Boolean(held?.tokens?.length)],
+    ['bridge is not paired yet', /^0x0{64}$/.test(read('counterpartBridge()(bytes32)')[0])],
+  );
+  return { checks, details: { controller: plan.controller, contractId: contract.contract_id, remoteChainId: options.remoteChain } };
+}
+
+// ---------------------------------------------------------------- deployment
+
+function broadcast(options, plan) {
+  const name = CONTRACTS[options.kind];
+  const signer = options.account ? ['--account', options.account] : ['--keystore', path.resolve(options.keystore)];
+  if (options['password-file']) signer.push('--password-file', path.resolve(options['password-file']));
+  const output = run('forge', ['create', `src/${name}.sol:${name}`, ...signer, '--broadcast', '--json',
+    '--gas-limit', String(plan.gas), ...(plan.hbar ? ['--value', `${plan.hbar}ether`] : []),
+    '--constructor-args', ...plan.args], { network: options.network, prompt: true });
+  const result = JSON.parse(output.slice(output.indexOf('{')));
+  return { address: result.deployedTo, txHash: result.transactionHash };
+}
+
+async function confirmMainnet(options) {
+  if (options.networkName !== 'mainnet') return;
+  if (!process.stdin.isTTY) refuse('A mainnet deployment has to be confirmed in a terminal');
+  const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await terminal.question('\nThis is permanent. Type mainnet to deploy: ');
+  terminal.close();
+  if (answer.trim() !== 'mainnet') refuse('Not confirmed; nothing was sent');
+}
+
+/** Publishes the source on sourcify.dev, which HashScan reads. */
+async function verifySource(options, address, txHash) {
+  const name = CONTRACTS[options.kind];
+  const input = run('forge', ['verify-contract', address, `src/${name}.sol:${name}`,
+    '--chain-id', String(options.network.chainId), '--show-standard-json-input']);
+  const api = 'https://sourcify.dev/server/v2/verify';
+  const response = await fetch(`${api}/${options.network.chainId}/${address}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(60_000),
+    body: JSON.stringify({
+      stdJsonInput: JSON.parse(input), compilerVersion: artifactOf(name).metadata.compiler.version,
+      contractIdentifier: `src/${name}.sol:${name}`, ...(txHash ? { creationTransactionHash: txHash } : {}),
+    }),
+  });
+  if (response.status === 409) return console.log('  ok   source is already verified');
+  const { verificationId } = await response.json();
+  if (!verificationId) refuse(`Sourcify refused the source (HTTP ${response.status})`);
+  const job = await eventually(async () => {
+    const state = await (await fetch(`${api}/${verificationId}`, { signal: AbortSignal.timeout(30_000) })).json();
+    return state.isJobCompleted && state;
+  }, 'The Sourcify result');
+  if (!job.contract?.match) refuse('Sourcify could not match the source');
+  return console.log(`  ok   source verified (${job.contract.match})`);
+}
+
+function nextSteps(options, address, details) {
+  if (options.kind === 'controller') {
+    return [
+      `Associate the administrator with the token: call associate() on ${details.token}`,
+      ...(options.genesisUnits ? [`Mint the genesis supply: call mintGenesis() on ${address}`] : []),
+      'Grant BRIDGE_MINTER_PAUSE_ROLE to the emergency multisig, then revoke it from the administrator',
+    ];
+  }
+  const chain = options.network.chainId;
+  return [
+    `On the controller, propose the other chain and this bridge: proposeChain(${options.remoteChain}, <type>), proposeBridgeMinter(${address})`,
+    `On the other chain's token: proposeChain(${chain}, 1), proposeBridgeMinter(<its bridge>)`,
+    'Two days later, call activateChain and activateBridgeMinter on both sides',
+    'Pair each bridge once, with setCounterpart(bridge, token). For the other side, Hedera is ' +
+      `(0x${address.slice(2).toLowerCase().padStart(64, '0')}, 0x${view(options.network, address, 'token()(address)')[0].slice(2).toLowerCase().padStart(64, '0')})`,
+  ];
+}
+
+export async function main(argv) {
+  const options = readOptions(argv);
+  if (options.help) {
+    const text = fs.readFileSync(import.meta.filename, 'utf8').split('\n').slice(1);
+    return console.log(text.slice(0, text.findIndex((line) => !line.startsWith('//'))).map((line) => line.slice(3)).join('\n'));
+  }
+  const plan = await preflight(options);
+  console.log(options.check ? 'Expected' : 'Plan');
+  printPlan(options, plan);
+  if (!options.check && !options.broadcast) return console.log('\nNothing was sent. Add --account <keystore> --broadcast to deploy.');
+
+  let replaces = false;
+  let entry = { status: 'pending', admin: options.admin, ...plan.source, startedAt: new Date().toISOString() };
+  if (options.check) {
+    // The code comparison below ties the contract to this source; the commit it was sent from is unknown.
+    const earlier = readRecords(options.records)[options.networkName]?.[options.kind];
+    const known = earlier && (earlier.status === 'pending' || same(earlier.address, options.check));
+    if (earlier && !known && !options.replace) refuse(`The record names ${earlier.address}. Use --replace to record this one instead`);
+    replaces = !known;
+    entry = { ...(known ? earlier : { admin: options.admin }), address: options.check };
+  } else {
+    await confirmMainnet(options);
+    // Written first: if the connection drops after sending, a second run must not create a second token.
+    record(options, entry, { replaces: true });
+    try {
+      entry = { ...entry, status: 'unchecked', ...broadcast(options, plan) };
+    } catch (error) {
+      throw new DeployError(`${error.message}\n\nThe transaction may still have gone through. Check the deployer on ` +
+        'HashScan before trying again.');
+    }
+    record(options, entry);
+    console.log(`\nDeployed ${entry.address}\n  transaction ${entry.txHash}`);
+  }
+
+  console.log('\nReading it back from the network');
+  const { checks, details } = await inspect(options, plan, entry.address);
+  await report({ checks });
+  record(options, { ...entry, status: 'checked', ...details, checkedAt: new Date().toISOString() }, { replaces });
+  if (options.verify) await verifySource(options, entry.address, entry.txHash);
+
+  console.log(`\nDone. Commit ${path.relative(process.cwd(), options.records)}. Next:`);
+  nextSteps(options, entry.address, details).forEach((step, i) => console.log(`  ${i + 1}. ${step}`));
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(`\n${redact(error instanceof DeployError || error.code?.startsWith('ERR_PARSE_ARGS') ? error.message : error.stack)}`);
+    process.exitCode = 1;
+  });
+}
