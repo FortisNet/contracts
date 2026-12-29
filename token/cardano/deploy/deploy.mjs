@@ -1,0 +1,324 @@
+#!/usr/bin/env node
+// Issues XFN on Cardano, creates its bridge, and builds the administrator's transactions. See "Deploy" in ../README.md.
+//
+//   node deploy/deploy.mjs token testnet --admin addr_test1... --key-file deployer.sk [--broadcast]
+//   node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file deployer.sk --remote-chain 11155111 \
+//     --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2 [--broadcast]
+//   node deploy/deploy.mjs change testnet controller '{"propose":{"kind":"minter","value":"<bridge>"}}' --from addr_test1...
+//
+// `token` and `bridge` show the plan and send nothing unless given --broadcast. With it, each step looks at the ledger
+// first and is skipped if it is done, so a run that was interrupted is finished by running it again.
+//
+// The deployer only pays: it needs about 200 ada and has no rights afterwards. --key-file holds its private key
+// (ed25519_sk1... or ed25519e_sk1...), readable by you alone and outside the repository.
+//
+// `change` prints an unsigned transaction for the administrator's wallet; --from is the address that pays for it. The
+// changes are listed at `govern` in ../src/xfn.mjs. With --key-file and --broadcast it signs and sends instead.
+//
+// Reads the network through Blockfrost, with BLOCKFROST_PROJECT_ID in the environment, or through your own node with
+// OGMIOS_URL and KUPO_URL.
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { parseArgs } from 'node:util';
+import { Blockfrost, Kupmios, Lucid, getAddressDetails, validatorToScriptHash } from '@lucid-evolution/lucid';
+import { SigningKey } from 'ethers';
+import { CHAIN_IDS } from '../../protocol/protocol.mjs';
+import * as xfn from '../src/xfn.mjs';
+
+export const NETWORKS = {
+  mainnet: { chainId: CHAIN_IDS.cardano.mainnet, name: 'Mainnet', blockfrost: 'https://cardano-mainnet.blockfrost.io/api/v0', prefix: 'addr1' },
+  testnet: { chainId: CHAIN_IDS.cardano.testnet, name: 'Preprod', blockfrost: 'https://cardano-preprod.blockfrost.io/api/v0', prefix: 'addr_test1' },
+  // For ../integration.
+  local: { chainId: CHAIN_IDS.cardano.testnet, name: 'Custom', prefix: 'addr_test1' },
+};
+const UNIT = 1_000_000n;
+const MAX_SUPPLY = 2_000_000_000n; // whole XFN
+
+export class DeployError extends Error {}
+const refuse = (message) => { throw new DeployError(message); };
+const json = (value) => JSON.stringify(value, (_, v) => (typeof v === 'bigint' ? String(v) : v));
+
+// ---------------------------------------------------------------- input
+
+const OPTIONS = {
+  admin: { type: 'string' }, genesis: { type: 'string', default: '10000000' }, 'key-file': { type: 'string' }, 'remote-chain': { type: 'string' },
+  'validators-a': { type: 'string' }, 'validators-b': { type: 'string' }, 'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
+  from: { type: 'string' }, 'native-script': { type: 'string' }, signer: { type: 'string' },
+  records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
+  broadcast: { type: 'boolean', default: false }, help: { type: 'boolean', default: false },
+};
+
+function readAddress(value, network, name) {
+  let details;
+  try { details = getAddressDetails(value ?? ''); } catch { /* reported below */ }
+  if (!value?.startsWith(network.prefix) || !['Base', 'Enterprise'].includes(details?.type)) refuse(`${name} must be an address of this network (${network.prefix}...)`);
+  return details.paymentCredential;
+}
+
+export function readValidators(values) {
+  const list = (name) => (values[`validators-${name}`] ?? '').split(',').map((key) => key.trim().toLowerCase()).filter(Boolean)
+    .map((key) => (key.startsWith('0x') ? key : `0x${key}`));
+  const quorum = (name) => (/^\d+$/.test(values[`quorum-${name}`] ?? '') ? Number(values[`quorum-${name}`]) : 0);
+  const validators = { groupA: list('a'), groupB: list('b'), quorumA: quorum('a'), quorumB: quorum('b') };
+  const all = [...validators.groupA, ...validators.groupB];
+  for (const key of all) {
+    let compressed;
+    try { compressed = SigningKey.computePublicKey(key, true); } catch { /* reported below */ }
+    if (compressed !== key) refuse(`Not a compressed secp256k1 key: ${key}`);
+  }
+  if (new Set(all).size !== all.length) refuse('A validator can be listed only once, in one group');
+  for (const name of ['A', 'B']) {
+    const [size, needed] = [validators[`group${name}`].length, validators[`quorum${name}`]];
+    if (size === 0 || size > 16) refuse(`--validators-${name.toLowerCase()} takes 1 to 16 keys`);
+    if (needed < 1 || needed > size) refuse(`--quorum-${name.toLowerCase()} must be from 1 to ${size}`);
+  }
+  return validators;
+}
+
+export function readOptions(argv) {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: OPTIONS });
+  if (values.help) return { help: true };
+  const [command, networkName, ...rest] = positionals;
+  if (!['token', 'bridge', 'change'].includes(command) || !Object.hasOwn(NETWORKS, networkName ?? '')) {
+    refuse('Usage: deploy.mjs <token|bridge|change> <testnet|mainnet> [options]; --help tells more');
+  }
+  const network = NETWORKS[networkName];
+  const options = { ...values, command, networkName, network };
+  if (networkName !== 'local' && (process.env.XFN_TEST_BLUEPRINT || process.env.XFN_TEST_DELAY)) refuse('The test scripts are for the local network only');
+  if (command === 'change') {
+    const [target, change, ...more] = rest;
+    if (!['controller', 'bridge'].includes(target) || !change || more.length) refuse('Usage: deploy.mjs change <network> <controller|bridge> <change as JSON>');
+    if (!values['key-file']) readAddress(values.from, network, '--from');
+    if (values.broadcast && !values['key-file']) refuse('--broadcast needs --key-file');
+    const signer = values.signer && readAddress(values.signer, network, '--signer');
+    let parsed;
+    try { parsed = JSON.parse(change); } catch { refuse('The change is not valid JSON'); }
+    if (Object.keys(parsed).length !== 1) refuse('One change at a time');
+    return { ...options, target, change: parsed, signer };
+  }
+  if (rest.length) refuse(`Unexpected: ${rest.join(' ')}`);
+  if (!values['key-file']) refuse('--key-file is required: the private key that pays for the deployment');
+  options.adminCredential = readAddress(values.admin, network, '--admin');
+  if (command === 'token') {
+    if (!/^\d+$/.test(values.genesis) || BigInt(values.genesis) > MAX_SUPPLY || BigInt(values.genesis) === 0n) refuse(`--genesis is in whole XFN, from 1 to ${MAX_SUPPLY}`);
+    return { ...options, genesisUnits: BigInt(values.genesis) * UNIT };
+  }
+  if (!/^\d+$/.test(values['remote-chain'] ?? '') || BigInt(values['remote-chain']) === 0n) refuse('--remote-chain must be the chain ID on the other side');
+  const remoteChain = BigInt(values['remote-chain']);
+  if (remoteChain === network.chainId || remoteChain >= 2n ** 64n) refuse('--remote-chain must be another chain, below 2^64');
+  return { ...options, remoteChain, validators: readValidators(values) };
+}
+
+function readKey(options) {
+  const file = path.resolve(options['key-file']);
+  const repository = path.resolve(import.meta.dirname, '../../..');
+  if (file.startsWith(repository + path.sep)) refuse('Keep the key file outside the repository');
+  if (!fs.existsSync(file)) refuse(`There is no ${file}`);
+  if (fs.statSync(file).mode & 0o077) refuse('The key file must be readable by you alone (mode 600)');
+  const key = fs.readFileSync(file, 'utf8').trim();
+  if (!/^ed25519e?_sk1[a-z0-9]+$/.test(key)) refuse('The key file must hold a key like ed25519_sk1...');
+  return key;
+}
+
+// ---------------------------------------------------------------- network
+
+export async function connect({ networkName, network, slotConfig }) {
+  const { BLOCKFROST_PROJECT_ID: project, OGMIOS_URL: ogmios, KUPO_URL: kupo } = process.env;
+  if (ogmios && kupo) return Lucid(new Kupmios(kupo, ogmios), network.name, slotConfig && { slotConfig });
+  if (!project || !network.blockfrost) refuse('Set BLOCKFROST_PROJECT_ID, or OGMIOS_URL and KUPO_URL');
+  if (!project.startsWith(network.name.toLowerCase())) refuse(`This Blockfrost project is not for ${networkName}`);
+  return Lucid(new Blockfrost(network.blockfrost, project), network.name);
+}
+
+/** Signs with the selected wallet and waits until the transaction is on the ledger. */
+export async function send(lucid, building, ...otherKeys) {
+  let signing = (await (await building).complete()).sign.withWallet();
+  for (const key of otherKeys) signing = signing.sign.withPrivateKey(key);
+  const signed = await signing.complete();
+  const hash = await signed.submit();
+  if (!await lucid.awaitTx(hash, 1_000)) refuse(`${hash} did not reach the ledger. Run this again`);
+  return hash;
+}
+
+const readRecords = (options) => (fs.existsSync(options.records) ? JSON.parse(fs.readFileSync(options.records, 'utf8')) : {});
+function record(options, changes) {
+  const records = readRecords(options);
+  records[options.networkName] = { chainId: String(options.network.chainId), ...records[options.networkName], ...changes };
+  fs.writeFileSync(`${options.records}.tmp`, `${JSON.stringify(records, null, 2)}\n`);
+  fs.renameSync(`${options.records}.tmp`, options.records);
+}
+
+/** The scripts of a recorded deployment and the outputs they are published in, as ../src/xfn.mjs takes them. */
+export async function load(lucid, entry) {
+  if (!entry?.controller) refuse('No deployment is recorded for this network');
+  const controller = xfn.controllerScript(lucid, entry.controller.seed);
+  if (controller.hash !== entry.controller.hash) refuse('The recorded controller was made from other code than plutus.json');
+  const deployment = { controller, refs: {} };
+  if (entry.bridge) {
+    deployment.bridge = xfn.bridgeScript(lucid, {
+      seed: entry.bridge.seed, controller: controller.hash, localChainId: entry.chainId, counterpartChainId: entry.bridge.remoteChain,
+    });
+    if (deployment.bridge.hash !== entry.bridge.hash) refuse('The recorded bridge was made from other code than plutus.json');
+  }
+  for (const name of ['controller', 'bridge']) {
+    if (entry[name]?.reference) [deployment.refs[name]] = await lucid.utxosByOutRef([entry[name].reference]);
+  }
+  return deployment;
+}
+
+async function confirm(options, question) {
+  if (options.networkName !== 'mainnet') return;
+  if (!process.stdin.isTTY) refuse('A mainnet deployment has to be confirmed in a terminal');
+  const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await terminal.question(`\n${question} Type mainnet to continue: `);
+  terminal.close();
+  if (answer.trim() !== 'mainnet') refuse('Not confirmed; nothing was sent');
+}
+
+function report(checks) {
+  for (const [label, passed] of checks) console.log(`  ${passed ? 'ok  ' : 'FAIL'} ${label}`);
+  if (checks.some(([, passed]) => !passed)) refuse('This is not what was intended. Do not use it.');
+}
+
+// ---------------------------------------------------------------- deploy
+
+/** Creates a script once and publishes it. `name` is 'controller' or 'bridge'. */
+async function create(options, lucid, name, { scriptFor, build, extra }) {
+  const step = (label, hash) => console.log(`  sent ${label}  ${hash}`);
+  let entry = readRecords(options)[options.networkName]?.[name];
+  if (!entry) {
+    // An output that holds only ada and enough of it; spending it is what makes the script unique.
+    const seed = (await lucid.wallet().getUtxos()).find(({ assets }) => Object.keys(assets).length === 1 && assets.lovelace >= 20_000_000n);
+    if (!seed) refuse('The deployer needs an output with at least 20 ada and no tokens');
+    entry = { seed: { txHash: seed.txHash, outputIndex: seed.outputIndex }, hash: scriptFor(seed).hash, ...extra };
+    // Written before anything is sent, so that an interrupted run finds the same script again.
+    record(options, { [name]: entry });
+  }
+  const script = scriptFor(entry.seed);
+  if (script.hash !== entry.hash) refuse(`The recorded ${name} was made from other code or other options`);
+  const read = () => (name === 'controller' ? xfn.controllerState : xfn.bridgeState)(lucid, script).catch(() => null);
+  if (!await read()) {
+    const [seed] = await lucid.utxosByOutRef([entry.seed]);
+    if (!seed) refuse(`The output that ${name} was to be made from is already spent. Remove its entry from ${options.records} to start over`);
+    step(`create ${name}`, await send(lucid, build(script, seed)));
+  }
+  if (!entry.reference) {
+    const controller = name === 'controller' ? script : xfn.controllerScript(lucid, readRecords(options)[options.networkName].controller.seed);
+    const hash = await send(lucid, xfn.publishScript(lucid, controller, script));
+    step(`publish ${name}`, hash);
+    entry = { ...entry, reference: { txHash: hash, outputIndex: 0 } };
+    record(options, { [name]: entry });
+  }
+  const [reference] = await lucid.utxosByOutRef([entry.reference]);
+  return { script, ...await read(), isPublished: Boolean(reference?.scriptRef) && validatorToScriptHash(reference.scriptRef) === script.hash };
+}
+
+const same = (a, b) => json(a) === json(b);
+
+async function deployToken(options, lucid) {
+  const { controller } = readRecords(options)[options.networkName] ?? {};
+  if (controller?.checkedAt) refuse(`XFN is already issued on ${options.networkName}: ${controller.hash}`);
+  const { adminCredential: admin, genesisUnits: genesis } = options;
+  plan([
+    ['network', `${options.networkName} (chain ${options.network.chainId})`],
+    ['administrator', `${options.admin} (${admin.type === 'Key' ? 'controlled by one key' : 'script'})`],
+    ['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN, permanent, to the administrator`],
+    ['paid by', await lucid.wallet().address()],
+  ]);
+  if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
+  await confirm(options, 'This issues XFN on the public network.');
+  console.log('');
+  const { script, state, isPublished } = await create(options, lucid, 'controller', {
+    scriptFor: (seed) => xfn.controllerScript(lucid, seed),
+    build: (_, seed) => xfn.createToken(lucid, { seed, admin, genesis, recipient: options.admin }),
+  });
+  console.log('\nReading it back from the ledger');
+  report([
+    ['the supply is the genesis supply', state.supply === genesis],
+    ['the administrator controls it, and also holds the pause role', same(state.admin, admin) && same(state.pauser, admin)],
+    ['nothing can mint yet, and nothing is announced', state.minter === null && state.pending.length === 0],
+    ['no bridge fee, not paused', state.bridgeFeeBps === 0n && !state.paused],
+    ['the script is published', isPublished],
+  ]);
+  record(options, { controller: { ...readRecords(options)[options.networkName].controller, admin: options.admin, genesisSupply: String(genesis), checkedAt: new Date().toISOString() } });
+  return console.log(`\nXFN is ${script.hash}.${xfn.NAMES.xfn}\nCommit ${path.relative(process.cwd(), options.records)}. Next, create the bridge.`);
+}
+
+async function deployBridge(options, lucid) {
+  const { chainId, controller, bridge } = readRecords(options)[options.networkName] ?? {};
+  if (!controller?.checkedAt) refuse('Deploy the token first');
+  if (bridge?.checkedAt) refuse(`The bridge exists already: ${bridge.hash}. To replace it, move its entry elsewhere in ${options.records}`);
+  const { adminCredential: admin, validators, remoteChain } = options;
+  plan([
+    ['network', `${options.networkName} (chain ${chainId})`],
+    ['paired chain', String(remoteChain)],
+    ['administrator', options.admin],
+    ['validators A', `${validators.quorumA} of ${validators.groupA.join(', ')}`],
+    ['validators B', `${validators.quorumB} of ${validators.groupB.join(', ')}`],
+    ['paid by', await lucid.wallet().address()],
+  ]);
+  if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
+  await confirm(options, 'This creates the bridge on the public network.');
+  console.log('');
+  const { script, state, isPublished } = await create(options, lucid, 'bridge', {
+    scriptFor: (seed) => xfn.bridgeScript(lucid, { seed, controller: controller.hash, localChainId: chainId, counterpartChainId: remoteChain }),
+    build: (made, seed) => xfn.createBridge(lucid, { bridge: made, seed, admin, validators }),
+    extra: { remoteChain: String(remoteChain) },
+  });
+  console.log('\nReading it back from the ledger');
+  const expected = { ...validators, quorumA: BigInt(validators.quorumA), quorumB: BigInt(validators.quorumB) };
+  report([
+    ['the administrator controls it, and is also the guardian', same(state.admin, admin) && same(state.guardian, admin)],
+    ['the validators are the intended ones', same(state.validators, { groupA: expected.groupA, groupB: expected.groupB, quorumA: expected.quorumA, quorumB: expected.quorumB })],
+    ['it is not paired yet, and nothing is announced', state.counterpart === null && state.pending.length === 0],
+    ['the script is published', isPublished],
+  ]);
+  record(options, { bridge: { ...readRecords(options)[options.networkName].bridge, admin: options.admin, validators, checkedAt: new Date().toISOString() } });
+  return console.log(`
+Commit ${path.relative(process.cwd(), options.records)}. For the other chain:
+  bridge  ${xfn.partyOf(script.address)}
+  token   ${xfn.tokenParty(controller.hash)}
+Next, the administrator:
+  1. here: change ... controller '{"propose":{"kind":"minter","value":"${script.hash}"}}'
+     and:  change ... bridge '{"propose":{"kind":"counterpart","value":{"bridge":"0x...","token":"0x...","chainType":1}}}'
+  2. on the other chain's token: propose chain ${chainId} with type 2 (RAW32), and its bridge as minter
+  3. two days later: activate all of them ('{"activate":"minter"}', '{"activate":"counterpart"}'), and setCounterpart there`);
+}
+
+const plan = (lines) => {
+  console.log('Plan');
+  for (const [name, value] of lines) console.log(`  ${name.padEnd(15)} ${value}`);
+};
+
+async function changeSettings(options, lucid) {
+  const deployment = await load(lucid, readRecords(options)[options.networkName]);
+  const nativeScript = options['native-script'] && { type: 'Native', script: fs.readFileSync(options['native-script'], 'utf8').trim() };
+  const building = xfn.govern(lucid, deployment, options.target, options.change, { signer: options.signer || undefined, nativeScript });
+  if (options.broadcast) {
+    await confirm(options, `This changes the ${options.target}: ${json(options.change)}.`);
+    return console.log(`sent ${await send(lucid, building)}`);
+  }
+  const complete = await (await building).complete();
+  return console.log(`Unsigned transaction ${complete.toHash()}. It has to reach the ledger within 15 minutes.\n${complete.toCBOR()}`);
+}
+
+export async function main(argv, settings = {}) {
+  const options = { ...readOptions(argv), ...settings };
+  if (options.help) {
+    const text = fs.readFileSync(import.meta.filename, 'utf8').split('\n').slice(1);
+    return console.log(text.slice(0, text.findIndex((line) => !line.startsWith('//'))).map((line) => line.slice(3)).join('\n'));
+  }
+  const key = options['key-file'] && readKey(options);
+  const lucid = await connect(options);
+  if (key) lucid.selectWallet.fromPrivateKey(key);
+  else lucid.selectWallet.fromAddress(options.from, await lucid.utxosAt(options.from));
+  return { token: deployToken, bridge: deployBridge, change: changeSettings }[options.command](options, lucid);
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(`\n${error instanceof DeployError ? error.message : error.stack}`);
+    process.exitCode = 1;
+  });
+}

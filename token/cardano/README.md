@@ -1,0 +1,108 @@
+# FortisNet Token on Cardano
+
+[All FortisNet contracts](../../README.md) · [Bridge protocol](../protocol/README.md)
+
+XFN on Cardano is a native token. The ledger itself moves it, so sending it costs the same as sending ada and runs no
+script. Two scripts, written in [Aiken](https://aiken-lang.org) for Plutus V3, decide only about new XFN:
+
+```text
+validators/controller.ak   The minting policy: genesis supply, governance, and what a bridge may mint and burn
+validators/bridge.ak       Moves XFN between Cardano and one other chain
+lib/xfn/                   Shared types, the bridge protocol, and reading of transactions
+validators/tests/          Whole transactions, each valid one and the same with one thing wrong
+plutus.json                The compiled scripts, which deployment uses
+src/xfn.mjs                Builds every transaction the scripts accept
+deploy/                    Deployment, and the administrator's transactions
+integration/               The whole system on a real Cardano node
+```
+
+## The token
+
+| Property | Value |
+| --- | --- |
+| Name, ticker, decimals | `FortisNet`, `XFN`, 6 |
+| Asset name | `0014df10` + `XFN`: a fungible token under [CIP-68](https://cips.cardano.org/cip/CIP-68), with its metadata on the ledger |
+| Supply | At most 2,000,000,000 XFN, enforced by the policy |
+| Can be frozen, taken back or paused | No. Pausing stops only bridge mints |
+| Upgradeable | No. The policy and the metadata can never change |
+| Bridge fee | 0 by default, at most 2%, taken from bridge mints |
+
+## Differences from the EVM token
+
+The governance rules are the same: one genesis mint, two-day proposals with a seven-day window, a limit for each mint,
+a pause, and one mint for each source burn. These parts differ because Cardano works differently:
+
+| EVM token | On Cardano |
+| --- | --- |
+| Transfer fee | **Not possible.** No script runs when a native token moves |
+| Approvals, `permit` | Not needed: a transaction names everything it spends |
+| `totalSupply` | `supply` in the controller's state. XFN that holders burn themselves is not subtracted, so the real supply is never higher |
+| Chain registry | None. The bridge is paired with one chain, after a two-day proposal |
+| Every transfer ID is stored | One 32-byte root of a [Merkle tree](https://github.com/aiken-lang/merkle-patricia-forestry) of them. A mint carries proofs that it is new |
+| Role addresses | Key hashes or script hashes, such as a native multisig |
+| Any recipient | Base and enterprise addresses. A Plutus V1 script could never spend what it receives, so do not send there |
+
+## How it works
+
+**The controller** keeps its state in one output, marked by a token that exists once. Minting for the bridge has to
+spend that output, so mints and bridge burns happen one after another. Anyone can burn XFN they hold without it.
+
+**The bridge** has its own state in another output, which transfers only read. Each transfer is an output of its own,
+marked by a token named after the transfer ID, so locks, registrations and refunds do not wait for one another.
+
+**Together.** A burn or a mint runs both scripts in one transaction, and each checks that the other was given exactly the
+same action. The administrator can replace the bridge with another one after a two-day proposal. Then the old bridge can
+no longer mint or burn, but it still refunds what is locked in it.
+
+**Time.** A script sees only the window in which its transaction is valid. "Before" has to hold at the end of that window,
+"after" at its start.
+
+**Ada.** Every output holds some ada. A deposit's ada goes back to the sender. The ada of a registration goes to the
+recipient with the XFN, or back to whoever registered if the transfer is cancelled.
+
+**Marks.** Each payment by the bridge carries the transfer ID as its datum, so that one payment cannot count twice.
+Wallets spend such outputs as usual.
+
+**Validators** use the same secp256k1 keys as on EVM chains, listed here as compressed public keys, at most 16 in each group.
+
+## Build and test
+
+Needs [Aiken 1.1.24](https://github.com/aiken-lang/aiken/releases/tag/v1.1.24). Another version compiles other scripts, with
+other hashes. The JavaScript needs Node.js 22+.
+
+```sh
+aiken check                              # the scripts
+npm ci --ignore-scripts && npm test      # the library and the deployment script
+./integration/run.sh                     # everything on a real node; about 4 minutes, longer the first time
+```
+
+The live test uses scripts whose proposals wait 5 seconds instead of two days, and nothing else changed.
+`npm run fixtures` writes the signatures the Aiken tests need again.
+
+## Deploy
+
+The deployer's key pays about 200 ada, most of which stays with the scripts, and has no rights afterwards.
+
+```sh
+export BLOCKFROST_PROJECT_ID=...         # or OGMIOS_URL and KUPO_URL of your own node
+node deploy/deploy.mjs token testnet --admin addr_test1... --key-file ~/deployer.sk
+node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file ~/deployer.sk --remote-chain 11155111 \
+  --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2
+```
+
+Each shows its plan; add `--broadcast` to send. A run that was interrupted is finished by running it again. The
+genesis supply (`--genesis`, default 10,000,000) goes to the administrator, which should be a multisig.
+
+The administrator then acts through `change`, which prints a transaction for its wallet to sign. In order:
+
+1. `change testnet controller '{"propose":{"kind":"minter","value":"<bridge hash>"}}' --from addr_test1...`
+2. `change testnet bridge '{"propose":{"kind":"counterpart","value":{"bridge":"0x...","token":"0x...","chainType":1}}}' --from ...`
+3. On the other chain's token, propose this chain with type 2 and its bridge as minter.
+4. Two days later, activate all of them, and call `setCounterpart` there with the values `bridge` printed.
+
+Pairing is permanent. Check the other chain's addresses before step 2, because nothing here can.
+
+## For relayers
+
+A mint needs the current tree of all earlier mints. Rebuild it from the transactions that spent the controller's state:
+each names its transfer and its burn. `Minted` in `src/xfn.mjs` keeps it. If a tree is lost, nothing is lost with it.

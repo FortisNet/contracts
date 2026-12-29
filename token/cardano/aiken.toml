@@ -1,0 +1,21 @@
+name = "fortisnet/xfn"
+version = "1.0.0"
+compiler = "v1.1.24"
+plutus = "v3"
+license = "MIT"
+description = "XFN and its bridge on Cardano"
+
+[repository]
+user = "FortisNet"
+project = "contracts"
+platform = "github"
+
+[[dependencies]]
+name = "aiken-lang/stdlib"
+version = "v4.0.0"
+source = "github"
+
+[[dependencies]]
+name = "aiken-lang/merkle-patricia-forestry"
+version = "v2.1.0"
+source = "github"

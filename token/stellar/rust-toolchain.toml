@@ -1,0 +1,5 @@
+# A fixed compiler, so that anyone can rebuild the exact deployed Wasm.
+[toolchain]
+channel = "1.98.0"
+targets = ["wasm32v1-none"]
+components = ["rustfmt", "clippy"]

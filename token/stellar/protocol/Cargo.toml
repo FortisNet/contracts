@@ -1,0 +1,18 @@
+[package]
+name = "xfn-protocol"
+description = "Encoding and certificates of the XFN bridge protocol, version 1"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true, features = ["hazmat-crypto", "hazmat-address"] }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+serde_json = "1"
+hex = "0.4"

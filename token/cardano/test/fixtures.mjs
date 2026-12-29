@@ -1,0 +1,83 @@
+// Writes `lib/xfn/fixtures.ak`: transfers, their IDs and validator signatures for the Aiken tests, which cannot sign.
+// Every hash here comes from the JavaScript protocol, so the tests also compare the two. Run `npm run fixtures`.
+import fs from 'node:fs';
+import { blake2b } from '@noble/hashes/blake2.js';
+import { Wallet } from 'ethers';
+import * as p from '../../protocol/protocol.mjs';
+
+const hex = (bytes) => `0x${Buffer.from(bytes).toString('hex')}`;
+const hash = (text) => hex(blake2b(Buffer.from(text.replaceAll('0x', ''), 'hex'), { dkLen: 32 }));
+const LOCAL = p.CHAIN_IDS.cardano.mainnet;
+const [B, C, ALICE, BOB, STAKE] = ['b0', 'c0', 'a1', 'b2', '57'].map((byte) => byte.repeat(28));
+const spent = { id: 'ee'.repeat(32), index: 3 };
+const here = hash(`71${B}`);
+const token = hash(`${C}0014df1058464e`);
+const remote = { chainId: 1n, bridge: p.evmParty(`0x${'1b'.repeat(20)}`), token: p.evmParty(`0x${'70'.repeat(20)}`) };
+export const preimage = `0x${'5e'.repeat(32)}`;
+const terms = { amount: 5_000_000n, minimumRecipientAmount: 4_900_000n, hashlock: p.hashlockOf(preimage), refundAfter: 2_000n, burnBefore: 3_000n };
+const outgoing = {
+  sourceChainId: LOCAL, sourceBridge: here, sourceToken: token,
+  destinationChainId: remote.chainId, destinationBridge: remote.bridge, destinationToken: remote.token,
+  nonce: BigInt(hash(`${spent.id}${spent.index.toString(16).padStart(8, '0')}`)),
+  depositor: hash(`01${ALICE}${STAKE}`), recipient: p.evmParty(`0x${'aa'.repeat(20)}`), ...terms,
+};
+const incoming = {
+  sourceChainId: remote.chainId, sourceBridge: remote.bridge, sourceToken: remote.token,
+  destinationChainId: LOCAL, destinationBridge: here, destinationToken: token,
+  nonce: 7n, depositor: p.evmParty(`0x${'aa'.repeat(20)}`), recipient: hash(`01${BOB}${STAKE}`), ...terms,
+};
+const receipt = { transactionReference: `0x${'d1'.repeat(32)}`, index: 4, blockNumber: 99, blockHash: `0x${'d2'.repeat(32)}` };
+
+const wallets = [1, 2, 3, 4, 5, 6].map((i) => new Wallet(`0x${String(i).padStart(64, '0')}`));
+const groups = { a: wallets.slice(0, 3), b: wallets.slice(3) };
+const EPOCH = 1;
+const VALID_UNTIL = 5_000;
+/** The first and the third member of a group sign. */
+const signatures = (group, digest) => `[${groups[group].map((wallet, i) => (
+  i === 1 ? '""' : `#"${wallet.signingKey.sign(digest).serialized.slice(2, 130)}"`)).join(', ')}]`;
+const certificate = (stage, transfer, evidence, needs) => {
+  const digest = p.attestationDigest({
+    chainId: LOCAL, bridge: here, stage, transferId: p.transferId(transfer), evidence, epoch: EPOCH, validUntil: VALID_UNTIL,
+  });
+  return `Certificate { epoch: ${EPOCH}, valid_until: ${VALID_UNTIL}, signatures_a: ${needs.includes('a') ? signatures('a', digest) : '[]'}, signatures_b: ${needs.includes('b') ? signatures('b', digest) : '[]'} }`;
+};
+const snake = (name) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+const record = (type, value) => `${type} { ${Object.entries(value).map(([name, v]) => (
+  `${snake(name)}: ${typeof v === 'string' ? `#"${v.slice(2)}"` : v}`)).join(', ')} }`;
+
+// The hashes the EVM contract produced.
+const vectors = JSON.parse(fs.readFileSync(new URL('../../protocol/vectors.json', import.meta.url), 'utf8'));
+const vector = ({ transferId, ...t }) => `(${record('Transfer', {
+  sourceChainId: 0, sourceBridge: '', sourceToken: '', destinationChainId: 0, destinationBridge: '', destinationToken: '', nonce: 0, depositor: '',
+  recipient: '', amount: 0, minimumRecipientAmount: 0, hashlock: '', refundAfter: 0, burnBefore: 0, ...t,
+})}, #"${transferId.slice(2)}")`;
+const { attestation } = vectors;
+const { receiptHash, burnEvidenceHash, supplyAfterBurn, transactionReference, index, blockNumber, blockHash } = vectors.receipt;
+
+const constants = {
+  bridge_party: `#"${here.slice(2)}"`,
+  xfn_party: `#"${token.slice(2)}"`,
+  outgoing: record('Transfer', outgoing),
+  outgoing_id: `#"${p.transferId(outgoing).slice(2)}"`,
+  incoming: record('Transfer', incoming),
+  incoming_id: `#"${p.transferId(incoming).slice(2)}"`,
+  receipt: record('Receipt', receipt),
+  receipt_hash: `#"${p.receiptHash(receipt).slice(2)}"`,
+  preimage: `#"${preimage.slice(2)}"`,
+  group_a: `[${groups.a.map((w) => `#"${w.signingKey.compressedPublicKey.slice(2)}"`).join(', ')}]`,
+  group_b: `[${groups.b.map((w) => `#"${w.signingKey.compressedPublicKey.slice(2)}"`).join(', ')}]`,
+  lock_finalized: certificate('LOCK_FINALIZED', incoming, p.receiptHash(receipt), 'a'),
+  registry_finalized: certificate('REGISTRY_FINALIZED', outgoing, p.receiptHash(receipt), 'a'),
+  authorize_burn: certificate('AUTHORIZE_BURN', outgoing, p.receiptHash(receipt), 'b'),
+  burn_finalized: certificate('BURN_FINALIZED', incoming, p.evidenceHash(receipt, 77), 'ab'),
+  refund_finalized: certificate('REFUND_FINALIZED', incoming, p.receiptHash(receipt), 'ab'),
+  evm_transfers: `[${Object.entries(vectors).filter(([, v]) => v.hashlock).map(([, v]) => vector(v)).join(', ')}]`,
+  evm_receipt: `(${record('Receipt', { transactionReference, index, blockNumber, blockHash })}, #"${receiptHash.slice(2)}", ${supplyAfterBurn}, #"${burnEvidenceHash.slice(2)}")`,
+  evm_attestation: `(${attestation.saltChainId}, #"${attestation.salt.slice(2)}", #"${attestation.transferId.slice(2)}", #"${vectors.receipt.burnEvidenceHash.slice(2)}", ${attestation.epoch}, ${attestation.validUntil}, #"${attestation.saltDigest.slice(2)}")`,
+};
+fs.writeFileSync(new URL('../lib/xfn/fixtures.ak', import.meta.url), `//// Written by \`test/fixtures.mjs\`; do not edit. Only the tests use it.
+
+use xfn/protocol.{Certificate, Receipt, Transfer}
+
+${Object.entries(constants).map(([name, value]) => `pub const ${name} = ${value}`).join('\n\n')}
+`);
