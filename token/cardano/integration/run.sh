@@ -9,9 +9,11 @@ AIKEN=${AIKEN:-aiken}
 # A short path: the node's socket is a file below it, and such names are limited to about 100 characters.
 CACHE=${CACHE:-/tmp/xfn-cardano}
 VERSION=0.12.0
+# The version Yaci DevKit 0.12.0 runs. On an Apple processor it uses the build for Intel too.
+NODE_VERSION=11.0.1
 case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) PLATFORM=macos-ARM64 SHA256=2b26260c01d4744802e7d4bb29ec9eaf344cd1342344412cd47e74c1139a350b ;;
-  Linux-x86_64) PLATFORM=linux-X64 SHA256=10d1b2edea4cfef11188c0a4ab7033ff0bc743bb031d7cb28667c9e857e57eee ;;
+  Darwin-arm64) PLATFORM=macos-ARM64 SHA256=2b26260c01d4744802e7d4bb29ec9eaf344cd1342344412cd47e74c1139a350b NODE=macos-amd64 NODE_SHA256=4c40e5184a7dc56083adbad160830d7a379979bf9fc594e51ddbc4d28e0e5911 ;;
+  Linux-x86_64) PLATFORM=linux-X64 SHA256=10d1b2edea4cfef11188c0a4ab7033ff0bc743bb031d7cb28667c9e857e57eee NODE=linux-amd64 NODE_SHA256=40e88a543564251338c4888ef79fde51d2306c18b48ac308c9eab3220e3a13f0 ;;
   *) echo "Yaci DevKit has no build for this machine" >&2; exit 1 ;;
 esac
 
@@ -30,6 +32,15 @@ if [ ! -x "$CACHE/yaci-cli-$VERSION/yaci-cli" ]; then
     "https://github.com/bloxbean/yaci-devkit/releases/download/v$VERSION/yaci-cli-$VERSION-$PLATFORM.zip"
   echo "$SHA256  $CACHE/yaci.zip" | shasum -a 256 -c - >/dev/null
   unzip -qo "$CACHE/yaci.zip" -d "$CACHE"
+fi
+# DevKit would download the node itself, but it neither tries again nor checks what it got.
+if [ ! -x "$CACHE/home/cardano-node/bin/cardano-node" ]; then
+  curl -fsSL --retry 5 --retry-all-errors --speed-limit 10000 --speed-time 30 -o "$CACHE/node.tar.gz" \
+    "https://github.com/IntersectMBO/cardano-node/releases/download/$NODE_VERSION/cardano-node-$NODE_VERSION-$NODE.tar.gz"
+  echo "$NODE_SHA256  $CACHE/node.tar.gz" | shasum -a 256 -c - >/dev/null
+  mkdir -p "$CACHE/home/cardano-node"
+  tar xzf "$CACHE/node.tar.gz" -C "$CACHE/home/cardano-node"
+  rm "$CACHE/node.tar.gz"
 fi
 
 work=$(mktemp -d)
@@ -74,7 +85,7 @@ for _ in $(seq 300); do
   kill -0 "$network" 2>/dev/null || break
   sleep 1
 done
-ready || { tail -c 3000 "$work/network.log" >&2; echo "The network did not start" >&2; exit 1; }
+ready || { grep -v Extracting "$work/network.log" | tail -n 60 >&2; echo "The network did not start" >&2; exit 1; }
 
 export OGMIOS_URL=http://127.0.0.1:1337 KUPO_URL=http://127.0.0.1:1442
 export GENESIS_URL=http://127.0.0.1:10000/local-cluster/api/admin/devnet/genesis/shelley
