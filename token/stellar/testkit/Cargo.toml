@@ -1,0 +1,13 @@
+[package]
+name = "xfn-testkit"
+description = "Classic accounts, trustlines and the XFN asset for the unit tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

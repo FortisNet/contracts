@@ -66,3 +66,118 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: token/hedera/integration/run.sh
+
+  # The bridge protocol outside the EVM: its test vectors come from the EVM contract.
+  protocol:
+    name: token/protocol
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: token/protocol
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: forge fmt --check
+      - run: forge test
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  xrpl:
+    name: token/xrpl
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: token/xrpl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts
+        working-directory: token/protocol
+      - run: npm test
+      - name: Test on an XRP Ledger server
+        run: ./integration/run.sh
+
+  stellar:
+    name: token/stellar
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: token/stellar
+    env:
+      STELLAR_CLI: 30.1.0
+      STELLAR_CLI_SHA256: 3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the Stellar CLI
+        run: |
+          file=stellar-cli-$STELLAR_CLI-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$file" "https://github.com/stellar/stellar-cli/releases/download/v$STELLAR_CLI/$file"
+          echo "$STELLAR_CLI_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin"
+          tar xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # rustup reads rust-toolchain.toml and installs exactly that version.
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: npm ci --ignore-scripts
+        working-directory: token/protocol
+      - name: Test on a Stellar network
+        run: ./integration/run.sh
+
+  cardano:
+    name: token/cardano
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: token/cardano
+    env:
+      AIKEN_VERSION: 1.1.24
+      AIKEN_SHA256: c378acccdaf9533f3375ea623c948d3dcb21f7e8c5ecbb741162c53653470b13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Aiken
+        run: |
+          name=aiken-x86_64-unknown-linux-musl
+          curl -fsSL -o "$RUNNER_TEMP/aiken.tar.gz" "https://github.com/aiken-lang/aiken/releases/download/v$AIKEN_VERSION/$name.tar.gz"
+          echo "$AIKEN_SHA256  $RUNNER_TEMP/aiken.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/aiken.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - run: aiken fmt --check
+      - run: aiken check --deny
+      # Deployment uses the committed file, so it has to be what this source compiles to.
+      - name: Check the compiled scripts
+        run: aiken build && git diff --exit-code plutus.json
+      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts
+        working-directory: token/protocol
+      - run: npm test
+      - name: Test on a Cardano node
+        run: ./integration/run.sh

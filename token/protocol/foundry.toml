@@ -1,0 +1,13 @@
+[profile.default]
+# Only tests: this project checks vectors.json against the real EVM bridge.
+src = "test"
+out = "out"
+libs = ["../evm/lib"]
+allow_paths = ["../evm"]
+solc_version = "0.8.37"
+evm_version = "cancun"
+optimizer = true
+fs_permissions = [{ access = "read-write", path = "./vectors.json" }]
+
+[fmt]
+line_length = 120

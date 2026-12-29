@@ -1,0 +1,7 @@
+{
+  "name": "xfn-xrpl",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": { "xrpl": "6.0.0" }
+}

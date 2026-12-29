@@ -1,0 +1,210 @@
+// Deploys XFN and its bridge to a local Stellar network with ../deploy/deploy.mjs, and moves XFN both ways.
+//
+// The unit tests run the contracts inside the SDK's simulator. This runs the compiled Wasm on real nodes, with
+// classic accounts and trustlines, real fees and resource limits, and the largest validator groups allowed.
+// Clocks cannot be moved on a network, so it builds a temporary copy with CONFIG_DELAY cut to 2 seconds.
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { Wallet, hexlify, randomBytes } from '../../protocol/node_modules/ethers/lib.esm/index.js';
+import * as p from '../../protocol/protocol.mjs';
+import { NETWORKS } from '../deploy/deploy.mjs';
+
+const work = process.env.WORK;
+if (!work || !process.env.XDG_CONFIG_HOME) throw new Error('Run this through run.sh.');
+const PROJECT = path.resolve(import.meta.dirname, '..');
+const NETWORK = NETWORKS.local;
+const REMOTE = 1n;
+const XFN = 1_000_000n;
+const env = {
+  ...process.env, STELLAR_RPC_URL: NETWORK.rpc, STELLAR_NETWORK_PASSPHRASE: NETWORK.passphrase, STELLAR_NO_UPDATE_CHECK: '1',
+};
+const run = async (command, ...args) => (await promisify(execFile)(command, args, { env, maxBuffer: 2 ** 26 })).stdout.trim();
+const stellar = (...args) => run('stellar', ...args);
+
+let failures = 0;
+const check = (label, ok, detail = '') => {
+  if (!ok) failures++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail === '' ? '' : `  [${detail}]`}`);
+};
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const now = () => Math.floor(Date.now() / 1000);
+
+// ---------------------------------------------------------------- build
+const copy = path.join(work, 'token/stellar');
+fs.mkdirSync(copy, { recursive: true });
+for (const name of ['protocol', 'controller', 'bridge', 'testkit', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']) {
+  fs.cpSync(path.join(PROJECT, name), path.join(copy, name), { recursive: true });
+}
+const constants = path.join(copy, 'protocol/src/lib.rs');
+const text = fs.readFileSync(constants, 'utf8');
+if (!text.includes('CONFIG_DELAY: u64 = 2 * 24 * 60 * 60')) throw new Error('Cannot shorten CONFIG_DELAY');
+fs.writeFileSync(constants, text.replace('CONFIG_DELAY: u64 = 2 * 24 * 60 * 60', 'CONFIG_DELAY: u64 = 2'));
+execFileSync('stellar', ['contract', 'build', '--optimize', '--locked'], {
+  cwd: copy, env: { ...process.env, CARGO_TARGET_DIR: path.join(PROJECT, 'target/integration') }, stdio: 'ignore',
+});
+const wasm = path.join(PROJECT, 'target/integration/wasm32v1-none/release');
+
+// ---------------------------------------------------------------- accounts and deployment
+const names = ['issuer', 'deployer', 'admin', 'alice', 'bob', 'stranger', 'treasury', 'relayer'];
+await Promise.all(names.map((name) => stellar('keys', 'generate', name, '--fund')));
+const address = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await stellar('keys', 'address', n)])));
+const records = path.join(work, 'deployments.json');
+const deploy = async (...args) => {
+  try {
+    return { ok: true, output: await run(process.execPath, path.join(PROJECT, 'deploy/deploy.mjs'), ...args, '--wasm', wasm, '--records', records) };
+  } catch (error) { return { ok: false, output: `${error.stdout}${error.stderr}` }; }
+};
+const tokenArgs = ['token', 'local', '--admin', address.admin, '--issuer', 'issuer', '--deployer', 'deployer'];
+const plan = await deploy(...tokenArgs);
+check('a plan sends nothing', plan.ok && plan.output.includes('Nothing was sent') && !fs.existsSync(records));
+const deployed = await deploy(...tokenArgs, '--broadcast');
+check('the token deploys, passes its checks and locks the issuer', deployed.ok, deployed.ok ? '' : deployed.output);
+if (!deployed.ok) process.exit(1);
+const { token, controller, issuer } = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
+
+const groups = ['a', 'b'].map(() => Array.from({ length: 16 }, () => Wallet.createRandom()));
+const [groupA, groupB] = groups;
+const list = (group) => group.map((w) => w.address).join(',');
+const bridged = await deploy('bridge', 'local', '--admin', address.admin, '--deployer', 'deployer', '--remote-chain', String(REMOTE),
+  '--validators-a', list(groupA), '--quorum-a', '16', '--validators-b', list(groupB), '--quorum-b', '16', '--broadcast');
+check('the bridge deploys and passes its checks', bridged.ok, bridged.ok ? '' : bridged.output);
+if (!bridged.ok) process.exit(1);
+const { address: bridge, party } = JSON.parse(fs.readFileSync(records, 'utf8')).local.bridge;
+
+// ---------------------------------------------------------------- helpers
+async function call(source, contract, fn, args = {}) {
+  const list = Object.entries(args).flatMap(([name, value]) => [`--${name}`, typeof value === 'string' ? value : JSON.stringify(value)]);
+  try {
+    const output = await stellar('contract', 'invoke', '--id', contract, '--source-account', source, '--send', 'yes', '--', fn, ...list);
+    return { ok: true, value: output ? JSON.parse(output) : null };
+  } catch (error) {
+    return { ok: false, error: /Error\(Contract, #(\d+)\)/.exec(error.stderr)?.[1] ?? error.stderr.slice(error.stderr.indexOf('error:')).slice(0, 600) };
+  }
+}
+const must = async (...args) => {
+  const result = await call(...args);
+  if (!result.ok) throw new Error(`${args[2]}: ${result.error}`);
+  return result.value;
+};
+const balance = async (who) => BigInt(await must('relayer', token, 'balance', { id: who }));
+const horizon = async (route) => (await fetch(`${NETWORK.horizon}${route}`)).json();
+const bare = (hex) => hex.slice(2);
+
+/** The other chain, as validators would describe it. */
+const remote = { bridge: p.evmParty(`0x${'b1'.repeat(20)}`), token: p.evmParty(`0x${'70'.repeat(20)}`), user: p.evmParty(`0x${'aa'.repeat(20)}`) };
+const receipt = (n) => ({ transactionReference: hexlify(randomBytes(32)), index: n, blockNumber: 1000 + n, blockHash: hexlify(randomBytes(32)) });
+const toStellarReceipt = (r) => ({
+  transaction_reference: bare(r.transactionReference), index: r.index, block_number: r.blockNumber, block_hash: bare(r.blockHash),
+});
+const toStellarTransfer = (t) => ({
+  source_chain_id: Number(t.sourceChainId), source_bridge: bare(t.sourceBridge), source_token: bare(t.sourceToken),
+  destination_chain_id: Number(t.destinationChainId), destination_bridge: bare(t.destinationBridge),
+  destination_token: bare(t.destinationToken), nonce: String(t.nonce), depositor: bare(t.depositor), recipient: bare(t.recipient),
+  amount: String(t.amount), minimum_recipient_amount: String(t.minimumRecipientAmount), hashlock: bare(t.hashlock),
+  refund_after: t.refundAfter, burn_before: t.burnBefore,
+});
+function certificate(stage, id, evidence, a, b) {
+  const [epoch, validUntil] = [1, now() + 600];
+  const digest = p.attestationDigest({ chainId: NETWORK.chainId, bridge: `0x${party}`, stage, transferId: id, evidence, epoch, validUntil });
+  const sign = (group) => p.signDigest(digest, group).map(bare);
+  return { epoch, valid_until: validUntil, signatures_a: sign(a), signatures_b: sign(b) };
+}
+// The 32 bytes in a G... or C... address: base32, without the version byte and the checksum.
+function partyOf(strkey) {
+  const bits = [...strkey].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  return `0x${bits.slice(8, 264).match(/.{8}/g).map((b) => parseInt(b, 2).toString(16).padStart(2, '0')).join('')}`;
+}
+
+// ---------------------------------------------------------------- genesis and governance
+check('genesis waits for a trustline', !(await call('relayer', controller, 'mint_genesis')).ok);
+await Promise.all(['admin', 'alice', 'bob', 'treasury'].map((who) =>
+  stellar('tx', 'new', 'change-trust', '--source-account', who, '--line', `XFN:${issuer}`)));
+await must('relayer', controller, 'mint_genesis');
+check('genesis is 10,000,000 XFN as a classic asset',
+  (await horizon(`/accounts/${address.admin}`)).balances.some((b) => b.asset_code === 'XFN' && b.balance === '10000000.0000000'));
+check('and is minted once', (await call('relayer', controller, 'mint_genesis')).error === '4');
+const issue = await stellar('tx', 'new', 'payment', '--source-account', 'issuer', '--destination', address.alice,
+  '--asset', `XFN:${issuer}`, '--amount', '10000000').then(() => 'sent', (error) => error.stderr);
+check('the locked issuer cannot issue any more', /bad_?auth/i.test(issue), issue.match(/\w*bad_?auth\w*/i)?.[0] ?? issue.slice(0, 200));
+check('nobody else can mint with the asset contract', !(await call('admin', token, 'mint', { to: address.admin, amount: '1' })).ok);
+
+await must('admin', controller, 'propose', { proposal: { Chain: [Number(REMOTE), p.EVM] } });
+await must('admin', controller, 'propose', { proposal: { BridgeMinter: bridge } });
+await sleep(4000);
+await must('relayer', controller, 'activate', { slot: { Chain: Number(REMOTE) } });
+await must('relayer', controller, 'activate', { slot: 'BridgeMinter' });
+await must('admin', controller, 'set_bridge_fee', { fee_bps: 200, treasury: JSON.stringify(address.treasury) });
+await must('admin', bridge, 'set_counterpart', { bridge: bare(remote.bridge), token: bare(remote.token) });
+await stellar('tx', 'new', 'payment', '--source-account', 'admin', '--destination', address.alice,
+  '--asset', `XFN:${issuer}`, '--amount', String(1_000n * XFN * 10n));
+check('XFN moves like any classic asset', (await balance(address.alice)) === 1_000n * XFN * 10n);
+
+// ---------------------------------------------------------------- leaving Stellar
+const secret = hexlify(randomBytes(32));
+const lock = (seconds, amount) => must('alice', bridge, 'lock', {
+  depositor: address.alice, recipient: bare(remote.user), amount: String(amount), minimum_recipient_amount: '0',
+  hashlock: bare(p.hashlockOf(secret)), refund_after: now() + seconds, burn_before: now() + 2 * seconds,
+});
+const shortId = await lock(30, 50n * XFN);
+const shortLocked = Date.now();
+const id = await lock(600, 100n * XFN);
+const { transfer } = await must('relayer', bridge, 'deposit', { transfer_id: id });
+check('the transfer ID is the one the EVM bridge computes', `0x${id}` === p.transferId({
+  sourceChainId: NETWORK.chainId, sourceBridge: `0x${party}`, sourceToken: partyOf(token), destinationChainId: REMOTE,
+  destinationBridge: remote.bridge, destinationToken: remote.token, nonce: 1, depositor: partyOf(address.alice),
+  recipient: remote.user, amount: 100n * XFN, minimumRecipientAmount: 0, hashlock: p.hashlockOf(secret),
+  refundAfter: transfer.refund_after, burnBefore: transfer.burn_before,
+}));
+const registry = receipt(1);
+await must('relayer', bridge, 'mark_processing', {
+  transfer_id: id, registry_receipt: toStellarReceipt(registry),
+  certificate: certificate('REGISTRY_FINALIZED', `0x${id}`, p.receiptHash(registry), groupA, []),
+});
+const supply = async () => BigInt(await must('relayer', controller, 'supply'));
+const before = await supply();
+await must('relayer', bridge, 'burn', {
+  transfer_id: id, preimage: bare(secret), certificate: certificate('AUTHORIZE_BURN', `0x${id}`, p.receiptHash(registry), [], groupB),
+});
+check('an outbound transfer is burned', before - (await supply()) === 100n * XFN && (await balance(controller)) === 0n);
+
+// ---------------------------------------------------------------- arriving on Stellar
+const incoming = (who, nonce) => ({
+  sourceChainId: REMOTE, sourceBridge: remote.bridge, sourceToken: remote.token, destinationChainId: NETWORK.chainId,
+  destinationBridge: `0x${party}`, destinationToken: partyOf(token), nonce, depositor: remote.user, recipient: partyOf(who),
+  amount: 100n * XFN, minimumRecipientAmount: 98n * XFN, hashlock: p.hashlockOf(secret), refundAfter: now() + 600, burnBefore: now() + 1200,
+});
+const register = (t) => {
+  const r = receipt(2);
+  return call('relayer', bridge, 'register', {
+    transfer: toStellarTransfer(t), lock_receipt: toStellarReceipt(r),
+    certificate: certificate('LOCK_FINALIZED', p.transferId(t), p.receiptHash(r), groupA, []),
+  });
+};
+check('a recipient without a trustline is refused before the source burn', (await register(incoming(address.stranger, 1))).error === '12');
+const arriving = incoming(address.bob, 2);
+const registered = await register(arriving);
+check('a recipient who can be paid is registered', registered.ok, registered.error);
+const burn = receipt(3);
+const mint = (a, b) => call('relayer', bridge, 'mint', {
+  transfer: toStellarTransfer(arriving), evidence: { receipt: toStellarReceipt(burn), supply_after_burn: '5' },
+  certificate: certificate('BURN_FINALIZED', p.transferId(arriving), p.evidenceHash(burn, 5), a, b),
+});
+check('group A alone cannot mint', (await mint(groupA, [])).error === '9');
+const minted = await mint(groupA, groupB);
+check('32 signatures fit in one transaction and mint', minted.ok, minted.error);
+check('the recipient gets it less the 2% fee, the treasury the rest',
+  (await balance(address.bob)) === 980n * XFN && (await balance(address.treasury)) === 20n * XFN);
+check('a burn is minted once', (await mint(groupA, groupB)).error === '7');
+
+// ---------------------------------------------------------------- refund
+check('a refund has to wait', (await call('relayer', bridge, 'refund', { transfer_id: shortId })).error === '6' || Date.now() - shortLocked > 28_000);
+await sleep(Math.max(0, 36_000 - (Date.now() - shortLocked)));
+const beforeRefund = await balance(address.alice);
+await must('relayer', bridge, 'refund', { transfer_id: shortId });
+check('an unused transfer is refunded in full', (await balance(address.alice)) - beforeRefund === 500n * XFN);
+check('nothing is left in escrow', (await balance(bridge)) === 0n);
+
+console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
+process.exit(failures ? 1 : 0);
