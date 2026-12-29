@@ -233,8 +233,9 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: token/protocol
       - run: npm test
+      # The programs' real key pairs are not in the repository, so this deploys to other addresses.
       - name: Test on a Solana validator
-        run: ./integration/run.sh
+        run: ./integration/test-keys.sh && ./integration/run.sh
 
   algorand:
     name: token/algorand

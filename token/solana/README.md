@@ -65,7 +65,7 @@ npm test                               # both programs, in Solana's runtime
 
 The payer's key pair file pays and keeps no power. The programs' own key pairs belong in `deploy/keys/controller.json` and
 `deploy/keys/bridge.json`. Git ignores them. **Without them nobody can deploy to the addresses in the source**, so back
-them up. After a deployment they are of no use.
+them up. After a deployment they are of no use. In a checkout without them, `integration/test-keys.sh` makes others for the live test.
 
 ```sh
 node deploy/deploy.mjs token devnet --admin ADDRESS --payer id.json
