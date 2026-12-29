@@ -17,16 +17,20 @@ restore encrypted wallet backups and contacts on another device.
 | Contract | What it does |
 | --- | --- |
 | [**Token (ERC-20)**](token/evm/src/FortisNetToken.sol) | Implements FortisNet Token (XFN) with six decimals. Tracks cross-chain burns and mints and limits supply to two billion XFN per deployment. |
+| [**Token (Hedera)**](token/hedera/README.md) | Creates XFN as a native Hedera Token Service token, controls its supply under the same governance rules, and bridges it to an EVM chain. |
 | [**WalletRegistry (EVM)**](wallet_registry/src/WalletRegistry.sol) | Stores encrypted wallet backups and contacts separately. Each update requires an EIP-712 signature and a WOTS+ signature. |
 
 ## Build and test
 
-Install [Foundry](https://getfoundry.sh/) and run either command from the
-repository root. Both projects include their test dependencies.
+Install [Foundry](https://getfoundry.sh/) and run any of these commands from the
+repository root. The projects include their test dependencies.
 
 ```sh
 # Token (ERC-20)
 (cd token/evm && forge build && forge test -vv)
+
+# Token (Hedera)
+(cd token/hedera && forge build && forge test -vv)
 
 # WalletRegistry (EVM)
 (cd wallet_registry && forge build && forge test -vv)

@@ -1,0 +1,68 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # The version the contracts are built and deployed with.
+  FOUNDRY_VERSION: v1.3.1
+  NODE_VERSION: 24
+jobs:
+  contracts:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: token/evm
+            format: true
+            deploy-tests: deploy/*.test.js
+          - project: token/hedera
+            format: true
+            deploy-tests: deploy/*.test.mjs
+          - project: wallet_registry
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - name: Check formatting
+        if: matrix.format
+        run: forge fmt --check
+      - name: Build
+        run: forge build
+      - name: Test contracts
+        run: forge test
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.deploy-tests
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Test deployment scripts
+        if: matrix.deploy-tests
+        run: node --test ${{ matrix.deploy-tests }}
+
+  # The Hedera contracts against a real consensus node, because the unit tests only use a mock of it.
+  hedera-node:
+    name: token/hedera on a Hedera node
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: token/hedera/integration/run.sh

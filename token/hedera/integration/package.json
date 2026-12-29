@@ -1,0 +1,7 @@
+{
+  "name": "xfn-hedera-integration",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "./run.sh" },
+  "dependencies": { "@hiero-ledger/sdk": "2.91.0", "ethers": "6.16.0" }
+}
