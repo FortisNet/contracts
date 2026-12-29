@@ -8,7 +8,7 @@ const vectors = JSON.parse(fs.readFileSync(new URL('./vectors.json', import.meta
 const { receipt, attestation, ...transfers } = vectors;
 
 test('transfer IDs match the EVM bridge', () => {
-  assert.equal(Object.keys(transfers).length, 6);
+  assert.equal(Object.keys(transfers).length, 8);
   for (const [name, t] of Object.entries(transfers)) {
     assert.equal(p.transferId(t), t.transferId, name);
     assert.equal(p.transferId(p.decodeTransfer(p.encodeTransfer(t))), t.transferId, name);

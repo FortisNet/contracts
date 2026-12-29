@@ -41,6 +41,9 @@ contract VectorsTest is Test {
         _transfer("cardano_to_ethereum", CARDANO, ETHEREUM, RAW_ACCOUNT, EVM_ACCOUNT);
         _transfer("ethereum_to_xrpl", ETHEREUM, XRPL, EVM_ACCOUNT, TAGGED_ACCOUNT);
         _transfer("xrpl_to_ethereum", XRPL, ETHEREUM, TAGGED_ACCOUNT, EVM_ACCOUNT);
+        // Nonces as large as these chains really make them: an account ID with a counter, and a hash.
+        _transfer("xrpl_to_stellar", XRPL, STELLAR, TAGGED_ACCOUNT, RAW_ACCOUNT, (uint256(type(uint160).max) << 32) | 7);
+        _transfer("cardano_to_stellar", CARDANO, STELLAR, RAW_ACCOUNT, RAW_ACCOUNT, type(uint256).max - 41);
 
         InterledgerBridge.Receipt memory receipt =
             InterledgerBridge.Receipt(keccak256("transaction"), 3, 123_456, keccak256("block"));
@@ -92,6 +95,17 @@ contract VectorsTest is Test {
     }
 
     function _transfer(string memory name, uint256 from, uint256 to, bytes32 depositor, bytes32 recipient) private {
+        _transfer(name, from, to, depositor, recipient, 42);
+    }
+
+    function _transfer(
+        string memory name,
+        uint256 from,
+        uint256 to,
+        bytes32 depositor,
+        bytes32 recipient,
+        uint256 nonce
+    ) private {
         InterledgerBridge.Transfer memory t = InterledgerBridge.Transfer({
             sourceChainId: from,
             sourceBridge: keccak256("source bridge"),
@@ -99,7 +113,7 @@ contract VectorsTest is Test {
             destinationChainId: to,
             destinationBridge: keccak256("destination bridge"),
             destinationToken: keccak256("destination token"),
-            nonce: 42,
+            nonce: nonce,
             depositor: depositor,
             recipient: recipient,
             amount: 1_234_567_890,
@@ -114,7 +128,9 @@ contract VectorsTest is Test {
         vm.serializeUint(name, "destinationChainId", t.destinationChainId);
         vm.serializeBytes32(name, "destinationBridge", t.destinationBridge);
         vm.serializeBytes32(name, "destinationToken", t.destinationToken);
-        vm.serializeUint(name, "nonce", t.nonce);
+        // JSON readers lose digits of numbers beyond 2**53.
+        if (nonce < 2 ** 53) vm.serializeUint(name, "nonce", nonce);
+        else vm.serializeBytes32(name, "nonce", bytes32(nonce));
         vm.serializeBytes32(name, "depositor", t.depositor);
         vm.serializeBytes32(name, "recipient", t.recipient);
         vm.serializeUint(name, "amount", t.amount);

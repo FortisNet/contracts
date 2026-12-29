@@ -38,7 +38,8 @@ pub struct Transfer {
     pub destination_chain_id: u64,
     pub destination_bridge: BytesN<32>,
     pub destination_token: BytesN<32>,
-    pub nonce: u128,
+    /// A 256-bit number: some chains use a hash or an address with a counter here, so no smaller type holds it.
+    pub nonce: BytesN<32>,
     pub depositor: BytesN<32>,
     pub recipient: BytesN<32>,
     pub amount: u128,
@@ -142,6 +143,13 @@ fn push(words: &mut Bytes, value: &BytesN<32>) {
     words.append(value.as_ref());
 }
 
+/// A small number as a transfer's nonce.
+pub fn nonce(env: &Env, value: u64) -> BytesN<32> {
+    let mut bytes = [0; 32];
+    bytes[24..].copy_from_slice(&value.to_be_bytes());
+    BytesN::from_array(env, &bytes)
+}
+
 /// `InterledgerBridge.computeTransferId`.
 pub fn transfer_id(env: &Env, t: &Transfer) -> BytesN<32> {
     let mut words = Bytes::new(env);
@@ -152,7 +160,7 @@ pub fn transfer_id(env: &Env, t: &Transfer) -> BytesN<32> {
     push_number(&mut words, t.destination_chain_id.into());
     push(&mut words, &t.destination_bridge);
     push(&mut words, &t.destination_token);
-    push_number(&mut words, t.nonce);
+    push(&mut words, &t.nonce);
     push(&mut words, &t.depositor);
     push(&mut words, &t.recipient);
     push_number(&mut words, t.amount);

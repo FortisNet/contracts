@@ -27,6 +27,23 @@
     "sourceToken": "0xd0b1cfec72da8099df99c6be4a98bd52740d99b12d3b0c988e4446426a035073",
     "transferId": "0x91a22d43bcfb2a3ab9714a979a9d6467a85ceea4f2ad7291a09c4ec7f8a8d08a"
   },
+  "cardano_to_stellar": {
+    "amount": 1234567890,
+    "burnBefore": 1800003600,
+    "depositor": "0x69df0b1e8e91789dca363d2524c193fccb63364fd7246c66de3d0964583df4b9",
+    "destinationBridge": "0x858a5bbac7aa6bdee77034976a36613aada2e502fb8dc1ad59d4e8747586bc78",
+    "destinationChainId": 4294967444,
+    "destinationToken": "0xfefbc125f43d7e10878abec852b313333fc378a19c217ddc54d72b20d9eba485",
+    "hashlock": "0x5681d3603fbeed110a0221a6eabd854fd6b84195c05b9b437e31c1d9ec536e97",
+    "minimumRecipientAmount": 1200000000,
+    "nonce": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd6",
+    "recipient": "0x69df0b1e8e91789dca363d2524c193fccb63364fd7246c66de3d0964583df4b9",
+    "refundAfter": 1800000000,
+    "sourceBridge": "0x218d429842507faa3f502524d5db90248bffcf4a1ca03c00dcbe290fcd3c09df",
+    "sourceChainId": 4294969111,
+    "sourceToken": "0xd0b1cfec72da8099df99c6be4a98bd52740d99b12d3b0c988e4446426a035073",
+    "transferId": "0xd3609509d274074315bda8e1e8818c5d337a55719fd4e1b8ab824219ac50a0d8"
+  },
   "ethereum_to_cardano": {
     "amount": 1234567890,
     "burnBefore": 1800003600,
@@ -120,5 +137,22 @@
     "sourceChainId": 4294967440,
     "sourceToken": "0xd0b1cfec72da8099df99c6be4a98bd52740d99b12d3b0c988e4446426a035073",
     "transferId": "0xb3e44b8b89af73c68e8422b30fe5443407063055466ced70189f1672922cb258"
+  },
+  "xrpl_to_stellar": {
+    "amount": 1234567890,
+    "burnBefore": 1800003600,
+    "depositor": "0x0100000007000000000000003333333333333333333333333333333333333333",
+    "destinationBridge": "0x858a5bbac7aa6bdee77034976a36613aada2e502fb8dc1ad59d4e8747586bc78",
+    "destinationChainId": 4294967444,
+    "destinationToken": "0xfefbc125f43d7e10878abec852b313333fc378a19c217ddc54d72b20d9eba485",
+    "hashlock": "0x5681d3603fbeed110a0221a6eabd854fd6b84195c05b9b437e31c1d9ec536e97",
+    "minimumRecipientAmount": 1200000000,
+    "nonce": "0x0000000000000000ffffffffffffffffffffffffffffffffffffffff00000007",
+    "recipient": "0x69df0b1e8e91789dca363d2524c193fccb63364fd7246c66de3d0964583df4b9",
+    "refundAfter": 1800000000,
+    "sourceBridge": "0x218d429842507faa3f502524d5db90248bffcf4a1ca03c00dcbe290fcd3c09df",
+    "sourceChainId": 4294967440,
+    "sourceToken": "0xd0b1cfec72da8099df99c6be4a98bd52740d99b12d3b0c988e4446426a035073",
+    "transferId": "0xdb8787afd88cd8fde55db8fa3dc2262b27fd1524fb3416de1d10fd39399adbed"
   }
 }

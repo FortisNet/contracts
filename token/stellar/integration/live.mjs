@@ -7,7 +7,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { Wallet, hexlify, randomBytes } from '../../protocol/node_modules/ethers/lib.esm/index.js';
+import { Wallet, hexlify, randomBytes, toBeHex } from '../../protocol/node_modules/ethers/lib.esm/index.js';
 import * as p from '../../protocol/protocol.mjs';
 import { NETWORKS } from '../deploy/deploy.mjs';
 
@@ -101,7 +101,7 @@ const toStellarReceipt = (r) => ({
 const toStellarTransfer = (t) => ({
   source_chain_id: Number(t.sourceChainId), source_bridge: bare(t.sourceBridge), source_token: bare(t.sourceToken),
   destination_chain_id: Number(t.destinationChainId), destination_bridge: bare(t.destinationBridge),
-  destination_token: bare(t.destinationToken), nonce: String(t.nonce), depositor: bare(t.depositor), recipient: bare(t.recipient),
+  destination_token: bare(t.destinationToken), nonce: bare(toBeHex(t.nonce, 32)), depositor: bare(t.depositor), recipient: bare(t.recipient),
   amount: String(t.amount), minimum_recipient_amount: String(t.minimumRecipientAmount), hashlock: bare(t.hashlock),
   refund_after: t.refundAfter, burn_before: t.burnBefore,
 });
@@ -183,7 +183,8 @@ const register = (t) => {
   });
 };
 check('a recipient without a trustline is refused before the source burn', (await register(incoming(address.stranger, 1))).error === '12');
-const arriving = incoming(address.bob, 2);
+// As large as the numbers of chains that use a hash.
+const arriving = incoming(address.bob, 2n ** 256n - 1n);
 const registered = await register(arriving);
 check('a recipient who can be paid is registered', registered.ok, registered.error);
 const burn = receipt(3);

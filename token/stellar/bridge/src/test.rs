@@ -157,7 +157,7 @@ impl World {
     }
 
     /// A transfer locked on the EVM side for `recipient`.
-    fn incoming(&self, recipient: &Address, nonce: u128) -> Transfer {
+    fn incoming(&self, recipient: &Address, number: u64) -> Transfer {
         Transfer {
             source_chain_id: REMOTE,
             source_bridge: self.evm(0xb1),
@@ -165,7 +165,7 @@ impl World {
             destination_chain_id: LOCAL,
             destination_bridge: self.bridge.party(),
             destination_token: party(&self.asset.token),
-            nonce,
+            nonce: nonce(&self.env, number),
             depositor: self.evm(0xaa),
             recipient: party(recipient),
             amount: 100 * XFN,

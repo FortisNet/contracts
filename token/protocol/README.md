@@ -23,6 +23,8 @@ If the burn does not happen by `burnBefore`, the sender is refunded, and both gr
 
 - **Amounts** have 6 decimals, whatever the chain's own token uses.
 - **The transfer ID** is `keccak256(abi.encode(keccak256("FNX_BRIDGE_TRANSFER_V1"), ...the 14 fields))`.
+- **The nonce** is any number up to 2^256 that makes the transfer's ID unique. Some chains count, others use a hash, so
+  a contract has to accept all 32 bytes.
 - **The hashlock** is the SHA-256 of a random 32-byte secret.
 - **Signatures** are secp256k1 signatures of an EIP-712 digest, with a low `s`. A certificate has exactly the quorum
   of each group that has to sign.

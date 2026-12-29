@@ -18,9 +18,9 @@
 #![no_std]
 
 use protocol::{
-    attestation_digest, evidence_hash, is_valid_party, party, receipt_hash, recipient_account, signer, transfer_id,
-    BurnEvidence, Certificate, ControllerClient, Receipt, Stage, Transfer, CONFIG_DELAY, FIRST_ASSIGNED_CHAIN_ID,
-    MAX_SUPPLY, PROPOSAL_WINDOW, RAW32, STELLAR_UNITS,
+    attestation_digest, evidence_hash, is_valid_party, nonce, party, receipt_hash, recipient_account, signer,
+    transfer_id, BurnEvidence, Certificate, ControllerClient, Receipt, Stage, Transfer, CONFIG_DELAY,
+    FIRST_ASSIGNED_CHAIN_ID, MAX_SUPPLY, PROPOSAL_WINDOW, RAW32, STELLAR_UNITS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token, Address, BytesN, Env,
@@ -328,7 +328,7 @@ impl Bridge {
             destination_chain_id: config.counterpart_chain_id,
             destination_bridge: counterpart.bridge,
             destination_token: counterpart.token,
-            nonce: config.nonce.into(),
+            nonce: nonce(&env, config.nonce),
             depositor: party(&depositor),
             recipient,
             amount,

@@ -15,7 +15,14 @@ fn b32(env: &Env, v: &Value) -> BytesN<32> {
 fn transfer_ids_match_the_evm_bridge() {
     let env = Env::default();
     let all = vectors();
-    for name in ["ethereum_to_stellar", "stellar_to_ethereum", "ethereum_to_xrpl", "cardano_to_ethereum"] {
+    for name in [
+        "ethereum_to_stellar",
+        "stellar_to_ethereum",
+        "ethereum_to_xrpl",
+        "cardano_to_ethereum",
+        "xrpl_to_stellar",
+        "cardano_to_stellar",
+    ] {
         let v = &all[name];
         let number = |key: &str| v[key].as_u64().unwrap();
         let word = |key: &str| b32(&env, &v[key]);
@@ -26,7 +33,8 @@ fn transfer_ids_match_the_evm_bridge() {
             destination_chain_id: number("destinationChainId"),
             destination_bridge: word("destinationBridge"),
             destination_token: word("destinationToken"),
-            nonce: number("nonce").into(),
+            // The large ones are written as 32 bytes, because JSON numbers cannot hold them.
+            nonce: v["nonce"].as_u64().map_or_else(|| word("nonce"), |n| nonce(&env, n)),
             depositor: word("depositor"),
             recipient: word("recipient"),
             amount: number("amount").into(),
