@@ -15,6 +15,9 @@ src/HTLCEscrow.sol          Generic SHA-256 hashlock + timeout escrow for ETH an
 src/InterledgerBridge.sol   Version-1 burn-and-mint bridge with two independent validator groups;
                             always the EVM end of a route to another EVM chain or to a chain with
                             a different account model
+src/InterledgerHub.sol      The same protocol with a route to every other chain, so that any two chains
+                            can be connected. The chain's only bridge minter, in place of a bridge
+src/HubForwarder.sol        Sends XFN that arrived on the hub's chain on to a third chain
 test/                       Foundry unit tests for all modules
 ```
 
@@ -588,6 +591,8 @@ of that mapping, for the counterparts currently planned:
 Read [the bridge flow reference](docs/bridge.md) for the complete state machines, every revert at
 every step, the fee, deadline and cancellation rules, event reconciliation, and the stuck-transfer
 decision table.
+Read [the hub](docs/hub.md) to connect more than two chains: how it works, how to run it, and what to do
+when something goes wrong.
 Read [the operator protocol](docs/burn-mint-protocol.md) for receipt validation, exact signing format,
 retry behavior and trust assumptions, and [the change audit](docs/burn-mint-audit.md) for verification.
 Use the [independent auditor prompt](docs/fortisnet-token-auditor-prompt.md) for a complete security,

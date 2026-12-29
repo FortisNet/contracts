@@ -12,6 +12,8 @@ both; a counterpart with a different account model runs its own implementation o
 protocol, outside this repository, and this document describes the EVM end. Each bridge instance is
 paired with exactly one counterpart and the pairing is immutable.
 
+To connect more than two chains, see [the hub](hub.md), which speaks this protocol on many routes at once.
+
 ## 1. What the bridge is
 
 XFN is one token with one global supply target, deployed independently on several chains. Moving

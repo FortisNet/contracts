@@ -67,6 +67,23 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: token/hedera/integration/run.sh
 
+  # The hub between a real Algorand network and another EVM chain.
+  hub:
+    name: token/evm hub on three networks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: token/evm/integration/run.sh
+
   # The bridge protocol outside the EVM: its test vectors come from the EVM contract.
   protocol:
     name: token/protocol
@@ -180,4 +197,70 @@ jobs:
         working-directory: token/protocol
       - run: npm test
       - name: Test on a Cardano node
+        run: ./integration/run.sh
+
+  solana:
+    name: token/solana
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: token/solana
+    env:
+      SOLANA_CLI: 4.4.2
+      SOLANA_CLI_SHA256: 165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the Solana CLI
+        run: |
+          file=solana-release-x86_64-unknown-linux-gnu.tar.bz2
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/$file" "https://github.com/anza-xyz/agave/releases/download/v$SOLANA_CLI/$file"
+          echo "$SOLANA_CLI_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar xjf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
+      # rustup reads rust-toolchain.toml and installs exactly that version.
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked -p xfn-protocol
+      - run: ./build.sh
+      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts
+        working-directory: token/protocol
+      - run: npm test
+      - name: Test on a Solana validator
+        run: ./integration/run.sh
+
+  algorand:
+    name: token/algorand
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: token/algorand
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the compiler
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet -r requirements.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Deployment uses the committed files, so they have to be what this source compiles to.
+      - name: Check the compiled contracts
+        run: puyapy xfn -Werror --out-dir ../artifacts --no-output-source-map --no-output-teal && git diff --exit-code artifacts
+      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts
+        working-directory: token/protocol
+      - run: npm test
+      - name: Test on an Algorand node
         run: ./integration/run.sh
