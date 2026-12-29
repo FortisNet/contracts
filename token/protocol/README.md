@@ -6,7 +6,7 @@ Everything that validators, relayers and wallets hash or sign, in JavaScript, an
 the EVM. [`InterledgerBridge`](../evm/src/InterledgerBridge.sol) defines the protocol; nothing here changes it.
 
 `vectors.json` holds transfers and hashes that the EVM contract itself produced. The JavaScript here, the Stellar
-contracts and the Cardano scripts are all tested against that one file.
+contracts, the Cardano scripts and the Solana programs are all tested against that one file.
 
 ## A transfer
 
@@ -27,7 +27,7 @@ If the burn does not happen by `burnBefore`, the sender is refunded, and both gr
   a contract has to accept all 32 bytes.
 - **The hashlock** is the SHA-256 of a random 32-byte secret.
 - **Signatures** are secp256k1 signatures of an EIP-712 digest, with a low `s`. A certificate has exactly the quorum
-  of each group that has to sign.
+  of each group that has to sign. Solana also takes more.
 - **The EIP-712 domain** of an EVM bridge has its address as `verifyingContract`. Any other bridge has its 32-byte
   party as `salt`, so its domain type is
   `EIP712Domain(string name,string version,uint256 chainId,bytes32 salt)`.
@@ -39,6 +39,8 @@ An EVM chain uses its EIP-155 ID. The others have an ID assigned by governance: 
 
 | Chain | Mainnet | Testnet |
 | --- | --- | --- |
+| Algorand | 4294967579 | 1103806595355 |
+| Solana | 4294967797 | 1103806595573 |
 | XRP Ledger | 4294967440 | 1103806595216 |
 | Stellar | 4294967444 | 1103806595220 |
 | Cardano | 4294969111 | 1103806596887 |
@@ -50,6 +52,8 @@ An EVM chain uses its EIP-155 ID. The others have an ID assigned by governance: 
 | EVM, Hedera | 1 | The 20-byte address after 12 zero bytes |
 | Stellar | 2 (RAW32) | The key or contract hash inside the address, without its type |
 | Cardano | 2 (RAW32) | BLAKE2b-256 of the address bytes. For the token: of its policy ID and asset name |
+| Algorand | 2 (RAW32) | The public key or application hash inside the address. For the token: its asset ID as a number |
+| Solana | 2 (RAW32) | The address. A recipient is a wallet, not its token account. The bridge is its own account, not the program |
 | XRP Ledger | 3 (TAGGED20) | The account ID, with the destination tag if there is one. Bridge and token are both the issuer |
 
 A Cardano party cannot be turned back into an address, so whoever registers a transfer needs the full address.
@@ -62,15 +66,18 @@ A Cardano party cannot be turned back into an address, so whoever registers a tr
 | Stellar | Transaction hash | Position of the bridge's event in the transaction | Ledger number and hash |
 | XRP Ledger | Transaction hash | 0 | Ledger index and hash |
 | Cardano | Transaction ID | 0 | Block height and header hash |
+| Algorand | Transaction ID, decoded from base32 | 0. Only calls made to the bridge directly count | Round and block hash |
+| Solana | SHA-256 of the 64-byte transaction signature | Position of the bridge's instruction among all that ran, inner ones included | Slot and block hash |
 
-Validators sign only what is final: a block the chain cannot take back. On Cardano that takes far longer than on
+Validators sign only what is final: a block the chain cannot take back. On Solana that is the commitment
+`finalized`, not `confirmed`. On Cardano that takes far longer than on
 the others: about 12 hours for a block that can never be undone. Choose `refundAfter` and `burnBefore` with that in mind.
 
-## One route per chain
+## More than two chains
 
-Each chain's token accepts one bridge, and each bridge is paired with one other chain, for good. A second route
-needs a second pair of bridges and a token on each side that accepts it. With today's contracts, one EVM chain
-therefore connects to one of these chains, not to all of them.
+Each chain's token accepts one bridge, and each bridge is paired with one other chain, for good. To connect all chains,
+pair each of their bridges with [the hub](../evm/docs/hub.md), a contract on one EVM chain that has a route to every
+other. XFN then goes from any chain to any other by way of the hub. `hub.mjs` has what a wallet needs for that.
 
 ## Test
 

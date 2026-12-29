@@ -15,6 +15,8 @@ const ASSIGNED = 1n << 32n;
 export const CHAIN_IDS = {
   xrpl: { mainnet: ASSIGNED + 144n, testnet: (1n << 40n) + ASSIGNED + 144n },
   stellar: { mainnet: ASSIGNED + 148n, testnet: (1n << 40n) + ASSIGNED + 148n },
+  algorand: { mainnet: ASSIGNED + 283n, testnet: (1n << 40n) + ASSIGNED + 283n },
+  solana: { mainnet: ASSIGNED + 501n, testnet: (1n << 40n) + ASSIGNED + 501n },
   cardano: { mainnet: ASSIGNED + 1815n, testnet: (1n << 40n) + ASSIGNED + 1815n },
 };
 

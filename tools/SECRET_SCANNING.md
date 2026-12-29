@@ -21,4 +21,5 @@ each match before considering an exception. Never regenerate the list
 from unreviewed results.
 
 The reviewed entries are OpenZeppelin custom error names and public DER
-test vectors in the vendored dependencies.
+test vectors in the vendored dependencies, and the names of the Algorand
+contracts' stored fields, which the compiled files hold in base64.

@@ -1,0 +1,21 @@
+[workspace]
+members = ["protocol", "controller", "bridge"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+anchor-lang = "=1.2.2"
+anchor-spl = { version = "=1.2.2", default-features = false, features = ["solana-v3", "token", "token_2022", "associated_token"] }
+xfn-controller = { path = "controller", features = ["cpi"] }
+xfn-protocol = { path = "protocol" }
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+# Rent for a program goes by its size. Its work is mostly in the network's own hashing and signature code.
+opt-level = "z"
