@@ -1,0 +1,16 @@
+{
+  "name": "xfn-algorand",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@algorandfoundation/algokit-utils": "9.2.3",
+    "algosdk": "3.9.0",
+    "ethers": "6.18.0"
+  }
+}

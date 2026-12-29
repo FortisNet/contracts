@@ -1,0 +1,9 @@
+{
+  "name": "xfn-solana",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "engines": { "node": ">=22" },
+  "dependencies": { "@solana/kit": "8.7.0", "ethers": "6.18.0" },
+  "devDependencies": { "litesvm": "1.6.6" }
+}

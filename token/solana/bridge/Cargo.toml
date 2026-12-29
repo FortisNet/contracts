@@ -1,0 +1,23 @@
+[package]
+name = "xfn-bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anchor-lang = { workspace = true, features = ["init-if-needed"] }
+anchor-spl.workspace = true
+xfn-controller.workspace = true
+xfn-protocol.workspace = true
+
+[features]
+no-entrypoint = []
+cpi = ["no-entrypoint"]
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "xfn-protocol/idl-build"]
+
+[lints.rust]
+# Set by the Solana compiler and Anchor's macros.
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_os, values("solana"))'] }

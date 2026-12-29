@@ -1,0 +1,411 @@
+"""Controls XFN on Algorand.
+
+XFN is an Algorand Standard Asset, so every wallet and exchange supports it. This application creates it with the
+whole two billion in its own account, where it does not count as supply: minting sends XFN out, burning takes it back.
+The network itself therefore enforces the cap. The asset has no manager, freeze or clawback address, so nobody can ever
+freeze, take or reconfigure XFN, and this code is the only way for new XFN to get out.
+
+The rules are those of `FortisNetToken` on EVM chains: one genesis mint, then only the appointed bridge can mint,
+sensitive changes wait two days, and one source burn is minted once. The application cannot be updated or deleted.
+"""
+
+import typing
+
+from algopy import (
+    Account,
+    Application,
+    ARC4Contract,
+    Asset,
+    BoxMap,
+    Bytes,
+    FixedBytes,
+    Global,
+    Struct,
+    Txn,
+    UInt64,
+    arc4,
+    gtxn,
+    itxn,
+    op,
+    subroutine,
+)
+
+from xfn.protocol import (
+    CONFIG_DELAY,
+    EVM,
+    FIRST_ASSIGNED_CHAIN_ID,
+    MAX_SUPPLY,
+    PROPOSAL_WINDOW,
+    TAGGED20,
+    UNREGISTERED,
+    Bytes32,
+    is_zero,
+)
+
+MAX_FEE_BPS = 200
+"""Highest bridge fee: 2%."""
+DEFAULT_MAX_BRIDGE_MINT = 1_000_000 * 10**6
+"""Largest single bridge mint until governance changes it."""
+
+# Names of proposals. A chain's is followed by its ID, so one can wait for each chain.
+ADMIN = b"admin"
+BRIDGE_MINTER = b"bridge_minter"
+MAX_BRIDGE_MINT = b"max_bridge_mint"
+CHAIN = b"chain"
+
+
+class Proposal(Struct, frozen=True):
+    """A change that must be announced two days before it takes effect."""
+
+    value: Bytes32
+    """An account, or a number in the last 8 bytes."""
+    ready_at: UInt64
+    epoch: UInt64
+    """Counts handovers. A proposal of an earlier administrator is void."""
+
+
+class MintRecord(Struct, frozen=True):
+    source_chain_id: UInt64
+    source_burn_reference: Bytes32
+    source_burn_index: UInt64
+    recipient: Account
+    gross_amount: UInt64
+    recipient_amount: UInt64
+
+
+class Minted(Struct, frozen=True):
+    recipient_amount: UInt64
+    fee_amount: UInt64
+
+
+class Controller(ARC4Contract, avm_version=11):
+    def __init__(self) -> None:
+        # Account layout of each registered counterpart chain.
+        self.chains = BoxMap(UInt64, UInt64, key_prefix=b"c")
+        # By transfer ID.
+        self.mints = BoxMap(Bytes32, MintRecord, key_prefix=b"m")
+        # Transfer ID by source burn.
+        self.burns = BoxMap(Bytes32, Bytes32, key_prefix=b"b")
+        self.proposals = BoxMap(Bytes, Proposal, key_prefix=b"p")
+
+    # ------------------------------------------------------------ setup
+
+    @arc4.abimethod(create="require")
+    def create(self, admin: Account, genesis_supply: UInt64) -> None:
+        """`admin` should be a multisig account. It receives `genesis_supply`, which is permanent."""
+        assert admin != Global.zero_address, "invalid administrator"
+        assert genesis_supply <= MAX_SUPPLY, "cap exceeded"
+        self.admin = admin
+        # May pause the bridge and cancel proposals. Can never unpause or change anything.
+        self.pauser = admin
+        self.genesis_recipient = admin
+        # Zero once the genesis supply is minted.
+        self.pending_genesis = genesis_supply
+        self.xfn = Asset(0)
+        # The account of the bridge application.
+        self.bridge_minter = Global.zero_address
+        self.max_bridge_mint = UInt64(DEFAULT_MAX_BRIDGE_MINT)
+        self.treasury = Global.zero_address
+        self.bridge_fee_bps = UInt64(0)
+        self.paused = False
+        self.proposal_epoch = UInt64(0)
+
+    @arc4.abimethod
+    def create_token(self) -> UInt64:
+        """Create XFN. Once, by anyone, since nothing about it can be chosen. This account must first hold 0.2 ALGO."""
+        assert not self.xfn.id, "already created"
+        # Without a manager, reserve, freeze and clawback address the asset can never change.
+        self.xfn = (
+            itxn.AssetConfig(
+                asset_name="FortisNet Token",
+                unit_name="XFN",
+                total=MAX_SUPPLY,
+                decimals=6,
+                url="https://fortisnet.io",
+                fee=0,
+            )
+            .submit()
+            .created_asset
+        )
+        return self.xfn.id
+
+    @arc4.abimethod
+    def mint_genesis(self) -> None:
+        """Mint the genesis supply to the administrator named at creation. Works once.
+
+        Anyone may call it, since neither the amount nor the recipient can change. The recipient must have opted in.
+        """
+        amount = self.pending_genesis
+        assert amount, "genesis already minted"
+        self.pending_genesis = UInt64(0)
+        self._send(self.genesis_recipient, amount)
+        arc4.emit("GenesisMint(address,uint64)", self.genesis_recipient, amount)
+
+    # ------------------------------------------------------------ bridge
+
+    @arc4.abimethod
+    def mint_for_bridge(
+        self,
+        storage_payment: gtxn.PaymentTransaction,
+        transfer_id: Bytes32,
+        source_chain_id: UInt64,
+        source_burn_reference: Bytes32,
+        source_burn_index: UInt64,
+        recipient: Account,
+        gross_amount: UInt64,
+        minimum_recipient_amount: UInt64,
+    ) -> Minted:
+        """Mint XFN that was burned on another chain. Bridge only.
+
+        `storage_payment` covers the ALGO this account must hold for the two new records.
+        """
+        self._require_minter()
+        assert not self.paused, "bridge paused"
+        assert gross_amount, "invalid amount"
+        assert gross_amount <= self.max_bridge_mint, "amount above limit"
+        # XFN sent here would be burned.
+        assert recipient != Global.current_application_address, "invalid recipient"
+        assert not is_zero(transfer_id) and not is_zero(source_burn_reference), "invalid evidence"
+        assert source_chain_id in self.chains, "chain not registered"
+        assert transfer_id not in self.mints, "transfer already minted"
+        # `FortisNetToken.computeSourceBurnId` identifies a burn by the same three values.
+        burn = Bytes32(
+            op.sha256(op.itob(source_chain_id) + source_burn_reference.bytes + op.itob(source_burn_index))
+        )
+        assert burn not in self.burns, "source burn already minted"
+
+        # The treasury pays no fee to itself. A non-zero fee always comes with a treasury.
+        fee = UInt64(0)
+        if recipient != self.treasury:
+            fee = gross_amount * self.bridge_fee_bps // 10_000
+        recipient_amount = gross_amount - fee
+        assert recipient_amount >= minimum_recipient_amount, "minimum not met"
+
+        minimum_balance = Global.current_application_address.min_balance
+        self.mints[transfer_id] = MintRecord(
+            source_chain_id=source_chain_id,
+            source_burn_reference=source_burn_reference,
+            source_burn_index=source_burn_index,
+            recipient=recipient,
+            gross_amount=gross_amount,
+            recipient_amount=recipient_amount,
+        )
+        self.burns[burn] = transfer_id
+        assert storage_payment.receiver == Global.current_application_address, "invalid payment"
+        assert (
+            storage_payment.amount >= Global.current_application_address.min_balance - minimum_balance
+        ), "payment too small"
+
+        self._send(recipient, recipient_amount)
+        if fee:
+            self._send(self.treasury, fee)
+        arc4.emit(
+            "BridgeMint(byte[32],uint64,address,byte[32],uint64,uint64,uint64)",
+            transfer_id,
+            source_chain_id,
+            recipient,
+            source_burn_reference,
+            source_burn_index,
+            gross_amount,
+            recipient_amount,
+        )
+        return Minted(recipient_amount, fee)
+
+    @arc4.abimethod
+    def burn_for_bridge(
+        self, tokens: gtxn.AssetTransferTransaction, transfer_id: Bytes32, destination_chain_id: UInt64
+    ) -> UInt64:
+        """Burn the XFN that `tokens` sends here, for a transfer to another chain. Bridge only. Returns the supply."""
+        self._require_minter()
+        assert tokens.xfer_asset == self.xfn, "not XFN"
+        assert tokens.asset_receiver == Global.current_application_address, "not sent here"
+        assert tokens.asset_amount, "invalid amount"
+        assert destination_chain_id in self.chains, "chain not registered"
+        arc4.emit(
+            "BridgeBurn(byte[32],uint64,uint64)", transfer_id, destination_chain_id, tokens.asset_amount
+        )
+        return self._supply()
+
+    # ------------------------------------------------------------ governance
+
+    @arc4.abimethod
+    def propose_admin(self, admin: Account) -> None:
+        """Hand the administration over. The new administrator activates it, which proves it can sign."""
+        assert admin != self.admin and admin != self.bridge_minter and admin != Global.zero_address, "invalid proposal"
+        self._propose(Bytes(ADMIN), Bytes32(admin.bytes))
+
+    @arc4.abimethod
+    def propose_bridge_minter(self, bridge: Application) -> None:
+        """Name the application that may mint and burn for the bridge. An account could not be named by mistake."""
+        minter = bridge.address
+        assert minter != self.admin and minter != self.bridge_minter, "invalid proposal"
+        assert bridge != Global.current_application_id, "invalid proposal"
+        self._propose(Bytes(BRIDGE_MINTER), Bytes32(minter.bytes))
+
+    @arc4.abimethod
+    def propose_max_bridge_mint(self, limit: UInt64) -> None:
+        """Raise the limit for one bridge mint."""
+        assert self.max_bridge_mint < limit <= MAX_SUPPLY, "invalid proposal"
+        self._propose(Bytes(MAX_BRIDGE_MINT), number(limit))
+
+    @arc4.abimethod
+    def propose_chain(self, chain_id: UInt64, chain_type: UInt64) -> None:
+        """Register a counterpart chain with its account layout. Permanent."""
+        assert chain_id and UNREGISTERED < chain_type <= TAGGED20, "invalid chain"
+        # IDs from 2^32 up are assigned by governance, to chains that are not EVM chains.
+        assert (chain_id < FIRST_ASSIGNED_CHAIN_ID) == (chain_type == EVM), "invalid chain"
+        assert chain_id not in self.chains, "chain already registered"
+        self._propose(CHAIN + op.itob(chain_id), number(chain_type))
+
+    @arc4.abimethod
+    def cancel(self, name: arc4.DynamicBytes) -> None:
+        """Withdraw a proposal. Administrator or pauser: it only takes away something that was never granted."""
+        self._require_admin_or_pauser()
+        assert name.native in self.proposals, "no such proposal"
+        del self.proposals[name.native]
+        arc4.emit("ProposalCancelled(byte[])", name)
+
+    @arc4.abimethod
+    def activate_admin(self) -> None:
+        """By the new administrator, between two and nine days after the proposal, like the ones below."""
+        admin = Account(self._take(Bytes(ADMIN)).bytes)
+        assert Txn.sender == admin, "only the new administrator"
+        assert admin != self.bridge_minter, "invalid proposal"
+        # The old administrator keeps nothing: not the pause role, nor changes it had announced.
+        if self.pauser == self.admin:
+            self.pauser = admin
+        self.admin = admin
+        self.proposal_epoch += 1
+
+    @arc4.abimethod
+    def activate_bridge_minter(self) -> None:
+        """By anyone."""
+        minter = Account(self._take(Bytes(BRIDGE_MINTER)).bytes)
+        assert minter != self.admin, "invalid proposal"
+        self.bridge_minter = minter
+
+    @arc4.abimethod
+    def activate_max_bridge_mint(self) -> None:
+        """By anyone."""
+        self.max_bridge_mint = op.extract_uint64(self._take(Bytes(MAX_BRIDGE_MINT)).bytes, 24)
+
+    @arc4.abimethod
+    def activate_chain(self, chain_id: UInt64) -> None:
+        """By anyone."""
+        self.chains[chain_id] = op.extract_uint64(self._take(CHAIN + op.itob(chain_id)).bytes, 24)
+
+    @arc4.abimethod
+    def lower_max_bridge_mint(self, limit: UInt64) -> None:
+        """Lower the limit for one bridge mint at once. Raising it takes a proposal."""
+        self._require_admin()
+        assert 0 < limit < self.max_bridge_mint, "invalid amount"
+        self.max_bridge_mint = limit
+        arc4.emit("MaxBridgeMintLowered(uint64)", limit)
+
+    @arc4.abimethod
+    def clear_bridge_minter(self) -> None:
+        """Stop the bridge from minting and burning at once."""
+        self._require_admin()
+        assert self.bridge_minter != Global.zero_address, "no bridge minter"
+        arc4.emit("BridgeMinterCleared(address)", self.bridge_minter)
+        self.bridge_minter = Global.zero_address
+
+    @arc4.abimethod
+    def set_bridge_fee(self, fee_bps: UInt64, treasury: Account) -> None:
+        """Set the fee on bridge mints, in basis points, and who receives it.
+
+        The treasury must stay opted in to XFN while the fee is not zero, or bridge mints fail until this is called again.
+        """
+        self._require_admin()
+        assert fee_bps <= MAX_FEE_BPS, "fee too high"
+        assert not fee_bps or treasury != Global.zero_address, "treasury required"
+        assert treasury != Global.current_application_address, "invalid recipient"
+        assert not fee_bps or treasury.is_opted_in(self.xfn), "treasury has not opted in"
+        self.bridge_fee_bps = fee_bps
+        self.treasury = treasury
+        arc4.emit("BridgeFeeSet(uint64,address)", fee_bps, treasury)
+
+    @arc4.abimethod
+    def set_pauser(self, pauser: Account) -> None:
+        """Appoint who else may pause the bridge and cancel proposals."""
+        self._require_admin()
+        self.pauser = pauser
+        arc4.emit("PauserSet(address)", pauser)
+
+    @arc4.abimethod
+    def pause(self) -> None:
+        """Stop bridge mints. Administrator or pauser."""
+        self._require_admin_or_pauser()
+        self.paused = True
+        arc4.emit("Paused(address)", Txn.sender)
+
+    @arc4.abimethod
+    def unpause(self) -> None:
+        """Allow bridge mints again. Administrator only."""
+        self._require_admin()
+        self.paused = False
+        arc4.emit("Unpaused(address)", Txn.sender)
+
+    # ------------------------------------------------------------ views
+
+    @arc4.abimethod(readonly=True)
+    def arc62_get_circulating_supply(self, asset_id: UInt64) -> UInt64:
+        """XFN outside this application, as ARC-62 asks. Explorers and wallets would otherwise show the full total."""
+        assert asset_id == self.xfn.id, "not XFN"
+        return self._supply()
+
+    @arc4.abimethod(readonly=True)
+    def token(self) -> Asset:
+        return self.xfn
+
+    @arc4.abimethod(readonly=True)
+    def chain_type(self, chain_id: UInt64) -> UInt64:
+        """Account layout of a registered chain; zero if it is not registered."""
+        return self.chains.get(chain_id, default=UInt64(UNREGISTERED))
+
+    # ------------------------------------------------------------ internal
+
+    @subroutine
+    def _supply(self) -> UInt64:
+        return MAX_SUPPLY - self.xfn.balance(Global.current_application_address)
+
+    @subroutine
+    def _send(self, recipient: Account, amount: UInt64) -> None:
+        # Fails if the amount is more than is left of the two billion, or the recipient has not opted in.
+        itxn.AssetTransfer(xfer_asset=self.xfn, asset_receiver=recipient, asset_amount=amount, fee=0).submit()
+
+    @subroutine
+    def _propose(self, name: Bytes, value: Bytes32) -> None:
+        """Replaces a waiting proposal of the same name."""
+        self._require_admin()
+        proposal = Proposal(value, Global.latest_timestamp + CONFIG_DELAY, self.proposal_epoch)
+        self.proposals[name] = proposal
+        arc4.emit("Proposed(byte[],byte[32],uint64)", arc4.DynamicBytes(name), value, proposal.ready_at)
+
+    @subroutine
+    def _take(self, name: Bytes) -> Bytes32:
+        proposal, exists = self.proposals.maybe(name)
+        assert exists and proposal.epoch == self.proposal_epoch, "no such proposal"
+        assert Global.latest_timestamp >= proposal.ready_at, "proposal not ready"
+        assert Global.latest_timestamp <= proposal.ready_at + PROPOSAL_WINDOW, "proposal expired"
+        del self.proposals[name]
+        arc4.emit("Activated(byte[],byte[32])", arc4.DynamicBytes(name), proposal.value)
+        return proposal.value
+
+    @subroutine
+    def _require_admin(self) -> None:
+        assert Txn.sender == self.admin, "only the administrator"
+
+    @subroutine
+    def _require_admin_or_pauser(self) -> None:
+        assert Txn.sender == self.admin or Txn.sender == self.pauser, "not authorized"
+
+    @subroutine
+    def _require_minter(self) -> None:
+        # Never true while no bridge is appointed: nobody can sign for the zero address.
+        assert Txn.sender == self.bridge_minter, "only the bridge"
+
+
+@subroutine
+def number(value: UInt64) -> FixedBytes[typing.Literal[32]]:
+    return Bytes32(op.bzero(24) + op.itob(value))

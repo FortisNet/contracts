@@ -1,0 +1,4 @@
+# For the tests and lints on this machine. build.sh uses Solana's own compiler, whose version it fixes.
+[toolchain]
+channel = "1.98.0"
+components = ["clippy", "rustfmt"]

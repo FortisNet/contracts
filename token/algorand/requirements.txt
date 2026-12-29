@@ -1,0 +1,2 @@
+puyapy==5.10.1
+algorand-python==4.0.0
