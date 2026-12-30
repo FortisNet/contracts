@@ -1,4 +1,10 @@
-# FortisNet Token on Cardano
+# FortisNet Token (XFN) on Cardano
+
+> FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy with a 2 billion supply cap. The policy cannot be changed, and nobody can freeze, take or block XFN.
+
+Website: https://fortisnet.io
+Contact: support@fortisnet.io
+Security: security@fortisnet.io
 
 [All FortisNet contracts](../../README.md) · [Bridge protocol](../protocol/README.md)
 
