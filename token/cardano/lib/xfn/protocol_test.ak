@@ -17,7 +17,7 @@ test hashes_match_the_evm_contract() {
   let (receipt, receipt_hash, supply, evidence) = fixtures.evm_receipt
   let (chain, salt, id, evidence_again, epoch, valid_until, digest) = fixtures.evm_attestation
   and {
-    list.length(fixtures.evm_transfers) == 6,
+    list.length(fixtures.evm_transfers) == 8,
     list.all(
       fixtures.evm_transfers,
       fn(vector) { protocol.transfer_id(vector.1st) == vector.2nd },

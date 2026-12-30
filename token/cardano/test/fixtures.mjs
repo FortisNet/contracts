@@ -47,9 +47,10 @@ const record = (type, value) => `${type} { ${Object.entries(value).map(([name, v
 
 // The hashes the EVM contract produced.
 const vectors = JSON.parse(fs.readFileSync(new URL('../../protocol/vectors.json', import.meta.url), 'utf8'));
+// A nonce too large for JSON's numbers is written there as hexadecimal.
 const vector = ({ transferId, ...t }) => `(${record('Transfer', {
   sourceChainId: 0, sourceBridge: '', sourceToken: '', destinationChainId: 0, destinationBridge: '', destinationToken: '', nonce: 0, depositor: '',
-  recipient: '', amount: 0, minimumRecipientAmount: 0, hashlock: '', refundAfter: 0, burnBefore: 0, ...t,
+  recipient: '', amount: 0, minimumRecipientAmount: 0, hashlock: '', refundAfter: 0, burnBefore: 0, ...t, nonce: BigInt(t.nonce),
 })}, #"${transferId.slice(2)}")`;
 const { attestation } = vectors;
 const { receiptHash, burnEvidenceHash, supplyAfterBurn, transactionReference, index, blockNumber, blockHash } = vectors.receipt;
