@@ -12,7 +12,8 @@ const members = (count) => Array.from({ length: count }, () => Wallet.createRand
 
 test('names accounts, assets and transactions by their 32 bytes', () => {
   assert.equal(x.addressOf(x.partyOf(admin)), admin);
-  assert.throws(() => x.partyOf(`${admin.slice(0, -1)}${admin.endsWith('A') ? 'B' : 'A'}`), 'a wrong checksum');
+  // The first character, because the last one carries two bits that do not count.
+  assert.throws(() => x.partyOf(`${admin.startsWith('A') ? 'B' : 'A'}${admin.slice(1)}`), 'a wrong checksum');
   assert.equal(x.assetParty(31_566_704n), `0x${'0'.repeat(56)}01e1ab70`);
   const transaction = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
     sender: admin, receiver: admin, amount: 1,

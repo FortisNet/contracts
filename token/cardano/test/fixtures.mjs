@@ -1,5 +1,6 @@
 // Writes `lib/xfn/fixtures.ak`: transfers, their IDs and validator signatures for the Aiken tests, which cannot sign.
 // Every hash here comes from the JavaScript protocol, so the tests also compare the two. Run `npm run fixtures`.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { blake2b } from '@noble/hashes/blake2.js';
 import { Wallet } from 'ethers';
@@ -30,7 +31,19 @@ const incoming = {
 const predecessor = { bridge: hash(`71${'9b'.repeat(28)}`), counterpart: p.evmParty(`0x${'0b'.repeat(20)}`) };
 const inherited = { ...incoming, sourceBridge: predecessor.counterpart, destinationBridge: predecessor.bridge, nonce: 9n };
 // Attested just the same, but for another bridge here, and from another bridge there.
-const strays = [{ ...inherited, destinationBridge: hash(`71${'9c'.repeat(28)}`) }, { ...inherited, sourceBridge: remote.bridge }];
+const elsewhere = hash(`71${'9c'.repeat(28)}`);
+const strays = [
+  { ...inherited, destinationBridge: elsewhere }, { ...inherited, sourceBridge: remote.bridge }, { ...inherited, sourceChainId: 2n },
+  { ...inherited, sourceToken: p.evmParty(`0x${'71'.repeat(20)}`) }, { ...inherited, destinationChainId: p.CHAIN_IDS.cardano.testnet },
+  { ...inherited, destinationToken: elsewhere }, { ...inherited, recipient: hash(`01${ALICE}${STAKE}`) },
+  { ...inherited, minimumRecipientAmount: terms.amount + 1n },
+];
+// To the bridge's own address, which can hold nothing for anyone.
+const toTheBridge = { ...inherited, recipient: here };
+// A secret of the wrong length, whose hash a transfer could still name.
+const shortPreimage = `0x${'5e'.repeat(31)}`;
+const outgoingShort = { ...outgoing, hashlock: `0x${createHash('sha256').update(Buffer.from(shortPreimage.slice(2), 'hex')).digest('hex')}` };
+const manyKeys = Array.from({ length: 17 }, (_, i) => new Wallet(`0x${String(101 + i).padStart(64, '0')}`).signingKey.compressedPublicKey);
 const receipt = { transactionReference: `0x${'d1'.repeat(32)}`, index: 4, blockNumber: 99, blockHash: `0x${'d2'.repeat(32)}` };
 
 const wallets = [1, 2, 3, 4, 5, 6].map((i) => new Wallet(`0x${String(i).padStart(64, '0')}`));
@@ -82,6 +95,12 @@ const constants = {
   inherited_id: `#"${p.transferId(inherited).slice(2)}"`,
   inherited_burn_finalized: certificate('BURN_FINALIZED', inherited, p.evidenceHash(receipt, 77), 'ab'),
   strays: `[${strays.map((t) => `(${record('Transfer', t)}, #"${p.transferId(t).slice(2)}", ${certificate('BURN_FINALIZED', t, p.evidenceHash(receipt, 77), 'ab')})`).join(', ')}]`,
+  stray_to_the_bridge: `(${record('Transfer', toTheBridge)}, #"${p.transferId(toTheBridge).slice(2)}", ${certificate('BURN_FINALIZED', toTheBridge, p.evidenceHash(receipt, 77), 'ab')})`,
+  short_preimage: `#"${shortPreimage.slice(2)}"`,
+  outgoing_short: record('Transfer', outgoingShort),
+  outgoing_short_id: `#"${p.transferId(outgoingShort).slice(2)}"`,
+  authorize_burn_short: certificate('AUTHORIZE_BURN', outgoingShort, p.receiptHash(receipt), 'b'),
+  many_keys: `[${manyKeys.map((key) => `#"${key.slice(2)}"`).join(', ')}]`,
   refund_finalized: certificate('REFUND_FINALIZED', incoming, p.receiptHash(receipt), 'ab'),
   evm_transfers: `[${Object.entries(vectors).filter(([, v]) => v.hashlock).map(([, v]) => vector(v)).join(', ')}]`,
   evm_receipt: `(${record('Receipt', { transactionReference, index, blockNumber, blockHash })}, #"${receiptHash.slice(2)}", ${supplyAfterBurn}, #"${burnEvidenceHash.slice(2)}")`,

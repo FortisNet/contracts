@@ -274,3 +274,51 @@ test an_uncompressed_key() fail {
     },
   )
 }
+
+test a_receipt_names_a_block_hash() fail {
+  let r = Receipt { ..fixtures.receipt, block_hash: bytearray.replicate(32, 0) }
+  protocol.receipt_hash(r) != ""
+}
+
+test a_party_is_32_bytes() {
+  let short = bytearray.concat(
+    bytearray.replicate(12, 0),
+    bytearray.replicate(19, 7),
+  )
+  let long = bytearray.concat(
+    bytearray.replicate(12, 0),
+    bytearray.replicate(21, 7),
+  )
+  and {
+    !protocol.is_valid_party(short, protocol.evm),
+    !protocol.is_valid_party(long, protocol.evm),
+    !protocol.is_valid_party(short, protocol.raw32),
+    !protocol.is_valid_party(long, protocol.raw32),
+  }
+}
+
+test a_group_has_at_most_16_validators() {
+  expect [_, ..sixteen] = fixtures.many_keys
+  and {
+    protocol.valid_validators(Validators { ..validators, group_a: sixteen }),
+    !protocol.valid_validators(
+      Validators { ..validators, group_a: fixtures.many_keys },
+    ),
+  }
+}
+
+test every_key_is_checked() fail {
+  // No point has x = 5. The first key is a good one.
+  let bad = bytearray.push(bytearray.from_int_big_endian(5, 32), 2)
+  expect [good, ..] = fixtures.group_a
+  protocol.valid_validators(
+    Validators { ..validators, group_a: [good, bad], quorum_a: 1 },
+  )
+}
+
+test a_validator_is_listed_once() {
+  expect [first, second, ..] = fixtures.group_a
+  !protocol.valid_validators(
+    Validators { ..validators, group_a: [first, second, second] },
+  )
+}

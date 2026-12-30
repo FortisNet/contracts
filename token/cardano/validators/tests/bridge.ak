@@ -22,9 +22,9 @@ use xfn/types.{
   BridgeMint, BridgeProposal, BridgeRedeemer, BridgeState, BurnWitness,
   ByWithdrawal, CancelBridge, CancelRegistration, Close, CloseBridge,
   Counterpart, CreateBridge, Deposit, FromBridge, InheritedMintWitness, Leaving,
-  Lock, MarkProcessing, MintWitness, NewCounterpart, NewValidators, Pending,
-  Predecessor, ProposeBridge, RecoverFromBridge, Refund, Register, Registration,
-  ReopenBridge, SetGuardian, State, Witness,
+  Lock, MarkProcessing, MintWitness, NewCounterpart, NewValidators, Pause,
+  Pending, Predecessor, ProposeBridge, RecoverFromBridge, Refund, Register,
+  Registration, ReopenBridge, SetGuardian, State, Witness,
 }
 
 const policy: ScriptHash = bytearray.replicate(28, 0xb0)
@@ -1030,7 +1030,7 @@ test inherits_nothing_of_another_route() {
       let (transfer, id, certificate) = stray
       let action = BridgeMint {
         transfer_id: id,
-        source_chain_id: remote,
+        source_chain_id: transfer.source_chain_id,
         burn_reference: fixtures.receipt.transaction_reference,
         burn_index: 4,
         recipient: bob,
@@ -1598,4 +1598,525 @@ test the_account_stays_registered() {
     publish(RegisterCredential { credential: own, deposit: Never }),
     !publish(UnregisterCredential { credential: own, refund: Never }),
   }
+}
+
+// ---------------------------------------------------------------- malformed transactions
+
+fn without_datum(held: Output) -> Output {
+  Output { ..held, datum: NoDatum }
+}
+
+fn with_datum(held: Output, datum: Data) -> Output {
+  Output { ..held, datum: InlineDatum(datum) }
+}
+
+fn locks_into(held: Output) -> Bool {
+  mint(Lock { spent }, Transaction { ..locking(deposit), outputs: [held] })
+}
+
+test a_lock_opens_a_deposit() fail {
+  locks_into(with_datum(deposit_output(deposit), Arriving(registration)))
+}
+
+test a_lock_has_a_datum() fail {
+  locks_into(without_datum(deposit_output(deposit)))
+}
+
+test a_lock_is_well_formed() fail {
+  locks_into(with_datum(deposit_output(deposit), "deposit"))
+}
+
+fn registers_into(held: Output) -> Bool {
+  mint(
+    Register { certificate: fixtures.lock_finalized },
+    Transaction { ..registering(registration), outputs: [held] },
+  )
+}
+
+test a_registration_opens_no_deposit() fail {
+  registers_into(
+    with_datum(registration_output(registration), Leaving(deposit)),
+  )
+}
+
+test registers_nothing_before_pairing() fail {
+  mint(
+    Register { certificate: fixtures.lock_finalized },
+    Transaction {
+      ..registering(registration),
+      reference_inputs: [state_input(unpaired)],
+    },
+  )
+}
+
+fn locks_reading(shown: Output) -> Bool {
+  mint(
+    Lock { spent },
+    Transaction {
+      ..locking(deposit),
+      reference_inputs: [
+        Input { output_reference: other_reference, output: shown },
+      ],
+    },
+  )
+}
+
+test the_state_that_is_read_has_a_datum() fail {
+  locks_reading(without_datum(state_output(state)))
+}
+
+test the_state_that_is_read_is_a_state() fail {
+  locks_reading(with_datum(state_output(state), Leaving(deposit)))
+}
+
+fn creates_into(held: Output) -> Bool {
+  mint(CreateBridge, Transaction { ..creation(first_state), outputs: [held] })
+}
+
+test creates_a_state_with_a_datum() fail {
+  creates_into(without_datum(state_output(first_state)))
+}
+
+test creates_a_state_and_nothing_else() fail {
+  creates_into(with_datum(state_output(first_state), Leaving(deposit)))
+}
+
+fn refunds_from(held: Output) -> Bool {
+  spend(
+    Refund,
+    Transaction { ..refunding(deposit, 2000), inputs: [own_input(held)] },
+  )
+}
+
+test a_transfer_has_a_datum() fail {
+  refunds_from(without_datum(deposit_output(deposit)))
+}
+
+test a_transfer_is_well_formed() fail {
+  refunds_from(with_datum(deposit_output(deposit), "deposit"))
+}
+
+test what_is_spent_is_at_the_script() fail {
+  refunds_from(output(alice, ada(2_000_000), 0))
+}
+
+test what_is_spent_is_among_the_inputs() fail {
+  bridge.bridge.spend(
+    spent,
+    token,
+    local,
+    remote,
+    replaced,
+    None,
+    Refund,
+    other_reference,
+    refunding(deposit, 2000),
+  )
+}
+
+test a_deposit_is_not_cancelled() fail {
+  spend(
+    cancel,
+    Transaction {
+      ..cancelling(3000),
+      inputs: [own_input(deposit_output(deposit))],
+    },
+  )
+}
+
+fn governs_from(held: Output) -> Bool {
+  let new = VerificationKey(new_key)
+  let tx = change(
+    state,
+    BridgeState { ..state, guardian: new },
+    [admin_key],
+    now,
+  )
+  spend(SetGuardian(new), Transaction { ..tx, inputs: [own_input(held)] })
+}
+
+test governing_needs_a_state_with_a_datum() fail {
+  governs_from(without_datum(state_output(state)))
+}
+
+test governing_needs_a_state() fail {
+  governs_from(with_datum(state_output(state), Leaving(deposit)))
+}
+
+test a_stranger_does_not_cancel() fail {
+  let before = waiting(state, NewValidators(new_validators))
+  spend(CancelBridge(1), change(before, state, [new_key], now))
+}
+
+test a_paired_bridge_is_not_paired_again() fail {
+  // Announced before the bridge was paired by another proposal: activation looks again.
+  let other = Counterpart { ..counterpart, bridge: bytearray.replicate(32, 9) }
+  activates(
+    state,
+    NewCounterpart(other),
+    2,
+    BridgeState { ..state, counterpart: Some(other) },
+    [],
+    ready,
+  )
+}
+
+test the_guardian_is_a_possible_account() fail {
+  let nobody = VerificationKey("short")
+  spend(
+    SetGuardian(nobody),
+    change(state, BridgeState { ..state, guardian: nobody }, [admin_key], now),
+  )
+}
+
+test only_the_script_withdraws() fail {
+  bridge.bridge.withdraw(
+    spent,
+    token,
+    local,
+    remote,
+    replaced,
+    Authorization { action: mint_action, witness: mint_witness },
+    VerificationKey(admin_key),
+    minting() |> with_controller(mint_action),
+  )
+}
+
+test a_registration_is_never_burned() fail {
+  // Everything else is as for its mint, so only the kind of transfer stands in the way.
+  withdraws(
+    mint_action,
+    burn_witness,
+    minting() |> with_controller(mint_action),
+  )
+}
+
+test a_deposit_is_never_minted_by_its_burn() fail {
+  withdraws(
+    burn_action,
+    mint_witness,
+    burning(processing) |> with_controller(burn_action),
+  )
+}
+
+test the_controller_is_called() fail {
+  let tx = minting() |> with_controller(mint_action)
+  withdraws(mint_action, mint_witness, Transaction { ..tx, redeemers: [] })
+}
+
+test the_controller_is_called_for_the_bridge() fail {
+  let tx = minting() |> with_controller(mint_action)
+  let call: Data = Pause
+  let calls: Pairs<transaction.ScriptPurpose, Data> = [Pair(Spend(spent), call)]
+  withdraws(mint_action, mint_witness, Transaction { ..tx, redeemers: calls })
+}
+
+// ---------------------------------------------------------------- the edges
+
+fn locks_from(depositor: Address) -> Bool {
+  locks(
+    Deposit {
+      ..deposit,
+      depositor,
+      transfer: Transfer {
+        ..fixtures.outgoing,
+        depositor: protocol.party_of(depositor, local),
+      },
+    },
+  )
+}
+
+test locks_for_anyone_but_the_scripts() {
+  and {
+    locks_from(bob),
+    !locks_from(from_script(policy)),
+    !locks_from(from_script(token)),
+  }
+}
+
+const made_up = bytearray.replicate(32, 9)
+
+test a_lock_is_named_after_its_transfer() {
+  let good = deposit_output(deposit)
+  let renamed = Output {
+    ..good,
+    value: good.value
+      |> assets.add(policy, fixtures.outgoing_id, -1)
+      |> assets.add(policy, made_up, 1),
+  }
+  !mint(
+    Lock { spent },
+    Transaction {
+      ..locking(deposit),
+      outputs: [renamed],
+      mint: assets.from_asset(policy, made_up, 1),
+    },
+  )
+}
+
+test locks_at_the_edges_of_sound_terms() {
+  let t = fixtures.outgoing
+  and {
+    locks_transfer(Transfer { ..t, minimum_recipient_amount: 0 }),
+    locks_transfer(Transfer { ..t, minimum_recipient_amount: t.amount }),
+    locks_transfer(
+      Transfer {
+        ..t,
+        amount: 2_000_000_000_000_000,
+        minimum_recipient_amount: 0,
+      },
+    ),
+  }
+}
+
+test a_negative_minimum_is_unsound() {
+  // Under a made-up name: the real one cannot be computed for a negative number.
+  let t = Transfer { ..fixtures.outgoing, minimum_recipient_amount: -1 }
+  let held = output(
+    from_script(policy),
+    ada(2_000_000)
+      |> assets.add(policy, made_up, 1)
+      |> assets.add(token, names.xfn, t.amount),
+    Leaving(Deposit { ..deposit, transfer: t }),
+  )
+  !mint(
+    Lock { spent },
+    Transaction {
+      ..locking(deposit),
+      outputs: [held],
+      mint: assets.from_asset(policy, made_up, 1),
+    },
+  )
+}
+
+test a_deadline_at_the_beginning_of_time_is_unsound() {
+  // The transaction is valid before then, so only the terms refuse it.
+  let t = Transfer { ..fixtures.outgoing, refund_after: 0, burn_before: 1 }
+  !mint(
+    Lock { spent },
+    locking(Deposit { ..deposit, transfer: t }) |> between(-1, 0),
+  )
+}
+
+fn registers_for(recipient: Address) -> Bool {
+  registers(
+    Registration {
+      ..registration,
+      recipient,
+      transfer: Transfer {
+        ..fixtures.incoming,
+        recipient: protocol.party_of(recipient, local),
+      },
+    },
+  )
+}
+
+test registers_no_script_of_ours_as_recipient() {
+  and {
+    !registers_for(from_script(policy)),
+    !registers_for(from_script(token)),
+  }
+}
+
+test whoever_registers_can_be_paid_back() fail {
+  let nobody = Address {
+    payment_credential: VerificationKey("short"),
+    stake_credential: None,
+  }
+  registers(Registration { ..registration, registered_by: nobody })
+}
+
+test registers_at_the_bridge_and_nothing_else() {
+  let good = registration_output(registration)
+  and {
+    registers_into(good),
+    !registers_into(Output { ..good, address: alice }),
+    !registers_into(
+      Output { ..good, value: assets.add(good.value, token, "junk", 1) },
+    ),
+    !registers_into(Output { ..good, reference_script: Some(token) }),
+  }
+}
+
+test a_registration_is_named_after_its_transfer() {
+  let renamed = output(
+    from_script(policy),
+    ada(2_000_000) |> assets.add(policy, made_up, 1),
+    Arriving(registration),
+  )
+  !mint(
+    Register { certificate: fixtures.lock_finalized },
+    Transaction {
+      ..registering(registration),
+      outputs: [renamed],
+      mint: assets.from_asset(policy, made_up, 1),
+    },
+  )
+}
+
+test marking_mints_nothing() {
+  !spend(
+    mark,
+    Transaction {
+      ..marking(deposit, processing),
+      mint: assets.from_asset(policy, "junk", 1),
+    },
+  )
+}
+
+test cancelling_ends_the_registration() {
+  !spend(cancel, Transaction { ..cancelling(3000), mint: assets.zero })
+}
+
+test inherits_nothing_for_the_scripts() {
+  let (transfer, id, certificate) = fixtures.stray_to_the_bridge
+  let recipient = from_script(policy)
+  let action = BridgeMint {
+    transfer_id: id,
+    source_chain_id: remote,
+    burn_reference: fixtures.receipt.transaction_reference,
+    burn_index: 4,
+    recipient,
+    amount: transfer.amount,
+    minimum_recipient_amount: transfer.minimum_recipient_amount,
+  }
+  !withdraws(
+    action,
+    InheritedMintWitness {
+      transfer,
+      recipient,
+      receipt: fixtures.receipt,
+      supply_after_burn: 77,
+      certificate,
+    },
+    inheriting() |> with_controller(action),
+  )
+}
+
+test the_ada_goes_with_the_xfn() {
+  let tx = minting() |> with_controller(mint_action)
+  let paid = fn(to: Address, marked: Data) {
+    let payment = output(
+      to,
+      ada(2_000_000)
+        |> assets.add(token, names.xfn, fixtures.incoming.amount),
+      marked,
+    )
+    withdraws(
+      mint_action,
+      mint_witness,
+      Transaction { ..tx, outputs: [payment] },
+    )
+  }
+  and {
+    paid(bob, fixtures.incoming_id),
+    !paid(alice, fixtures.incoming_id),
+    !paid(bob, fixtures.outgoing_id),
+  }
+}
+
+test creates_only_for_a_possible_administrator() fail {
+  let nobody = VerificationKey("short")
+  mint(
+    CreateBridge,
+    creation(BridgeState { ..first_state, admin: nobody, guardian: nobody }),
+  )
+}
+
+test creates_the_state_at_the_bridge_and_nothing_else() {
+  let good = state_output(first_state)
+  and {
+    creates_into(good),
+    !creates_into(Output { ..good, address: alice }),
+    !creates_into(
+      Output { ..good, value: assets.add(good.value, token, "junk", 1) },
+    ),
+    !creates_into(Output { ..good, reference_script: Some(token) }),
+  }
+}
+
+test the_counterparts_bridge_is_well_formed() fail {
+  // An EVM account is 20 bytes behind 12 zero bytes.
+  proposes(
+    NewCounterpart(Counterpart { ..counterpart, bridge: made_up }),
+    admin_key,
+  )
+}
+
+test the_counterparts_token_is_well_formed() fail {
+  proposes(
+    NewCounterpart(Counterpart { ..counterpart, token: made_up }),
+    admin_key,
+  )
+}
+
+test the_first_assigned_chain_is_no_evm_chain() {
+  let proposal = NewCounterpart(
+    Counterpart {
+      bridge: made_up,
+      token: bytearray.replicate(32, 8),
+      chain_type: protocol.raw32,
+    },
+  )
+  bridge.bridge.spend(
+    spent,
+    token,
+    local,
+    protocol.first_assigned_chain_id,
+    replaced,
+    None,
+    ProposeBridge(proposal),
+    own_reference,
+    change(unpaired, waiting(unpaired, proposal), [admin_key], now),
+  )
+}
+
+test a_new_administrator_is_a_possible_account() fail {
+  proposes(BridgeAdmin(VerificationKey("short")), admin_key)
+}
+
+test a_new_administrator_is_new() fail {
+  proposes(BridgeAdmin(VerificationKey(admin_key)), admin_key)
+}
+
+test the_guardian_role_follows_an_administrator_who_held_it() {
+  let new = VerificationKey(new_key)
+  let own = BridgeState { ..state, guardian: state.admin }
+  activates(
+    own,
+    BridgeAdmin(new),
+    0,
+    BridgeState { ..own, admin: new, guardian: new },
+    [new_key],
+    ready,
+  )
+}
+
+test the_secret_is_32_bytes() {
+  // This transfer names the hash of a shorter secret, and group B authorizes its burn.
+  let t = fixtures.outgoing_short
+  let id = fixtures.outgoing_short_id
+  let action = BridgeBurn {
+    transfer_id: id,
+    destination_chain_id: remote,
+    amount: t.amount,
+  }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [own_input(deposit_output(Deposit { ..processing, transfer: t }))],
+    reference_inputs: [state_input(state)],
+    outputs: [output(alice, ada(2_000_000), id)],
+    mint: assets.from_asset(policy, id, -1)
+      |> assets.add(token, names.xfn, -t.amount),
+  }
+    |> between(1000, 3000)
+    |> with_controller(action)
+  !withdraws(
+    action,
+    BurnWitness {
+      preimage: fixtures.short_preimage,
+      certificate: fixtures.authorize_burn_short,
+    },
+    tx,
+  )
 }

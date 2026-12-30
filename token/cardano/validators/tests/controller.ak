@@ -45,6 +45,8 @@ const state_reference =
 
 const alice = address.from_verification_key(bytearray.replicate(28, 0xa1))
 
+const bob = address.from_verification_key(bytearray.replicate(28, 0xb2))
+
 const treasury = address.from_verification_key(bytearray.replicate(28, 0x7e))
 
 const id = bytearray.replicate(32, 0x1d)
@@ -148,7 +150,16 @@ test creates_only_a_clean_state() {
     !create(creation(ControllerState { ..first_state, minted: other })),
     !create(creation(ControllerState { ..first_state, bridge_fee_bps: 1 })),
     !create(creation(ControllerState { ..first_state, max_bridge_mint: 5 })),
-    !create(creation(ControllerState { ..first_state, admin: Script(policy) })),
+    !create(
+      creation(
+        ControllerState {
+          ..first_state,
+          admin: Script(policy),
+          pauser: Script(policy),
+        },
+      ),
+    ),
+    !create(creation(ControllerState { ..first_state, supply: -5 })),
     !create(
       creation(
         ControllerState {
@@ -667,10 +678,8 @@ test a_stranger_does_not_cancel() fail {
 }
 
 test nothing_to_cancel() fail {
-  spend(
-    CancelController(2),
-    change(waiting(Minter(new_key)), state, [pauser_key], now),
-  )
+  let before = waiting(Minter(new_key))
+  spend(CancelController(2), change(before, before, [pauser_key], now))
 }
 
 fn sets(
@@ -836,4 +845,338 @@ test a_false_state_is_worth_nothing() fail {
     extra_signatories: [new_key],
   }
   spend(Unpause, tx)
+}
+
+// ---------------------------------------------------------------- malformed transactions
+
+const paused = ControllerState { ..state, paused: True }
+
+fn pausing() -> Transaction {
+  change(state, paused, [admin_key], now)
+}
+
+/// The same with another output in the place of the state that is spent.
+fn pausing_from(spent: Output) -> Transaction {
+  Transaction {
+    ..pausing(),
+    inputs: [Input { output_reference: state_reference, output: spent }],
+  }
+}
+
+test the_state_is_among_the_inputs() fail {
+  controller.controller.spend(seed, None, Pause, seed, pausing())
+}
+
+test the_state_is_at_a_script() fail {
+  spend(Pause, pausing_from(output(alice, state_value(), state)))
+}
+
+test the_state_has_a_datum() fail {
+  spend(Pause, pausing_from(Output { ..state_output(state), datum: NoDatum }))
+}
+
+test the_state_is_well_formed() fail {
+  spend(
+    Pause,
+    pausing_from(output(address.from_script(policy), state_value(), "state")),
+  )
+}
+
+test the_state_goes_on() fail {
+  spend(Pause, Transaction { ..pausing(), outputs: [] })
+}
+
+fn creation_with(first: Output) -> Transaction {
+  let tx = creation(first_state)
+  expect [_, ..rest] = tx.outputs
+  Transaction { ..tx, outputs: [first, ..rest] }
+}
+
+test creates_a_state_with_a_datum() fail {
+  create(creation_with(Output { ..state_output(first_state), datum: NoDatum }))
+}
+
+test creates_a_well_formed_state() fail {
+  create(
+    creation_with(output(address.from_script(policy), state_value(), "state")),
+  )
+}
+
+fn recovers_with(holder: Output) -> Bool {
+  let lost = Output {
+    address: address.from_script(policy),
+    value: xfn(5),
+    datum: NoDatum,
+    reference_script: None,
+  }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [Input { output_reference: seed, output: lost }],
+    reference_inputs: [
+      Input { output_reference: state_reference, output: holder },
+    ],
+    extra_signatories: [admin_key],
+  }
+  controller.controller.spend(seed, None, RecoverFromController, seed, tx)
+}
+
+test recovering_reads_the_state() {
+  recovers_with(state_output(state))
+}
+
+test recovering_needs_a_state_with_a_datum() fail {
+  recovers_with(Output { ..state_output(state), datum: NoDatum })
+}
+
+test recovering_needs_a_well_formed_state() fail {
+  recovers_with(output(address.from_script(policy), state_value(), "state"))
+}
+
+test the_bridge_asks_in_the_agreed_form() fail {
+  let nonsense: Data = 0
+  let request: Pairs<transaction.ScriptPurpose, Data> = [
+    Pair(Withdraw(Script(minter)), nonsense),
+  ]
+  mint_from(
+    state,
+    Transaction { ..mint_transaction(state, 10), redeemers: request },
+  )
+}
+
+/// A mint that differs from `minting` only in who is paid.
+fn mints_to(recipient: Address) -> Bool {
+  let action = BridgeMint {
+    transfer_id: id,
+    source_chain_id: 1,
+    burn_reference: bytearray.replicate(32, 0xd1),
+    burn_index: 4,
+    recipient,
+    amount: 1000,
+    minimum_recipient_amount: 990,
+  }
+  let (next, redeemer) = after_mint(state)
+  expect FromBridge { proofs, .. } = redeemer
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [state_input(state)],
+    outputs: [
+      state_output(next),
+      output(recipient, xfn(990), id),
+      output(treasury, xfn(10), id),
+    ],
+    mint: xfn(1000),
+  }
+    |> asked(action)
+  spend(FromBridge { action, proofs }, tx)
+}
+
+test mints_to_whoever_the_bridge_names() {
+  mints_to(bob)
+}
+
+test mints_nothing_to_the_policy() fail {
+  mints_to(address.from_script(policy))
+}
+
+test mints_nothing_to_the_bridge() fail {
+  mints_to(address.from_script(minter))
+}
+
+test a_mint_proves_that_it_is_new() fail {
+  spend(FromBridge { action: minting, proofs: [] }, mint_transaction(state, 10))
+}
+
+test only_the_administrator_lowers_the_limit() fail {
+  sets(
+    LowerMaxBridgeMint(5),
+    ControllerState { ..state, max_bridge_mint: 5 },
+    pauser_key,
+  )
+}
+
+test no_minter_to_clear() fail {
+  let unset = ControllerState { ..state, minter: None }
+  spend(ClearMinter, change(unset, unset, [admin_key], now))
+}
+
+test the_pauser_is_a_possible_account() fail {
+  let nobody = VerificationKey("short")
+  sets(
+    SetPauser(nobody),
+    ControllerState { ..state, pauser: nobody },
+    admin_key,
+  )
+}
+
+test a_stranger_does_not_pause() fail {
+  sets(Pause, paused, new_key)
+}
+
+test nothing_waits_to_be_activated() fail {
+  spend(ActivateController(1), change(state, state, [], ready))
+}
+
+test a_bridge_appointed_meanwhile_does_not_become_administrator() fail {
+  // Proposed as administrator first, and appointed as the bridge while that waited.
+  let candidate = Script(minter)
+  let before = ControllerState {
+    ..state,
+    pending: [Pending { proposal: ControllerAdmin(candidate), ready_at: ready }],
+  }
+  let after = ControllerState { ..state, admin: candidate }
+  let tx = change(before, after, [], ready)
+  spend(
+    ActivateController(0),
+    Transaction { ..tx, withdrawals: [Pair(candidate, 0)] },
+  )
+}
+
+test the_administrator_does_not_become_the_bridge() fail {
+  let before = ControllerState {
+    ..state,
+    admin: Script(new_key),
+    pending: [Pending { proposal: Minter(new_key), ready_at: ready }],
+  }
+  let after = ControllerState { ..before, minter: Some(new_key), pending: [] }
+  spend(ActivateController(1), change(before, after, [], ready))
+}
+
+// ---------------------------------------------------------------- the edges
+
+test creates_only_for_a_possible_administrator() fail {
+  let nobody = VerificationKey("short")
+  create(
+    creation(ControllerState { ..first_state, admin: nobody, pauser: nobody }),
+  )
+}
+
+test creates_up_to_the_cap() {
+  create(creation(ControllerState { ..first_state, supply: 2000 * million }))
+}
+
+test the_metadata_is_made_once_and_stays_at_the_script() {
+  let tx = creation(first_state)
+  expect [first, metadata, ..rest] = tx.outputs
+  let with = fn(changed: Output) {
+    create(Transaction { ..tx, outputs: [first, changed, ..rest] })
+  }
+  and {
+    with(metadata),
+    !with(Output { ..metadata, address: alice }),
+    !with(Output { ..metadata, reference_script: Some(minter) }),
+    !create(
+      Transaction {
+        ..tx,
+        outputs: [first, metadata, metadata, ..rest],
+        mint: assets.add(tx.mint, policy, names.metadata, 1),
+      },
+    ),
+  }
+}
+
+test the_administrator_is_a_possible_account() fail {
+  proposes(ControllerAdmin(VerificationKey("short")), [admin_key])
+}
+
+test the_administrator_is_new() fail {
+  proposes(ControllerAdmin(VerificationKey(admin_key)), [admin_key])
+}
+
+test the_policy_is_no_administrator() fail {
+  proposes(ControllerAdmin(Script(policy)), [admin_key])
+}
+
+test the_minter_is_a_possible_script() fail {
+  proposes(Minter("short"), [admin_key])
+}
+
+test the_minter_is_new() fail {
+  proposes(Minter(minter), [admin_key])
+}
+
+test the_administrator_is_no_minter() fail {
+  let council = Script(new_key)
+  let before = ControllerState { ..state, admin: council }
+  let proposal = Minter(new_key)
+  let after = ControllerState {
+    ..before,
+    pending: [Pending { proposal, ready_at: now + 1000 + 2 * day }],
+  }
+  let tx = change(before, after, [], now)
+  spend(
+    ProposeController(proposal),
+    Transaction { ..tx, withdrawals: [Pair(council, 0)] },
+  )
+}
+
+test a_first_bridge_can_be_proposed() {
+  let unset = ControllerState { ..state, minter: None }
+  let proposal = Minter(new_key)
+  let after = ControllerState {
+    ..unset,
+    pending: [Pending { proposal, ready_at: now + 1000 + 2 * day }],
+  }
+  spend(ProposeController(proposal), change(unset, after, [admin_key], now))
+}
+
+test the_limit_can_reach_the_cap() {
+  proposes(MaxBridgeMint(2000 * million), [admin_key])
+}
+
+test mints_up_to_the_limit() {
+  let exact = ControllerState { ..state, max_bridge_mint: 1000 }
+  mint_from(exact, mint_transaction(exact, 10))
+}
+
+test a_negative_mint_is_no_burn() fail {
+  // Whole as a transaction, with every amount negative: only the sign stands in the way.
+  let action = BridgeMint {
+    transfer_id: id,
+    source_chain_id: 1,
+    burn_reference: bytearray.replicate(32, 0xd1),
+    burn_index: 4,
+    recipient: alice,
+    amount: -1000,
+    minimum_recipient_amount: -1000,
+  }
+  let (grown, redeemer) = after_mint(state)
+  expect FromBridge { proofs, .. } = redeemer
+  let next = ControllerState { ..grown, supply: state.supply - 1000 }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [state_input(state)],
+    outputs: [
+      state_output(next),
+      output(alice, xfn(-990), id),
+      output(treasury, xfn(-10), id),
+    ],
+    mint: xfn(-1000),
+  }
+    |> asked(action)
+  spend(FromBridge { action, proofs }, tx)
+}
+
+test the_limit_stays_above_zero() fail {
+  sets(
+    LowerMaxBridgeMint(0),
+    ControllerState { ..state, max_bridge_mint: 0 },
+    admin_key,
+  )
+}
+
+test a_fee_is_not_negative() fail {
+  sets(
+    SetBridgeFee { fee_bps: -1, treasury: Some(treasury) },
+    ControllerState { ..state, bridge_fee_bps: -1 },
+    admin_key,
+  )
+}
+
+test the_policy_is_no_treasury() fail {
+  let own = address.from_script(policy)
+  sets(
+    SetBridgeFee { fee_bps: 100, treasury: Some(own) },
+    ControllerState { ..state, treasury: Some(own) },
+    admin_key,
+  )
 }
