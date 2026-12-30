@@ -1,11 +1,16 @@
-//// Controls XFN on Cardano.
+//// FortisNet Token (XFN): its controller on Cardano.
 ////
-//// XFN is a native token: the ledger itself moves it, and no script runs when somebody pays with it. This script is
-//// the token's minting policy and also keeps the state that decides about new XFN. The rules are those of
-//// `FortisNetToken` on EVM chains: one genesis mint, then only the appointed bridge can mint, sensitive changes wait
-//// two days, and one source burn is minted once.
+//// A cross-chain token with a 2 billion supply cap.
+////
+//// XFN is a native token: the ledger itself moves it, and no script runs when
+//// somebody pays with it. This script is the token's minting policy and also
+//// keeps the state that decides about new XFN.
 ////
 //// The policy cannot be changed, and nobody can freeze, take or block XFN.
+////
+//// - Website: https://fortisnet.io
+//// - Contact: support@fortisnet.io
+//// - Security contact: security@fortisnet.io
 
 use aiken/collection/list
 use aiken/collection/pairs
@@ -17,10 +22,11 @@ use cardano/assets.{PolicyId}
 use cardano/transaction.{
   InlineDatum, OutputReference, Transaction, ValidityRange, Withdraw,
 }
-use xfn/names
-use xfn/protocol.{max_supply}
-use xfn/tx
-use xfn/types.{
+use xfn/token/names
+use xfn/token/party
+use xfn/token/supply.{max_supply}
+use xfn/token/tx
+use xfn/token/types.{
   ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
   ByController, CancelController, ClearMinter, ControllerAdmin,
   ControllerProposal, ControllerRedeemer, ControllerState, CreateToken,
@@ -130,7 +136,7 @@ fn is_created(
   }
   and {
     list.any(self.inputs, fn(input) { input.output_reference == seed }),
-    protocol.is_valid_credential(state.admin),
+    party.is_valid_credential(state.admin),
     state.admin != Script(policy),
     state.supply > 0,
     state.supply <= max_supply,
@@ -201,7 +207,7 @@ fn from_bridge(
         }
       // Inserting fails for a key that is already there.
       expect [transfer_proof, burn_proof] = proofs
-      let burn = protocol.source_burn_id(
+      let burn = supply.source_burn_id(
         source_chain_id,
         burn_reference,
         burn_index,
@@ -293,7 +299,7 @@ fn govern(
     }
     SetPauser(pauser) -> {
       expect by_admin()
-      expect protocol.is_valid_credential(pauser)
+      expect party.is_valid_credential(pauser)
       ControllerState { ..state, pauser }
     }
     Pause -> {
@@ -315,13 +321,13 @@ fn is_sensible(
 ) -> Bool {
   when proposal is {
     ControllerAdmin(admin) -> and {
-        protocol.is_valid_credential(admin),
+        party.is_valid_credential(admin),
         admin != state.admin,
         admin != Script(policy),
         !is_minter(state, admin),
       }
     Minter(minter) -> and {
-        protocol.is_valid_credential(Script(minter)),
+        party.is_valid_credential(Script(minter)),
         minter != policy,
         Script(minter) != state.admin,
         !is_minter(state, Script(minter)),
@@ -346,7 +352,7 @@ fn is_treasury(
     None -> fee_bps == 0
     Some(treasury) -> {
       // Computing the party rejects an address that the ledger would.
-      let party = protocol.party_of(treasury, protocol.cardano_mainnet)
+      let party = party.party_of(treasury, party.cardano_mainnet)
       party != "" && treasury.payment_credential != Script(policy)
     }
   }

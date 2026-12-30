@@ -1,6 +1,6 @@
 //// Written by `test/fixtures.mjs`; do not edit. Only the tests use it.
 
-use xfn/protocol.{Certificate, Receipt, Transfer}
+use xfn/bridge/protocol.{Certificate, Receipt, Transfer}
 
 pub const bridge_party =
   #"4aef87004342594c30a2a2fad8792870a268c1b4443385fb19ec23865c9237af"

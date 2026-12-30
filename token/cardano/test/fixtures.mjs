@@ -1,4 +1,4 @@
-// Writes `lib/xfn/fixtures.ak`: transfers, their IDs and validator signatures for the Aiken tests, which cannot sign.
+// Writes `lib/xfn/bridge/fixtures.ak`: transfers, their IDs and validator signatures for the Aiken tests, which cannot sign.
 // Every hash here comes from the JavaScript protocol, so the tests also compare the two. Run `npm run fixtures`.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -106,9 +106,9 @@ const constants = {
   evm_receipt: `(${record('Receipt', { transactionReference, index, blockNumber, blockHash })}, #"${receiptHash.slice(2)}", ${supplyAfterBurn}, #"${burnEvidenceHash.slice(2)}")`,
   evm_attestation: `(${attestation.saltChainId}, #"${attestation.salt.slice(2)}", #"${attestation.transferId.slice(2)}", #"${vectors.receipt.burnEvidenceHash.slice(2)}", ${attestation.epoch}, ${attestation.validUntil}, #"${attestation.saltDigest.slice(2)}")`,
 };
-fs.writeFileSync(new URL('../lib/xfn/fixtures.ak', import.meta.url), `//// Written by \`test/fixtures.mjs\`; do not edit. Only the tests use it.
+fs.writeFileSync(new URL('../lib/xfn/bridge/fixtures.ak', import.meta.url), `//// Written by \`test/fixtures.mjs\`; do not edit. Only the tests use it.
 
-use xfn/protocol.{Certificate, Receipt, Transfer}
+use xfn/bridge/protocol.{Certificate, Receipt, Transfer}
 
 ${Object.entries(constants).map(([name, value]) => `pub const ${name} = ${value}`).join('\n\n')}
 `);

@@ -1,7 +1,7 @@
 //// What the validators do not show of reading a transaction.
 
 use aiken/interval.{Finite, Interval, IntervalBound}
-use xfn/tx
+use xfn/token/tx
 
 test a_window_ends_where_it_says() {
   let until = fn(end: Int, is_inclusive: Bool) {

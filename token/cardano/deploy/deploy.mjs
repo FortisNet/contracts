@@ -223,6 +223,10 @@ async function create(options, lucid, name, { scriptFor, build, extra }) {
 }
 
 const same = (a, b) => json(a) === json(b);
+const sorted = (values) => Object.entries(values ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+/** The script checks where the metadata is kept, not what it says, and it can never be corrected. */
+export const isIntendedMetadata = ({ version, values, utxo }) => (
+  version === 1n && same(sorted(values), sorted(xfn.METADATA)) && !utxo?.scriptRef);
 
 async function deployToken(options, lucid) {
   const { controller } = readRecords(options)[options.networkName] ?? {};
@@ -232,6 +236,7 @@ async function deployToken(options, lucid) {
     ['network', `${options.networkName} (chain ${options.network.chainId})`],
     ['administrator', `${options.admin} (${admin.type === 'Key' ? 'controlled by one key' : 'script'})`],
     ['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN, permanent, to the administrator`],
+    ...Object.entries(xfn.METADATA).map(([name, value], i) => [i ? '' : 'metadata', `${name}: ${value}${i ? '' : '   (all of it permanent)'}`]),
     ['paid by', await lucid.wallet().address()],
   ]);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
@@ -247,6 +252,7 @@ async function deployToken(options, lucid) {
     ['the administrator controls it, and also holds the pause role', same(state.admin, admin) && same(state.pauser, admin)],
     ['nothing can mint yet, and nothing is announced', state.minter === null && state.pending.length === 0],
     ['no bridge fee, not paused', state.bridgeFeeBps === 0n && !state.paused],
+    ['the metadata is in the CIP-68 form and says what was intended', isIntendedMetadata(await xfn.tokenMetadata(lucid, script).catch(() => ({})))],
     ['the script is published', isPublished],
   ]);
   record(options, { controller: { ...readRecords(options)[options.networkName].controller, admin: options.admin, genesisSupply: String(genesis), checkedAt: new Date().toISOString() } });

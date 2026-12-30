@@ -12,11 +12,11 @@
   },
   "validators": [
     {
-      "title": "bridge.bridge.mint",
+      "title": "bridge/bridge.bridge.mint",
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/xfn~1types~1BridgeTokenRedeemer"
+          "$ref": "#/definitions/xfn~1bridge~1types~1BridgeTokenRedeemer"
         }
       },
       "parameters": [
@@ -47,7 +47,7 @@
         {
           "title": "predecessor",
           "schema": {
-            "$ref": "#/definitions/Option<xfn~1types~1Predecessor>"
+            "$ref": "#/definitions/Option<xfn~1bridge~1types~1Predecessor>"
           }
         }
       ],
@@ -55,7 +55,7 @@
       "hash": "6d8f2f00ff2eb9a28c7d6216a3a5efc856d728f1a4c903f2c7b3a6ee"
     },
     {
-      "title": "bridge.bridge.spend",
+      "title": "bridge/bridge.bridge.spend",
       "datum": {
         "title": "_datum",
         "schema": {
@@ -65,7 +65,7 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/xfn~1types~1BridgeRedeemer"
+          "$ref": "#/definitions/xfn~1bridge~1types~1BridgeRedeemer"
         }
       },
       "parameters": [
@@ -96,7 +96,7 @@
         {
           "title": "predecessor",
           "schema": {
-            "$ref": "#/definitions/Option<xfn~1types~1Predecessor>"
+            "$ref": "#/definitions/Option<xfn~1bridge~1types~1Predecessor>"
           }
         }
       ],
@@ -104,11 +104,11 @@
       "hash": "6d8f2f00ff2eb9a28c7d6216a3a5efc856d728f1a4c903f2c7b3a6ee"
     },
     {
-      "title": "bridge.bridge.withdraw",
+      "title": "bridge/bridge.bridge.withdraw",
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/xfn~1types~1Authorization<xfn~1types~1Witness>"
+          "$ref": "#/definitions/xfn~1token~1types~1Authorization<xfn~1bridge~1types~1Witness>"
         }
       },
       "parameters": [
@@ -139,7 +139,7 @@
         {
           "title": "predecessor",
           "schema": {
-            "$ref": "#/definitions/Option<xfn~1types~1Predecessor>"
+            "$ref": "#/definitions/Option<xfn~1bridge~1types~1Predecessor>"
           }
         }
       ],
@@ -147,7 +147,7 @@
       "hash": "6d8f2f00ff2eb9a28c7d6216a3a5efc856d728f1a4c903f2c7b3a6ee"
     },
     {
-      "title": "bridge.bridge.publish",
+      "title": "bridge/bridge.bridge.publish",
       "redeemer": {
         "title": "_redeemer",
         "schema": {
@@ -182,7 +182,7 @@
         {
           "title": "predecessor",
           "schema": {
-            "$ref": "#/definitions/Option<xfn~1types~1Predecessor>"
+            "$ref": "#/definitions/Option<xfn~1bridge~1types~1Predecessor>"
           }
         }
       ],
@@ -190,7 +190,7 @@
       "hash": "6d8f2f00ff2eb9a28c7d6216a3a5efc856d728f1a4c903f2c7b3a6ee"
     },
     {
-      "title": "bridge.bridge.else",
+      "title": "bridge/bridge.bridge.else",
       "redeemer": {
         "schema": {}
       },
@@ -222,7 +222,7 @@
         {
           "title": "predecessor",
           "schema": {
-            "$ref": "#/definitions/Option<xfn~1types~1Predecessor>"
+            "$ref": "#/definitions/Option<xfn~1bridge~1types~1Predecessor>"
           }
         }
       ],
@@ -230,11 +230,11 @@
       "hash": "6d8f2f00ff2eb9a28c7d6216a3a5efc856d728f1a4c903f2c7b3a6ee"
     },
     {
-      "title": "controller.controller.mint",
+      "title": "token/controller.controller.mint",
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/xfn~1types~1TokenRedeemer"
+          "$ref": "#/definitions/xfn~1token~1types~1TokenRedeemer"
         }
       },
       "parameters": [
@@ -249,7 +249,7 @@
       "hash": "2785b647fe3c0a17f5b1a309e13a9250378bc6e1cfcab986f3e60cf0"
     },
     {
-      "title": "controller.controller.spend",
+      "title": "token/controller.controller.spend",
       "datum": {
         "title": "_datum",
         "schema": {
@@ -259,7 +259,7 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/xfn~1types~1ControllerRedeemer"
+          "$ref": "#/definitions/xfn~1token~1types~1ControllerRedeemer"
         }
       },
       "parameters": [
@@ -274,7 +274,7 @@
       "hash": "2785b647fe3c0a17f5b1a309e13a9250378bc6e1cfcab986f3e60cf0"
     },
     {
-      "title": "controller.controller.else",
+      "title": "token/controller.controller.else",
       "redeemer": {
         "schema": {}
       },
@@ -360,7 +360,7 @@
         }
       ]
     },
-    "Option<xfn/types/Predecessor>": {
+    "Option<xfn/bridge/types/Predecessor>": {
       "title": "Option",
       "anyOf": [
         {
@@ -370,7 +370,7 @@
           "index": 0,
           "fields": [
             {
-              "$ref": "#/definitions/xfn~1types~1Predecessor"
+              "$ref": "#/definitions/xfn~1bridge~1types~1Predecessor"
             }
           ]
         },
@@ -607,7 +607,7 @@
         }
       ]
     },
-    "xfn/protocol/Certificate": {
+    "xfn/bridge/protocol/Certificate": {
       "title": "Certificate",
       "description": "A group's signatures line up with its keys: 64 bytes (r and s, low s), or empty for a validator who did not\n sign. A group that is not asked is left out as an empty list.",
       "anyOf": [
@@ -636,7 +636,7 @@
         }
       ]
     },
-    "xfn/protocol/Receipt": {
+    "xfn/bridge/protocol/Receipt": {
       "title": "Receipt",
       "description": "Where a step happened on the other chain.",
       "anyOf": [
@@ -665,7 +665,7 @@
         }
       ]
     },
-    "xfn/protocol/Transfer": {
+    "xfn/bridge/protocol/Transfer": {
       "title": "Transfer",
       "description": "The 14 fields whose hash names a transfer. Accounts are 32-byte \"parties\" in the layout of their own chain.",
       "anyOf": [
@@ -734,7 +734,7 @@
         }
       ]
     },
-    "xfn/protocol/Validators": {
+    "xfn/bridge/protocol/Validators": {
       "title": "Validators",
       "description": "Two separate groups of compressed secp256k1 keys. Plutus checks signatures against keys and cannot recover an\n address from one, so keys are listed where other chains list the addresses of the same validators.",
       "anyOf": [
@@ -763,7 +763,306 @@
         }
       ]
     },
-    "xfn/types/Authorization<xfn/types/Witness>": {
+    "xfn/bridge/types/BridgeProposal": {
+      "title": "BridgeProposal",
+      "anyOf": [
+        {
+          "title": "BridgeAdmin",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "$ref": "#/definitions/cardano~1address~1Credential"
+            }
+          ]
+        },
+        {
+          "title": "NewValidators",
+          "description": "Replace both validator groups. Certificates of the old groups stop working.",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Validators"
+            }
+          ]
+        },
+        {
+          "title": "NewCounterpart",
+          "description": "Pair with the bridge and token on the other chain. Once.",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "$ref": "#/definitions/xfn~1bridge~1types~1Counterpart"
+            }
+          ]
+        }
+      ]
+    },
+    "xfn/bridge/types/BridgeRedeemer": {
+      "title": "BridgeRedeemer",
+      "anyOf": [
+        {
+          "title": "ByWithdrawal",
+          "description": "The bridge's withdrawal in this transaction checks everything.",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": []
+        },
+        {
+          "title": "MarkProcessing",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "receipt",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Receipt"
+            },
+            {
+              "title": "certificate",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Certificate"
+            }
+          ]
+        },
+        {
+          "title": "Refund",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": []
+        },
+        {
+          "title": "CancelRegistration",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": [
+            {
+              "title": "receipt",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Receipt"
+            },
+            {
+              "title": "certificate",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Certificate"
+            }
+          ]
+        },
+        {
+          "title": "ProposeBridge",
+          "dataType": "constructor",
+          "index": 4,
+          "fields": [
+            {
+              "$ref": "#/definitions/xfn~1bridge~1types~1BridgeProposal"
+            }
+          ]
+        },
+        {
+          "title": "CancelBridge",
+          "description": "By kind: 0 administrator, 1 validators, 2 pairing.",
+          "dataType": "constructor",
+          "index": 5,
+          "fields": [
+            {
+              "$ref": "#/definitions/Int"
+            }
+          ]
+        },
+        {
+          "title": "ActivateBridge",
+          "dataType": "constructor",
+          "index": 6,
+          "fields": [
+            {
+              "$ref": "#/definitions/Int"
+            }
+          ]
+        },
+        {
+          "title": "SetGuardian",
+          "dataType": "constructor",
+          "index": 7,
+          "fields": [
+            {
+              "$ref": "#/definitions/cardano~1address~1Credential"
+            }
+          ]
+        },
+        {
+          "title": "RecoverFromBridge",
+          "dataType": "constructor",
+          "index": 8,
+          "fields": []
+        },
+        {
+          "title": "CloseBridge",
+          "description": "Take no new transfers, for example before the bridge is replaced.",
+          "dataType": "constructor",
+          "index": 9,
+          "fields": []
+        },
+        {
+          "title": "ReopenBridge",
+          "dataType": "constructor",
+          "index": 10,
+          "fields": []
+        }
+      ]
+    },
+    "xfn/bridge/types/BridgeTokenRedeemer": {
+      "title": "BridgeTokenRedeemer",
+      "anyOf": [
+        {
+          "title": "CreateBridge",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": []
+        },
+        {
+          "title": "Lock",
+          "description": "`spent` is any output this transaction spends; it gives the transfer its nonce.",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "spent",
+              "$ref": "#/definitions/cardano~1transaction~1OutputReference"
+            }
+          ]
+        },
+        {
+          "title": "Register",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "certificate",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Certificate"
+            }
+          ]
+        },
+        {
+          "title": "Close",
+          "description": "Burn the token of a finished transfer.",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": []
+        }
+      ]
+    },
+    "xfn/bridge/types/Counterpart": {
+      "title": "Counterpart",
+      "anyOf": [
+        {
+          "title": "Counterpart",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "bridge",
+              "$ref": "#/definitions/ByteArray"
+            },
+            {
+              "title": "token",
+              "$ref": "#/definitions/ByteArray"
+            },
+            {
+              "title": "chain_type",
+              "description": "Account layout of the other chain.",
+              "$ref": "#/definitions/Int"
+            }
+          ]
+        }
+      ]
+    },
+    "xfn/bridge/types/Predecessor": {
+      "title": "Predecessor",
+      "description": "The bridge that a bridge replaces, and the bridge on the other chain that one was paired with. Both as parties.",
+      "anyOf": [
+        {
+          "title": "Predecessor",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "bridge",
+              "$ref": "#/definitions/ByteArray"
+            },
+            {
+              "title": "counterpart",
+              "$ref": "#/definitions/ByteArray"
+            }
+          ]
+        }
+      ]
+    },
+    "xfn/bridge/types/Witness": {
+      "title": "Witness",
+      "anyOf": [
+        {
+          "title": "BurnWitness",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "preimage",
+              "$ref": "#/definitions/ByteArray"
+            },
+            {
+              "title": "certificate",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Certificate"
+            }
+          ]
+        },
+        {
+          "title": "MintWitness",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "receipt",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Receipt"
+            },
+            {
+              "title": "supply_after_burn",
+              "$ref": "#/definitions/Int"
+            },
+            {
+              "title": "certificate",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Certificate"
+            }
+          ]
+        },
+        {
+          "title": "InheritedMintWitness",
+          "description": "For a transfer that was addressed to the bridge this one replaced. `transfer.recipient` is the party of\n `recipient`.",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "transfer",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Transfer"
+            },
+            {
+              "title": "recipient",
+              "$ref": "#/definitions/cardano~1address~1Address"
+            },
+            {
+              "title": "receipt",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Receipt"
+            },
+            {
+              "title": "supply_after_burn",
+              "$ref": "#/definitions/Int"
+            },
+            {
+              "title": "certificate",
+              "$ref": "#/definitions/xfn~1bridge~1protocol~1Certificate"
+            }
+          ]
+        }
+      ]
+    },
+    "xfn/token/types/Authorization<xfn/bridge/types/Witness>": {
       "title": "Authorization",
       "description": "Redeemer of the bridge's withdrawal. The controller reads only `action`, so a later bridge is free to define\n its own `witness`.",
       "anyOf": [
@@ -774,17 +1073,17 @@
           "fields": [
             {
               "title": "action",
-              "$ref": "#/definitions/xfn~1types~1BridgeAction"
+              "$ref": "#/definitions/xfn~1token~1types~1BridgeAction"
             },
             {
               "title": "witness",
-              "$ref": "#/definitions/xfn~1types~1Witness"
+              "$ref": "#/definitions/xfn~1bridge~1types~1Witness"
             }
           ]
         }
       ]
     },
-    "xfn/types/BridgeAction": {
+    "xfn/token/types/BridgeAction": {
       "title": "BridgeAction",
       "description": "How the bridge asks the controller for a mint or a burn. Both scripts run in the same transaction and each\n checks that the other was given exactly the same action.",
       "anyOf": [
@@ -844,193 +1143,7 @@
         }
       ]
     },
-    "xfn/types/BridgeProposal": {
-      "title": "BridgeProposal",
-      "anyOf": [
-        {
-          "title": "BridgeAdmin",
-          "dataType": "constructor",
-          "index": 0,
-          "fields": [
-            {
-              "$ref": "#/definitions/cardano~1address~1Credential"
-            }
-          ]
-        },
-        {
-          "title": "NewValidators",
-          "description": "Replace both validator groups. Certificates of the old groups stop working.",
-          "dataType": "constructor",
-          "index": 1,
-          "fields": [
-            {
-              "$ref": "#/definitions/xfn~1protocol~1Validators"
-            }
-          ]
-        },
-        {
-          "title": "NewCounterpart",
-          "description": "Pair with the bridge and token on the other chain. Once.",
-          "dataType": "constructor",
-          "index": 2,
-          "fields": [
-            {
-              "$ref": "#/definitions/xfn~1types~1Counterpart"
-            }
-          ]
-        }
-      ]
-    },
-    "xfn/types/BridgeRedeemer": {
-      "title": "BridgeRedeemer",
-      "anyOf": [
-        {
-          "title": "ByWithdrawal",
-          "description": "The bridge's withdrawal in this transaction checks everything.",
-          "dataType": "constructor",
-          "index": 0,
-          "fields": []
-        },
-        {
-          "title": "MarkProcessing",
-          "dataType": "constructor",
-          "index": 1,
-          "fields": [
-            {
-              "title": "receipt",
-              "$ref": "#/definitions/xfn~1protocol~1Receipt"
-            },
-            {
-              "title": "certificate",
-              "$ref": "#/definitions/xfn~1protocol~1Certificate"
-            }
-          ]
-        },
-        {
-          "title": "Refund",
-          "dataType": "constructor",
-          "index": 2,
-          "fields": []
-        },
-        {
-          "title": "CancelRegistration",
-          "dataType": "constructor",
-          "index": 3,
-          "fields": [
-            {
-              "title": "receipt",
-              "$ref": "#/definitions/xfn~1protocol~1Receipt"
-            },
-            {
-              "title": "certificate",
-              "$ref": "#/definitions/xfn~1protocol~1Certificate"
-            }
-          ]
-        },
-        {
-          "title": "ProposeBridge",
-          "dataType": "constructor",
-          "index": 4,
-          "fields": [
-            {
-              "$ref": "#/definitions/xfn~1types~1BridgeProposal"
-            }
-          ]
-        },
-        {
-          "title": "CancelBridge",
-          "description": "By kind: 0 administrator, 1 validators, 2 pairing.",
-          "dataType": "constructor",
-          "index": 5,
-          "fields": [
-            {
-              "$ref": "#/definitions/Int"
-            }
-          ]
-        },
-        {
-          "title": "ActivateBridge",
-          "dataType": "constructor",
-          "index": 6,
-          "fields": [
-            {
-              "$ref": "#/definitions/Int"
-            }
-          ]
-        },
-        {
-          "title": "SetGuardian",
-          "dataType": "constructor",
-          "index": 7,
-          "fields": [
-            {
-              "$ref": "#/definitions/cardano~1address~1Credential"
-            }
-          ]
-        },
-        {
-          "title": "RecoverFromBridge",
-          "dataType": "constructor",
-          "index": 8,
-          "fields": []
-        },
-        {
-          "title": "CloseBridge",
-          "description": "Take no new transfers, for example before the bridge is replaced.",
-          "dataType": "constructor",
-          "index": 9,
-          "fields": []
-        },
-        {
-          "title": "ReopenBridge",
-          "dataType": "constructor",
-          "index": 10,
-          "fields": []
-        }
-      ]
-    },
-    "xfn/types/BridgeTokenRedeemer": {
-      "title": "BridgeTokenRedeemer",
-      "anyOf": [
-        {
-          "title": "CreateBridge",
-          "dataType": "constructor",
-          "index": 0,
-          "fields": []
-        },
-        {
-          "title": "Lock",
-          "description": "`spent` is any output this transaction spends; it gives the transfer its nonce.",
-          "dataType": "constructor",
-          "index": 1,
-          "fields": [
-            {
-              "title": "spent",
-              "$ref": "#/definitions/cardano~1transaction~1OutputReference"
-            }
-          ]
-        },
-        {
-          "title": "Register",
-          "dataType": "constructor",
-          "index": 2,
-          "fields": [
-            {
-              "title": "certificate",
-              "$ref": "#/definitions/xfn~1protocol~1Certificate"
-            }
-          ]
-        },
-        {
-          "title": "Close",
-          "description": "Burn the token of a finished transfer.",
-          "dataType": "constructor",
-          "index": 3,
-          "fields": []
-        }
-      ]
-    },
-    "xfn/types/ControllerProposal": {
+    "xfn/token/types/ControllerProposal": {
       "title": "ControllerProposal",
       "anyOf": [
         {
@@ -1067,7 +1180,7 @@
         }
       ]
     },
-    "xfn/types/ControllerRedeemer": {
+    "xfn/token/types/ControllerRedeemer": {
       "title": "ControllerRedeemer",
       "anyOf": [
         {
@@ -1078,7 +1191,7 @@
           "fields": [
             {
               "title": "action",
-              "$ref": "#/definitions/xfn~1types~1BridgeAction"
+              "$ref": "#/definitions/xfn~1token~1types~1BridgeAction"
             },
             {
               "title": "proofs",
@@ -1092,7 +1205,7 @@
           "index": 1,
           "fields": [
             {
-              "$ref": "#/definitions/xfn~1types~1ControllerProposal"
+              "$ref": "#/definitions/xfn~1token~1types~1ControllerProposal"
             }
           ]
         },
@@ -1179,53 +1292,7 @@
         }
       ]
     },
-    "xfn/types/Counterpart": {
-      "title": "Counterpart",
-      "anyOf": [
-        {
-          "title": "Counterpart",
-          "dataType": "constructor",
-          "index": 0,
-          "fields": [
-            {
-              "title": "bridge",
-              "$ref": "#/definitions/ByteArray"
-            },
-            {
-              "title": "token",
-              "$ref": "#/definitions/ByteArray"
-            },
-            {
-              "title": "chain_type",
-              "description": "Account layout of the other chain.",
-              "$ref": "#/definitions/Int"
-            }
-          ]
-        }
-      ]
-    },
-    "xfn/types/Predecessor": {
-      "title": "Predecessor",
-      "description": "The bridge that a bridge replaces, and the bridge on the other chain that one was paired with. Both as parties.",
-      "anyOf": [
-        {
-          "title": "Predecessor",
-          "dataType": "constructor",
-          "index": 0,
-          "fields": [
-            {
-              "title": "bridge",
-              "$ref": "#/definitions/ByteArray"
-            },
-            {
-              "title": "counterpart",
-              "$ref": "#/definitions/ByteArray"
-            }
-          ]
-        }
-      ]
-    },
-    "xfn/types/TokenRedeemer": {
+    "xfn/token/types/TokenRedeemer": {
       "title": "TokenRedeemer",
       "anyOf": [
         {
@@ -1248,73 +1315,6 @@
           "dataType": "constructor",
           "index": 2,
           "fields": []
-        }
-      ]
-    },
-    "xfn/types/Witness": {
-      "title": "Witness",
-      "anyOf": [
-        {
-          "title": "BurnWitness",
-          "dataType": "constructor",
-          "index": 0,
-          "fields": [
-            {
-              "title": "preimage",
-              "$ref": "#/definitions/ByteArray"
-            },
-            {
-              "title": "certificate",
-              "$ref": "#/definitions/xfn~1protocol~1Certificate"
-            }
-          ]
-        },
-        {
-          "title": "MintWitness",
-          "dataType": "constructor",
-          "index": 1,
-          "fields": [
-            {
-              "title": "receipt",
-              "$ref": "#/definitions/xfn~1protocol~1Receipt"
-            },
-            {
-              "title": "supply_after_burn",
-              "$ref": "#/definitions/Int"
-            },
-            {
-              "title": "certificate",
-              "$ref": "#/definitions/xfn~1protocol~1Certificate"
-            }
-          ]
-        },
-        {
-          "title": "InheritedMintWitness",
-          "description": "For a transfer that was addressed to the bridge this one replaced. `transfer.recipient` is the party of\n `recipient`.",
-          "dataType": "constructor",
-          "index": 2,
-          "fields": [
-            {
-              "title": "transfer",
-              "$ref": "#/definitions/xfn~1protocol~1Transfer"
-            },
-            {
-              "title": "recipient",
-              "$ref": "#/definitions/cardano~1address~1Address"
-            },
-            {
-              "title": "receipt",
-              "$ref": "#/definitions/xfn~1protocol~1Receipt"
-            },
-            {
-              "title": "supply_after_burn",
-              "$ref": "#/definitions/Int"
-            },
-            {
-              "title": "certificate",
-              "$ref": "#/definitions/xfn~1protocol~1Certificate"
-            }
-          ]
         }
       ]
     }

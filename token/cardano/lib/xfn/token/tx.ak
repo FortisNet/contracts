@@ -6,7 +6,7 @@ use aiken/interval.{Finite}
 use cardano/address.{Address, Credential, Script, VerificationKey}
 use cardano/assets.{AssetName, Assets, PolicyId}
 use cardano/transaction.{InlineDatum, Input, Output, Transaction, ValidityRange}
-use xfn/types.{Pending}
+use xfn/token/types.{Pending}
 
 /// Two days between announcing a sensitive change and being able to make it, and seven days to make it in.
 pub const config_delay = 172_800_000

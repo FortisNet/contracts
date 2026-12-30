@@ -6,10 +6,11 @@ XFN on Cardano is a native token. The ledger itself moves it, so sending it cost
 script. Two scripts, written in [Aiken](https://aiken-lang.org) for Plutus V3, decide only about new XFN:
 
 ```text
-validators/controller.ak   The minting policy: genesis supply, governance, and what a bridge may mint and burn
-validators/bridge.ak       Moves XFN between Cardano and one other chain
-lib/xfn/                   Shared types, the bridge protocol, and reading of transactions
-validators/tests/          Whole transactions, each valid one and the same with one thing wrong
+validators/token/          The token: controller.ak, its minting policy with genesis supply, governance, and what its bridge may mint and burn
+validators/bridge/         The bridge: bridge.ak, which moves XFN between Cardano and one other chain
+lib/xfn/token/             What the token is made of: its state, its names, the cap, and reading of transactions
+lib/xfn/bridge/            What only the bridge needs: the bridge protocol, its state and its test fixtures
+.../tests/                 Whole transactions, each valid one and the same with one thing wrong
 plutus.json                The compiled scripts, which deployment uses
 src/xfn.mjs                Builds every transaction the scripts accept
 deploy/                    Deployment, and the administrator's transactions
@@ -95,7 +96,8 @@ node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file ~/deploye
   --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2
 ```
 
-Each shows its plan; add `--broadcast` to send. A run that was interrupted is finished by running it again. The
+Each shows its plan; add `--broadcast` to send. The token's plan lists its metadata, which is in `METADATA` in `src/xfn.mjs` and
+can never be corrected afterwards: read it before you send. The script reads it back from the ledger and checks it. A run that was interrupted is finished by running it again. The
 genesis supply (`--genesis`, default 10,000,000) goes to the administrator, which should be a multisig.
 
 The administrator then acts through `change`, which prints a transaction for its wallet to sign. In order:

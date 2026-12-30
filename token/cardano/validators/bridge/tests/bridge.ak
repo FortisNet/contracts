@@ -4,7 +4,7 @@ use aiken/collection/list
 use aiken/crypto.{ScriptHash}
 use aiken/interval
 use aiken/primitive/bytearray
-use bridge
+use bridge/bridge
 use cardano/address.{
   Address, Credential, Inline, Script, VerificationKey, from_script,
 }
@@ -14,24 +14,29 @@ use cardano/transaction.{
   InlineDatum, Input, NoDatum, Output, OutputReference, Spend, Transaction,
   Withdraw, placeholder,
 }
-use xfn/fixtures
-use xfn/names
-use xfn/protocol.{Certificate, Receipt, Transfer, Validators}
-use xfn/types.{
-  ActivateBridge, Arriving, Authorization, BridgeAction, BridgeAdmin, BridgeBurn,
-  BridgeMint, BridgeProposal, BridgeRedeemer, BridgeState, BurnWitness,
-  ByWithdrawal, CancelBridge, CancelRegistration, Close, CloseBridge,
-  Counterpart, CreateBridge, Deposit, FromBridge, InheritedMintWitness, Leaving,
-  Lock, MarkProcessing, MintWitness, NewCounterpart, NewValidators, Pause,
-  Pending, Predecessor, ProposeBridge, RecoverFromBridge, Refund, Register,
-  Registration, ReopenBridge, SetGuardian, State, Witness,
+use xfn/bridge/fixtures
+use xfn/bridge/names as bridge_names
+use xfn/bridge/protocol.{Certificate, Receipt, Transfer, Validators}
+use xfn/bridge/types.{
+  ActivateBridge, Arriving, BridgeAdmin, BridgeProposal, BridgeRedeemer,
+  BridgeState, BurnWitness, ByWithdrawal, CancelBridge, CancelRegistration,
+  Close, CloseBridge, Counterpart, CreateBridge, Deposit, InheritedMintWitness,
+  Leaving, Lock, MarkProcessing, MintWitness, NewCounterpart, NewValidators,
+  Predecessor, ProposeBridge, RecoverFromBridge, Refund, Register, Registration,
+  ReopenBridge, SetGuardian, State, Witness,
 }
+use xfn/token/names
+use xfn/token/party
+use xfn/token/types.{
+  Authorization, BridgeAction, BridgeBurn, BridgeMint, FromBridge, Pause,
+  Pending,
+} as token_types
 
 const policy: ScriptHash = bytearray.replicate(28, 0xb0)
 
 const token: ScriptHash = bytearray.replicate(28, 0xc0)
 
-const local = protocol.cardano_mainnet
+const local = party.cardano_mainnet
 
 const remote = 1
 
@@ -112,7 +117,7 @@ fn ada(lovelace: Int) -> Assets {
 fn state_output(state: BridgeState) -> Output {
   output(
     from_script(policy),
-    ada(5_000_000) |> assets.add(policy, names.bridge, 1),
+    ada(5_000_000) |> assets.add(policy, bridge_names.bridge, 1),
     State(state),
   )
 }
@@ -181,7 +186,7 @@ fn creation(first: BridgeState) -> Transaction {
       Input { output_reference: spent, output: output(alice, ada(1), 0) },
     ],
     outputs: [state_output(first)],
-    mint: assets.from_asset(policy, names.bridge, 1),
+    mint: assets.from_asset(policy, bridge_names.bridge, 1),
   }
 }
 
@@ -1820,7 +1825,7 @@ fn locks_from(depositor: Address) -> Bool {
       depositor,
       transfer: Transfer {
         ..fixtures.outgoing,
-        depositor: protocol.party_of(depositor, local),
+        depositor: party.party_of(depositor, local),
       },
     },
   )
@@ -1905,7 +1910,7 @@ fn registers_for(recipient: Address) -> Bool {
       recipient,
       transfer: Transfer {
         ..fixtures.incoming,
-        recipient: protocol.party_of(recipient, local),
+        recipient: party.party_of(recipient, local),
       },
     },
   )

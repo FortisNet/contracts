@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { Data, credentialToAddress } from '@lucid-evolution/lucid';
+import { Constr, Data, credentialToAddress } from '@lucid-evolution/lucid';
 import { Wallet } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
-import { readOptions } from '../deploy/deploy.mjs';
+import { isIntendedMetadata, readOptions } from '../deploy/deploy.mjs';
 import * as x from '../src/xfn.mjs';
 
-const fixtures = fs.readFileSync(new URL('../lib/xfn/fixtures.ak', import.meta.url), 'utf8');
+const fixtures = fs.readFileSync(new URL('../lib/xfn/bridge/fixtures.ak', import.meta.url), 'utf8');
 const key = (hash) => ({ type: 'Key', hash: hash.repeat(28) });
 const alice = credentialToAddress('Mainnet', key('a1'), key('57'));
 const testAddress = credentialToAddress('Preprod', key('a1'));
@@ -53,11 +53,45 @@ test('proves that a mint is new, and forgets one that failed', async () => {
   assert.equal(minted.root, root);
 });
 
+test('the token depends on nothing of the bridge', () => {
+  // The bridge is built on the token and can be replaced. The token has to stand without it.
+  const root = new URL('../', import.meta.url);
+  const files = (folder) => fs.readdirSync(new URL(folder, root), { recursive: true }).filter((name) => name.endsWith('.ak')).map((name) => `${folder}${name}`);
+  const imports = (file) => [...fs.readFileSync(new URL(file, root), 'utf8').matchAll(/^use ([\w/]+)/gm)].map(([, module]) => module);
+  const token = [...files('lib/xfn/token/'), ...files('validators/token/')];
+  const bridge = [...files('lib/xfn/bridge/'), ...files('validators/bridge/')];
+  assert.ok(token.length >= 8 && bridge.length >= 6, 'the folders are where they were');
+  assert.equal(files('lib/').length + files('validators/').length, token.length + bridge.length, 'every file is on one side or the other');
+  const own = /^(aiken|cardano)\/|^xfn\/token\/|^token\//;
+  for (const file of token) {
+    for (const module of imports(file)) assert.match(module, own, `${file} imports ${module}`);
+  }
+  assert.ok(bridge.some((file) => imports(file).some((module) => module.startsWith('xfn/token/'))), 'the bridge builds on the token');
+});
+
 test('the metadata follows CIP-68', () => {
   const { index, fields: [metadata, version] } = Data.from(Data.to(x.metadataData()));
   const text = (name) => Buffer.from(metadata.get(Buffer.from(name).toString('hex')), 'hex').toString();
   assert.deepEqual([index, version, text('name'), text('ticker'), metadata.get(Buffer.from('decimals').toString('hex'))], [0, 1n, 'FortisNet', 'XFN', 6n]);
   assert.ok(text('logo').startsWith('https://') && x.METADATA.logo.length <= 64);
+});
+
+test('the deployment reads the metadata back and accepts only what was intended', () => {
+  const read = (data) => x.metadataFrom(Data.to(data));
+  const good = read(x.metadataData());
+  assert.deepEqual(good, { version: 1n, values: x.METADATA });
+  assert.ok(isIntendedMetadata(good));
+  const [map] = Data.from(Data.to(x.metadataData())).fields;
+  const hex = (value) => Buffer.from(value).toString('hex');
+  const other = (change, version = 1n) => read(new Constr(0, [new Map([...map, ...change]), version, []]));
+  for (const wrong of [
+    other([[hex('ticker'), hex('XFM')]]), other([[hex('decimals'), 8n]]), other([[hex('extra'), hex('x')]]), other([], 2n),
+    read(new Constr(0, [new Map([...map].slice(1)), 1n, []])), { ...good, utxo: { scriptRef: {} } },
+  ]) assert.ok(!isIntendedMetadata(wrong), JSON.stringify(wrong, (_, v) => (typeof v === 'bigint' ? String(v) : v)));
+  for (const nonsense of ['00', 'zz', Data.to(new Constr(1, [map, 1n, []])), Data.to(new Constr(0, [1n, 1n, []])), Data.to(new Constr(0, [map, 1n]))]) {
+    assert.equal(x.metadataFrom(nonsense), null);
+    assert.ok(!isIntendedMetadata(x.metadataFrom(nonsense) ?? {}));
+  }
 });
 
 test('the deployment refuses unclear input', () => {

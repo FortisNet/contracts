@@ -10,9 +10,9 @@ use cardano/transaction.{
   InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, Withdraw,
   placeholder,
 }
-use controller
-use xfn/names
-use xfn/types.{
+use token/controller
+use xfn/token/names
+use xfn/token/types.{
   ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
   ByController, CancelController, ClearMinter, ControllerAdmin,
   ControllerProposal, ControllerRedeemer, ControllerState, CreateToken,

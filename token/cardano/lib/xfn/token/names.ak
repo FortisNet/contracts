@@ -1,4 +1,4 @@
-//// Names of the tokens the two scripts issue, and keys of the record of minted transfers.
+//// Names of the tokens the controller issues, and keys of its record of minted transfers.
 
 use aiken/primitive/bytearray
 
@@ -10,10 +10,6 @@ pub const metadata = #"000643b058464e"
 
 /// Marks the one output that holds the controller's state.
 pub const controller = "XFN_CONTROLLER"
-
-/// Marks the one output that holds the bridge's state. Every other token of the bridge is named by a transfer ID,
-/// which is 32 bytes long.
-pub const bridge = "XFN_BRIDGE"
 
 /// Transfers and burns share one record; the prefix keeps them apart.
 pub fn transfer_key(transfer_id: ByteArray) -> ByteArray {

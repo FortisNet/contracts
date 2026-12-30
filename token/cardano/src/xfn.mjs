@@ -19,9 +19,10 @@ import {
 
 // `../integration` runs scripts whose waiting time is seconds instead of days; nothing else may set this.
 const blueprint = JSON.parse(fs.readFileSync(process.env.XFN_TEST_BLUEPRINT || new URL('../plutus.json', import.meta.url), 'utf8'));
-const compiled = (name) => blueprint.validators.find(({ title }) => title === `${name}.${name}.spend`).compiledCode;
+/** The controller is in `validators/token`, the bridge in `validators/bridge`. */
+const compiled = (name) => blueprint.validators.find(({ title }) => title.endsWith(`/${name}.${name}.spend`)).compiledCode;
 
-/** Names of the tokens, as in `lib/xfn/names.ak`. */
+/** Names of the tokens, as in `lib/xfn/token/names.ak` and `lib/xfn/bridge/names.ak`. */
 export const NAMES = {
   xfn: '0014df1058464e',
   metadata: '000643b058464e',
@@ -241,6 +242,20 @@ async function holder(lucid, script, name) {
   const utxo = (await lucid.utxosAtWithUnit(script.address, unit(script, name)))[0];
   if (!utxo) throw new Error('Not found on the ledger');
   return utxo;
+}
+/** What a CIP-68 metadata datum says, as text and numbers, or null if it is not one. */
+export function metadataFrom(datum) {
+  let data;
+  try { data = Data.from(datum); } catch { return null; }
+  if (data?.index !== 0 || data.fields.length !== 3 || !(data.fields[0] instanceof Map)) return null;
+  const [map, version] = data.fields;
+  const read = (value) => (typeof value === 'string' ? Buffer.from(value, 'hex').toString('utf8') : value);
+  return { version, values: Object.fromEntries([...map].map(([key, value]) => [read(key), read(value)])) };
+}
+/** The token's metadata as the ledger holds it, for good. Wallets read the name, the decimals and the logo from it. */
+export async function tokenMetadata(lucid, controller) {
+  const utxo = await holder(lucid, controller, NAMES.metadata);
+  return { utxo, ...(metadataFrom(utxo.datum ?? '') ?? { version: null, values: null }) };
 }
 export async function controllerState(lucid, controller) {
   const utxo = await holder(lucid, controller, NAMES.controller);
