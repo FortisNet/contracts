@@ -17,6 +17,7 @@ contract DeployFortisNetTokenTest is Test {
     DeployFortisNetToken internal deployer;
     LocalCreate2Factory internal factory;
 
+    /// @dev `DeployInterledgerHub.t.sol` sets `XFN_ADMIN` to the same address, because tests share their settings.
     address internal admin = makeAddr("adminSafe");
 
     function setUp() public {

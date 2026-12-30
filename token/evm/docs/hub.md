@@ -226,7 +226,7 @@ received 3 million can cause a loss of 13 million, not 2 billion.
 **twice the limit in any 24 hours**. A larger theft takes days, which leaves time to pause the route. What leaves refills it, so that nobody
 can block a chain by sending the same XFN to and fro.
 
-**5. The token's own limits.** One mint is at most `maxBridgeMintAmount`, a source burn is minted once, and all bridge
+**5. The token's own limits.** One mint is at most `getMaxBridgeMintAmount`, a source burn is minted once, and all bridge
 minting can be paused.
 
 **6. The total.** The hub never lets governance declare more than two billion XFN on all chains together:
@@ -245,6 +245,9 @@ is right.
 **What the hub refuses early.** Registration is the last step before the source burns. So `registerTransfer` already
 refuses what the mint would refuse: more than the chain's supply, more than its daily limit, or more than the token mints
 at once. The sender then gets a refund, instead of waiting for governance.
+
+All this assumes that the hub is the only way between the other chains. [7.5](#75-connecting-chains-directly) says what
+changes if it is not.
 
 ### An example
 
@@ -269,7 +272,7 @@ Two accounts have power over the hub.
 | --- | --- | --- |
 | Should be | A Timelock that a multisig controls | Another multisig that can act within minutes |
 | Pause a route, cancel a proposal | Yes | Yes |
-| Resume a route, lower a limit, recover XFN sent by mistake | Yes | No |
+| Resume a route, lower a limit or a supply, recover XFN sent by mistake | Yes | No |
 | Propose routes, validators, limits, an administrator | Yes | No |
 | Take locked XFN, mint, change a transfer | No | No |
 
@@ -286,9 +289,9 @@ anyone can activate it with the same arguments. After seven more days it expires
 There is one proposal for each slot. A new one replaces the old one and starts the two days again. A change of
 administrator voids all of them.
 
-**These act at once,** because they make things safer: `pauseRoute`, `cancelProposal`, `lowerDailyLimit`. The last one also
-drops a waiting `proposeLimits` for that chain. Do not lower a limit below a transfer that is under way: if its XFN is
-burned already, it waits until the limit is raised, which takes two days.
+**These act at once,** because they make things safer: `pauseRoute`, `cancelProposal`, `lowerDailyLimit` and
+`lowerSupply`. The last two also drop a waiting `proposeLimits` for that chain. Do not lower either below a transfer that is
+under way: if its XFN is burned already, it waits until the amount is raised again, which takes two days.
 
 **These act at once too, and need care:** `unpauseRoute`, `setGuardian` and `recoverExcess`. The hub adds no delay to them. An
 administrator that is a plain multisig or a single key could therefore replace the guardian before it makes a proposal.
@@ -310,7 +313,8 @@ administrator that is a plain multisig or a single key could therefore replace t
 
 **`addedSupply` is added, not set.** Declare each XFN once: the genesis supply when the first route to the chain opens, and 0 in
 every later proposal, unless XFN was created there in another way. Too high weakens protection 3. Too low makes honest
-transfers fail with `SupplyExceeded`, at registration, where the sender gets a refund. If in doubt, declare less.
+transfers fail with `SupplyExceeded`, at registration, where the sender gets a refund. If in doubt, declare less. If it was too
+high, `lowerSupply` takes the difference back at once.
 
 ### 7.2 Replacing a chain's bridge
 
@@ -336,6 +340,37 @@ other chain.** Nothing in the hub can be upgraded, so it deserves an independent
 
 To retire a hub: pause new transfers in the wallets, let everything under way finish, and only then appoint another
 minter. After that the old hub can still refund, but not burn or mint.
+
+### 7.5 Connecting chains directly
+
+Two EVM chains can each have a hub, with a route from one to the other. A transfer between them then takes one step
+instead of two, and does not depend on a third chain. Neither the token nor the protocol changes: to each hub, the other
+one is a bridge like any other. Both hubs can have the same address, since every signature names the chain.
+
+Bridges on chains without the EVM still have one connection each, so today this works between EVM chains only.
+
+**What it costs is protection 3.** XFN can now go from A to B and from there to C. C sees more arrive from B than it ever sent
+there, and cannot tell whether that is honest. `supply` is then no longer what a chain has, but a **credit**:
+
+```text
+supply(chain) on this hub = credit that governance gave + sent to that chain - arrived from it
+```
+
+- **It moves with the transfers.** What leaves one end adds as much credit there as it uses up at the other end when it arrives.
+- **It limits a theft on each connection.** A chain that is taken over can use its credit on every chain it is connected to.
+  With ten connections of 5 million XFN each, that is 50 million.
+- **Honest traffic can use it up,** if more goes one way than comes back the same way. Transfers are then refused at
+  registration with `SupplyExceeded`, and senders get refunds. Governance moves the credit back: `lowerSupply` at the end that
+  has too much, at once, and `proposeLimits` at the other, in two days.
+
+So choose the credit as the amount you could make good, but large enough for some days of traffic one way, and set an alarm
+for when half of it is used. Do not declare the other chain's whole supply, as you would on a single hub.
+
+`totalSupply + remoteSupply` of one hub is no longer the total of all chains. For that, add up `totalSupply` of every
+token and what is burned but not minted yet. The comparison of `supply` with the other token's `totalSupply` in
+[14](#14-monitoring) says nothing either.
+
+Both ends need validators and a route of their own: do [7.1](#71-opening-a-route) once on each hub, with the other hub as the bridge.
 
 ## 8. For validators
 
@@ -586,7 +621,7 @@ Check all the time, from your own nodes:
 | Check | Alarm if |
 | --- | --- |
 | For each chain: `getChain(chainId).supply` against the other token's `totalSupply` | The other chain has **more**. XFN was created there out of nothing |
-| `totalSupply` of the hub's token + `remoteSupply` | It changes, except by `LimitsUpdated` with a declared supply or when a holder burns XFN |
+| `totalSupply` of the hub's token + `remoteSupply` | It changes, except by `LimitsUpdated` with a declared supply, by `SupplyLowered`, or when a holder burns XFN |
 | Each `TransferMinted` on the hub against a burn on the other chain | There is none |
 | Each `TransferBurned` on the hub against a mint on the other chain | None after an hour or two |
 | `availableToday` | Below 20% of the limit |
@@ -613,7 +648,7 @@ Check all the time, from your own nodes:
 
 ```sh
 forge test --match-path 'test/*Hub*'    # the hub, the forwarder and the deployment
-./integration/run.sh                    # three real networks. Needs Docker
+./integration/run.sh                    # on real networks. Needs Docker; `run.sh direct` does not
 ```
 
 | What is claimed | Test |
@@ -629,7 +664,12 @@ forge test --match-path 'test/*Hub*'    # the hub, the forwarder and the deploym
 | Proposals wait, expire, and end with their administrator | `testProposalsWaitExpireAndCanBeCancelled`, `testAHandoverLeavesThePreviousAdministratorNothing` |
 | Nobody can redirect an order or keep its XFN | `testAnotherOrderIsAnotherAddress`, `testAReturnedTransferGoesToTheOwner` |
 | No XFN appears or disappears, whatever the order of steps | `invariantSupplyIsConserved` |
+| Governance can lower a chain's supply, and nothing is lost | `testLowersWhatAChainMaySendBack` |
+| Hubs can be connected directly, both ways | `testEveryChainSendsToEveryOther`, and `integration/direct.mjs` |
+| Traffic in a circle uses up credit, and governance can move it back | `testACircleUsesUpCreditUntilGovernanceMovesIt` |
+| A chain that is taken over gets at most its credit on each connection | `testACompromisedChainTakesAtMostTheCreditOfEachRoute` |
+| Transfers between hubs create neither XFN nor credit | `invariantCreditAndSupplyAreConserved` |
 
 `integration/live.mjs` runs an Algorand node and two EVM nodes. It sends XFN from Algorand to the second EVM chain and back,
-with the contracts and the deployment script that would be used. Every fact that is signed is read from the network where
-it happened.
+with the contracts and the deployment script that would be used. `integration/direct.mjs` runs two EVM nodes, whose hubs have the
+same address. Every fact that is signed is read from the network where it happened.

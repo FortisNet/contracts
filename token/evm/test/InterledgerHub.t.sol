@@ -515,6 +515,47 @@ contract InterledgerHubTest is HubTestFixture {
         hub.activateLimits(BASE, more);
     }
 
+    function testLowersWhatAChainMaySendBack() public {
+        Hub.Transfer memory t = _lockOn(BASE, alice, bob, 100 * UNIT);
+        _registerOnHub(t);
+        _burnOn(t);
+        Hub.ChainLimits memory more = Hub.ChainLimits(50 * UNIT, DAILY);
+        hub.proposeLimits(BASE, more);
+        vm.warp(block.timestamp + 2 days);
+
+        vm.expectEmit(address(hub));
+        emit Hub.SupplyLowered(BASE, GENESIS - 60 * UNIT, 60 * UNIT);
+        hub.lowerSupply(BASE, uint128(GENESIS - 60 * UNIT));
+        assertEq(hub.getChain(BASE).supply, 60 * UNIT);
+        assertEq(hub.getChain(BASE).dailyLimit, DAILY);
+        assertEq(hub.remoteSupply(), 60 * UNIT);
+        vm.expectRevert(Hub.NoProposal.selector);
+        hub.activateLimits(BASE, more);
+
+        // XFN that is burned already is not lost. It waits until governance raises the amount again.
+        (Hub.BurnEvidence memory e, Hub.Certificate memory c) = _mintArguments(t, BASE, 1);
+        vm.expectRevert(abi.encodeWithSelector(Hub.SupplyExceeded.selector, BASE, 100 * UNIT, 60 * UNIT));
+        hub.mintFromBurn(t, e, c);
+        hub.proposeLimits(BASE, more);
+        vm.warp(block.timestamp + 2 days);
+        hub.activateLimits(BASE, more);
+        _mintOnHub(t);
+        assertEq(hub.getChain(BASE).supply, 10 * UNIT);
+    }
+
+    function testRefusesToLowerWhatIsNotThere() public {
+        vm.expectRevert(Hub.InvalidAmount.selector);
+        hub.lowerSupply(BASE, 0);
+        vm.expectRevert(abi.encodeWithSelector(Hub.SupplyExceeded.selector, BASE, GENESIS + 1, GENESIS));
+        hub.lowerSupply(BASE, uint128(GENESIS + 1));
+        vm.expectRevert(abi.encodeWithSelector(Hub.SupplyExceeded.selector, uint64(10), 1, 0));
+        hub.lowerSupply(10, 1);
+        hub.setGuardian(bob);
+        vm.prank(bob);
+        vm.expectRevert(Hub.NotAdmin.selector);
+        hub.lowerSupply(BASE, 1);
+    }
+
     function testAHandoverLeavesThePreviousAdministratorNothing() public {
         bytes32 routeId = hub.routeIdOf(BASE, _party(address(bridges[BASE])));
         hub.proposeAdmin(bob);
