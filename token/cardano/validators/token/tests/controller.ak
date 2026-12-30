@@ -15,7 +15,7 @@ use xfn/token/fixtures
 use xfn/token/names
 use xfn/token/types.{
   ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
-  ByController, CancelController, ClearMinter, ControllerAdmin,
+  ByController, CancelController, Cip68Datum, ClearMinter, ControllerAdmin,
   ControllerProposal, ControllerRedeemer, ControllerState, CreateToken,
   FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter, Pause,
   Pending, ProposeController, RecoverFromController, SetBridgeFee, SetPauser,
@@ -120,7 +120,7 @@ fn creation(first: ControllerState) -> Transaction {
       output(
         address.from_script(policy),
         assets.from_asset(policy, names.metadata, 1),
-        "metadata",
+        metadata_datum(1),
       ),
       output(alice, xfn(first.supply), 0),
     ],
@@ -128,6 +128,13 @@ fn creation(first: ControllerState) -> Transaction {
       |> assets.add(policy, names.metadata, 1)
       |> assets.add(policy, names.controller, 1),
   }
+}
+
+/// What wallets read, in the form of CIP-68.
+fn metadata_datum(version: Int) -> Cip68Datum {
+  let said: Pairs<ByteArray, ByteArray> = [Pair("name", "XFN")]
+  let nothing: Data = Void
+  Cip68Datum { metadata: said, version, extra: nothing }
 }
 
 fn create(tx: Transaction) -> Bool {
@@ -1475,7 +1482,22 @@ test the_metadata_holds_only_its_token_and_a_datum_to_read() {
     ),
     !with(Output { ..metadata, datum: NoDatum }),
     !with(Output { ..metadata, datum: DatumHash(bytearray.replicate(32, 7)) }),
+    // Only the version of the form that says it directly.
+    !with(Output { ..metadata, datum: InlineDatum(metadata_datum(2)) }),
+    !with(Output { ..metadata, datum: InlineDatum(metadata_datum(0)) }),
   }
+}
+
+test the_metadata_is_in_the_form_of_cip_68() fail {
+  let tx = creation(first_state)
+  expect [first, metadata, ..rest] = tx.outputs
+  let said: Data = "FortisNet"
+  create(
+    Transaction {
+      ..tx,
+      outputs: [first, Output { ..metadata, datum: InlineDatum(said) }, ..rest],
+    },
+  )
 }
 
 const others_waiting =

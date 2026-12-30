@@ -76,6 +76,14 @@ pub type ControllerRedeemer {
   RecoverFromController
 }
 
+/// The datum that holds a token's metadata under CIP-68: what wallets show, the version of that form, and a place
+/// for data of the token's own, which XFN leaves empty.
+pub type Cip68Datum {
+  metadata: Data,
+  version: Int,
+  extra: Data,
+}
+
 pub type TokenRedeemer {
   /// Create the token, its state and its metadata. Once.
   CreateToken

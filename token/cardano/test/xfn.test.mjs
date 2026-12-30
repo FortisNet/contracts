@@ -93,9 +93,15 @@ test('the record of mints is rebuilt from what spent the state', async () => {
 });
 
 test('the metadata follows CIP-68', () => {
-  const { index, fields: [metadata, version] } = Data.from(Data.to(x.metadataData()));
+  const { index, fields: [metadata, version, extra] } = Data.from(Data.to(x.metadataData()));
+  // Nothing of our own: the standard wants an empty constructor there, not nothing at all.
+  assert.deepEqual([extra.index, extra.fields], [0, []]);
   const text = (name) => Buffer.from(metadata.get(Buffer.from(name).toString('hex')), 'hex').toString();
-  assert.deepEqual([index, version, text('name'), text('ticker'), metadata.get(Buffer.from('decimals').toString('hex'))], [0, 1n, 'FortisNet', 'XFN', 6n]);
+  assert.deepEqual([index, version, text('name'), text('ticker'), metadata.get(Buffer.from('decimals').toString('hex'))], [0, 1n, 'XFN', 'XFN', 6n]);
+  assert.deepEqual([text('url'), text('github')], ['https://token.fortisnet.io', 'https://github.com/FortisNet']);
+  assert.ok(text('description').startsWith('FortisNet Token (XFN) is a digital token') && !/\s$/.test(text('description')));
+  // The registry of CIP-26 takes a name of up to 50 characters, a description of up to 500 and a ticker of 2 to 9.
+  assert.ok(x.METADATA.name.length <= 50 && x.METADATA.description.length <= 500 && /^.{2,9}$/.test(x.METADATA.ticker));
   assert.ok(text('logo').startsWith('https://') && x.METADATA.logo.length <= 64);
 });
 

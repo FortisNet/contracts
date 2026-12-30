@@ -104,14 +104,6 @@ pub fn is_paid(
   list.any(outputs, fn(output) { is_kept(output, address, value, mark) })
 }
 
-/// Whether an output carries its datum itself, so that whoever spends it can read it.
-pub fn has_inline_datum(output: Output) -> Bool {
-  when output.datum is {
-    InlineDatum(_) -> True
-    _ -> False
-  }
-}
-
 /// The exact tokens a transaction mints and burns under a policy.
 pub fn mints_exactly(
   self: Transaction,

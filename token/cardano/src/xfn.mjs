@@ -197,12 +197,17 @@ export function bridgeScript(lucid, { seed, controller, localChainId, counterpar
 
 /** CIP-68 metadata, which wallets read from the ledger itself. */
 export const METADATA = {
-  name: 'FortisNet', description: 'The token of the FortisNet network', ticker: 'XFN', url: 'https://fortisnet.io', decimals: 6n,
+  name: 'XFN',
+  description: 'FortisNet Token (XFN) is a digital token available across multiple blockchains, designed for the AI agent economy.',
+  ticker: 'XFN', url: 'https://token.fortisnet.io', decimals: 6n,
   logo: 'https://fortisnet.io/assets/logos/fortis-favicon.svg',
+  // Not one of the standard's own properties. It allows more, and wallets that do not know one leave it out.
+  github: 'https://github.com/FortisNet',
 };
 const text = (value) => Buffer.from(value, 'utf8').toString('hex');
 export const metadataData = () => make(0)(
-  new Map(Object.entries(METADATA).map(([key, value]) => [text(key), typeof value === 'bigint' ? value : text(value)])), 1n, [],
+  // Version 1, and nothing of our own in the third place, which the standard wants there all the same.
+  new Map(Object.entries(METADATA).map(([key, value]) => [text(key), typeof value === 'bigint' ? value : text(value)])), 1n, make(0)(),
 );
 
 const unit = (script, name) => script.hash + strip(name);

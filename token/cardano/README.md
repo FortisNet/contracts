@@ -21,7 +21,7 @@ integration/               The whole system on a real Cardano node
 
 | Property | Value |
 | --- | --- |
-| Name, ticker, decimals | `FortisNet`, `XFN`, 6 |
+| Name, ticker, decimals | `XFN`, `XFN`, 6 |
 | Asset name | `0014df10` + `XFN`: a fungible token under [CIP-68](https://cips.cardano.org/cip/CIP-68), with its metadata on the ledger |
 | Supply | At most 2,000,000,000 XFN, enforced by the policy |
 | Can be frozen, taken back or paused | No. Pausing stops only bridge mints |

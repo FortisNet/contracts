@@ -20,7 +20,7 @@ use aiken/merkle_patricia_forestry.{Proof}
 use cardano/address.{Address, Credential, Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{
-  InlineDatum, OutputReference, Transaction, ValidityRange, Withdraw,
+  InlineDatum, Output, OutputReference, Transaction, ValidityRange, Withdraw,
 }
 use xfn/token/names
 use xfn/token/party
@@ -28,7 +28,7 @@ use xfn/token/supply.{max_supply}
 use xfn/token/tx
 use xfn/token/types.{
   ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
-  ByController, CancelController, ClearMinter, ControllerAdmin,
+  ByController, CancelController, Cip68Datum, ClearMinter, ControllerAdmin,
   ControllerProposal, ControllerRedeemer, ControllerState, CreateToken,
   FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter, Pause,
   ProposeController, RecoverFromController, SetBridgeFee, SetPauser,
@@ -157,7 +157,19 @@ fn is_created(
     metadata.reference_script == None,
     // It stays for good, so it holds nothing but its token, and a datum that wallets can read.
     assets.match(metadata.value, only_metadata, fn(have, want) { have >= want }),
-    tx.has_inline_datum(metadata),
+    is_metadata(metadata),
+  }
+}
+
+/// Whether an output carries metadata in the form of CIP-68, version 1. What the metadata says is up to whoever
+/// creates the token, and can never be corrected.
+fn is_metadata(output: Output) -> Bool {
+  when output.datum is {
+    InlineDatum(datum) -> {
+      expect Cip68Datum { version, .. }: Cip68Datum = datum
+      version == 1
+    }
+    _ -> False
   }
 }
 
