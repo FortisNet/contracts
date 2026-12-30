@@ -93,13 +93,21 @@ pub type TokenRedeemer {
 
 pub type BridgeState {
   admin: Credential,
-  /// May only cancel proposals.
+  /// May cancel proposals and close the bridge. Can never reopen it or change anything.
   guardian: Credential,
   validators: Validators,
   epoch: Int,
   /// Absent until the bridge is paired; permanent afterwards.
   counterpart: Option<Counterpart>,
+  /// While closed, nothing new is locked or registered. Transfers under way finish as usual.
+  closed: Bool,
   pending: List<Pending<BridgeProposal>>,
+}
+
+/// The bridge that a bridge replaces, and the bridge on the other chain that one was paired with. Both as parties.
+pub type Predecessor {
+  bridge: ByteArray,
+  counterpart: ByteArray,
 }
 
 pub type Counterpart {
@@ -155,6 +163,9 @@ pub type BridgeRedeemer {
   ActivateBridge(Int)
   SetGuardian(Credential)
   RecoverFromBridge
+  /// Take no new transfers, for example before the bridge is replaced.
+  CloseBridge
+  ReopenBridge
 }
 
 pub type BridgeTokenRedeemer {
@@ -169,6 +180,15 @@ pub type BridgeTokenRedeemer {
 pub type Witness {
   BurnWitness { preimage: ByteArray, certificate: Certificate }
   MintWitness {
+    receipt: Receipt,
+    supply_after_burn: Int,
+    certificate: Certificate,
+  }
+  /// For a transfer that was addressed to the bridge this one replaced. `transfer.recipient` is the party of
+  /// `recipient`.
+  InheritedMintWitness {
+    transfer: Transfer,
+    recipient: Address,
     receipt: Receipt,
     supply_after_burn: Int,
     certificate: Certificate,

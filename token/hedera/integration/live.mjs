@@ -319,11 +319,12 @@ check('bridge burn destroys the escrow', r.ok && supplyBefore - (await supply())
 
 // ---------------------------------------------------------------- InterledgerBridgeHedera, transfer fee on
 const abiCoder = AbiCoder.defaultAbiCoder();
+const NO_PARTY = toBeHex(0, 32);
 const groupA = [Wallet.createRandom(), Wallet.createRandom()];
 const groupB = [Wallet.createRandom(), Wallet.createRandom()];
 const addresses = (group) => group.map((w) => w.address);
 const real = await send(alice, null, concat([realBridgeBytecode, realBridgeI.encodeDeploy(
-  [admin.address, controller, SOURCE_CHAIN, [addresses(groupA), addresses(groupB), 2, 2]])]), { gas: 7_500_000n });
+  [admin.address, controller, SOURCE_CHAIN, [addresses(groupA), addresses(groupB), 2, 2], NO_PARTY, NO_PARTY])]), { gas: 7_500_000n });
 check('InterledgerBridgeHedera deploys and associates itself', real.ok, `${revertName(real)} gas ${real.gasUsed}`);
 const onBridge = (from, fn, a = [], o) => send(from, real.address, realBridgeI.encodeFunctionData(fn, a), o);
 await call(admin, 'setTransferFee', [200]);
@@ -342,9 +343,9 @@ const receipt = (label) => [keccakText(label), 0, 1, keccakText(`${label} block`
 const digestOf = (types, values) => keccak256(abiCoder.encode(types, values));
 const transferType = realBridgeI.getFunction('computeTransferId').inputs[0].format('full');
 const transferId = (t) => digestOf(['bytes32', transferType], [keccakText('FNX_BRIDGE_TRANSFER_V1'), t]);
-const certificate = async (stage, id, evidence) => {
+const certificate = async (stage, id, evidence, verifyingContract = real.address) => {
   const validUntil = Math.floor(Date.now() / 1000) + 3600;
-  const domain = { name: 'FortisNet Interledger Bridge', version: '1', chainId: CHAIN_ID, verifyingContract: real.address };
+  const domain = { name: 'FortisNet Interledger Bridge', version: '1', chainId: CHAIN_ID, verifyingContract };
   const types = { Attestation: [['bytes32', 'stage'], ['bytes32', 'transferId'], ['bytes32', 'evidenceHash'],
     ['uint256', 'validatorEpoch'], ['uint64', 'validUntil']].map(([type, name]) => ({ type, name })) };
   const message = { stage: keccakText(stage), transferId: id, evidenceHash: evidence, validatorEpoch: 1, validUntil };
@@ -399,6 +400,39 @@ bobBefore = await balance(bob.address);
 r = await onBridge(alice, 'mintFromBurn', [inbound, evidence,
   await certificate('BURN_FINALIZED', transferId(inbound), digestOf([`tuple(${receiptType},uint256)`], [evidence]))]);
 check('inbound mint pays the recipient, less the 2% bridge fee', r.ok && (await balance(bob.address)) - bobBefore === 98n * XFN, `${revertName(r)} gas ${r.gasUsed}`);
+
+// ---------------------------------------------------------------- replacing the bridge
+// One more transfer is burned for the bridge, which is then replaced before it can mint it.
+const stranded = incoming(3, bob.address);
+r = await register(stranded);
+check('a second transfer is registered with the bridge', r.ok, revertName(r));
+const heir = await send(alice, null, concat([realBridgeBytecode, realBridgeI.encodeDeploy(
+  [admin.address, controller, SOURCE_CHAIN, [addresses(groupA), addresses(groupB), 2, 2], party(real.address), remoteBridge])]),
+{ gas: 7_500_000n });
+check('a bridge that replaces it deploys', heir.ok, `${revertName(heir)} gas ${heir.gasUsed}`);
+const onHeir = (fn, a) => send(alice, heir.address, realBridgeI.encodeFunctionData(fn, a));
+const strandedEvidence = [receipt('burn for the replaced bridge'), 0];
+const burnProof = (bridgeAddress) => certificate('BURN_FINALIZED', transferId(stranded),
+  digestOf([`tuple(${receiptType},uint256)`], [strandedEvidence]), bridgeAddress);
+r = await onHeir('mintInherited', [stranded, strandedEvidence, await burnProof(heir.address)]);
+check('it inherits nothing before it is paired', !r.ok && revertName(r).startsWith('InvalidTransfer'), revertName(r));
+r = await send(admin, heir.address, realBridgeI.encodeFunctionData('setCounterpart', [party(Wallet.createRandom().address), remoteToken]));
+check('it is paired with a new bridge on the other chain', r.ok, revertName(r));
+await call(admin, 'proposeBridgeMinter', [heir.address]);
+await sleep(4000);
+r = await call(bob, 'activateBridgeMinter');
+check('it is appointed minter', r.ok, revertName(r));
+r = await onBridge(alice, 'mintFromBurn', [stranded, strandedEvidence, await burnProof(real.address)]);
+check('the replaced bridge can no longer mint', !r.ok && revertName(r).startsWith('AccessControlUnauthorizedAccount'), revertName(r));
+r = await onHeir('mintInherited', [stranded, strandedEvidence, await burnProof(real.address)]);
+check('validators of the replaced bridge cannot make the new one mint', !r.ok && revertName(r).startsWith('InvalidSignature'), revertName(r));
+bobBefore = await balance(bob.address);
+supplyBefore = await supply();
+r = await onHeir('mintInherited', [stranded, strandedEvidence, await burnProof(heir.address)]);
+check('the new bridge mints what was burned for the replaced one', r.ok && (await balance(bob.address)) - bobBefore === 98n * XFN
+  && (await supply()) - supplyBefore === 100n * XFN, `${revertName(r)} gas ${r.gasUsed}`);
+r = await onHeir('mintInherited', [stranded, strandedEvidence, await burnProof(heir.address)]);
+check('and only once', !r.ok && revertName(r).startsWith('BridgeTransferAlreadyMinted'), revertName(r));
 await call(admin, 'setTransferFee', [0]);
 
 // ---------------------------------------------------------------- mistakes

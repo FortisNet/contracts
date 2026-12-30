@@ -50,9 +50,14 @@ spend that output, so mints and bridge burns happen one after another. Anyone ca
 **The bridge** has its own state in another output, which transfers only read. Each transfer is an output of its own,
 marked by a token named after the transfer ID, so locks, registrations and refunds do not wait for one another.
 
+**Closing.** The administrator or the bridge's guardian can close the bridge to new transfers at once; only the
+administrator can reopen it. Transfers under way are not affected: they are burned, minted, refunded or cancelled as
+usual.
+
 **Together.** A burn or a mint runs both scripts in one transaction, and each checks that the other was given exactly the
 same action. The administrator can replace the bridge with another one after a two-day proposal. Then the old bridge can
-no longer mint or burn, but it still refunds what is locked in it.
+no longer mint or burn, but it still refunds what is locked in it, and the new bridge mints what was burned on the other
+chain for the old one. See [Replacing the bridge](#replacing-the-bridge).
 
 **Time.** A script sees only the window in which its transaction is valid. "Before" has to hold at the end of that window,
 "after" at its start.
@@ -101,6 +106,26 @@ The administrator then acts through `change`, which prints a transaction for its
 4. Two days later, activate all of them, and call `setCounterpart` there with the values `bridge` printed.
 
 Pairing is permanent. Check the other chain's addresses before step 2, because nothing here can.
+
+## Replacing the bridge
+
+A bridge is paired for good, here and on the other chain, so a new bridge here comes with a new bridge there. The
+token's rules are the same as on EVM chains: one bridge can mint, and a bridge that is replaced can no longer mint or
+burn from that moment. What was on its way to it is finished by the new bridge, which is made to know the one it
+replaces.
+
+1. Close the old bridge: `change ... bridge '{"closed":true}'`, by the administrator or the guardian. From then on
+   nothing new is locked in it or registered at it. Close the bridge on the other chain as well, if it can be.
+2. In `deploy/deployments.json`, rename the entry `bridge` to `previousBridge`. Then create the new bridge with
+   `deploy.mjs bridge`, which shows what it replaces, and pair it as above.
+3. Propose the new bridge as minter and activate it two days later.
+4. A transfer that was burned on the other chain for the old bridge is minted by the new one (`mintInherited` in
+   `src/xfn.mjs`), once both groups of the new bridge's validators attest that burn. Its ID is still the old one, so
+   it cannot be minted twice. The ada of its registration stays in the old bridge.
+5. What is locked in the old bridge for the other chain can no longer be burned and is refunded after its deadline.
+
+A new bridge inherits only from the one bridge it replaces, so let everything that was on its way to an earlier one
+arrive before replacing a bridge a second time. The old bridge and its validators have no power left after step 3.
 
 ## For relayers
 

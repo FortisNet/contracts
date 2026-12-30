@@ -186,6 +186,12 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     IERC20 public immutable token;
     uint256 public immutable localChainId;
     uint256 public immutable counterpartChainId;
+    /// @notice The bridge on this chain that this one replaces, as a party; zero when it replaces none.
+    /// @dev A replaced bridge can no longer mint, so this one mints what was burned on the paired chain
+    ///      for it; see `mintInherited`.
+    bytes32 public immutable predecessor;
+    /// @notice The bridge on the paired chain that `predecessor` was paired with.
+    bytes32 public immutable predecessorCounterpart;
     bytes32 public counterpartBridge;
     bytes32 public counterpartToken;
     /// @dev `ChainTypes` constant of the counterpart chain, copied from the token's registry at pairing.
@@ -197,6 +203,8 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     uint256 public totalLocked;
     uint256 public totalBurned;
     uint256 public totalMinted;
+    /// @notice Minted for transfers that were addressed to `predecessor`; not part of `totalMinted`.
+    uint256 public totalInherited;
     uint256 public totalRefunded;
     address[] private _groupA;
     address[] private _groupB;
@@ -250,6 +258,14 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
         uint256 feeAmount,
         BurnEvidence evidence
     );
+    event TransferInherited(
+        bytes32 indexed transferId,
+        address indexed recipient,
+        uint256 grossAmount,
+        uint256 recipientAmount,
+        uint256 feeAmount,
+        BurnEvidence evidence
+    );
     event TransferRefunded(bytes32 indexed transferId, address indexed depositor, uint256 amount, bool wasProcessing);
     event RegistryCancelled(bytes32 indexed transferId, Receipt refundReceipt);
     event RemoteSupplyUpdated(uint256 indexed blockNumber, bytes32 blockHash, uint256 totalSupply);
@@ -260,18 +276,31 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     event ProposalsInvalidated(uint64 newEpoch);
 
     modifier onLocalChain() {
-        if (block.chainid != localChainId) revert WrongChain();
+        _checkLocalChain();
         _;
+    }
+
+    /// @dev A function, not code repeated in every use of the modifier: the contract is near the size limit.
+    function _checkLocalChain() private view {
+        if (block.chainid != localChainId) revert WrongChain();
     }
 
     /// @param admin Governance account; also receives `GUARDIAN_ROLE` until it is handed on.
     /// @param localController The `FortisNetTokenController` on Hedera, not the token.
     /// @param remoteChainId The paired chain.
     /// @param config Initial validator groups and quorums.
-    constructor(address admin, address localController, uint256 remoteChainId, ValidatorConfig memory config)
-        AccessControlDefaultAdminRules(2 days, admin)
-        EIP712("FortisNet Interledger Bridge", "1")
-    {
+    /// @param replacedBridge The bridge on this chain that this one replaces, as a party; zero for none.
+    ///        It must lead to the same paired chain.
+    /// @param replacedCounterpart The bridge on the paired chain that `replacedBridge` was paired with;
+    ///        zero exactly when `replacedBridge` is.
+    constructor(
+        address admin,
+        address localController,
+        uint256 remoteChainId,
+        ValidatorConfig memory config,
+        bytes32 replacedBridge,
+        bytes32 replacedCounterpart
+    ) AccessControlDefaultAdminRules(2 days, admin) EIP712("FortisNet Interledger Bridge", "1") {
         // The token takes chain IDs as uint64; a larger ID could lock and burn but never mint.
         if (
             localController.code.length == 0 || remoteChainId == 0 || remoteChainId == block.chainid
@@ -281,6 +310,23 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
         }
         controller = IBridgeController(localController);
         token = IERC20(controller.token());
+        // Both or neither. A bridge cannot replace itself, the token, the controller, or something that
+        // is no EVM account.
+        if (
+            (replacedBridge == bytes32(0)) != (replacedCounterpart == bytes32(0))
+                || (
+                    replacedBridge != bytes32(0)
+                        && (
+                            !ChainTypes.isEvmParty(replacedBridge) || replacedBridge == ChainTypes.evmParty(address(this))
+                                || replacedBridge == ChainTypes.evmParty(address(token))
+                                || replacedBridge == ChainTypes.evmParty(localController)
+                        )
+                )
+        ) {
+            revert InvalidConfiguration();
+        }
+        predecessor = replacedBridge;
+        predecessorCounterpart = replacedCounterpart;
         if (IAssociable(address(token)).associate() != HederaResponseCodes.SUCCESS) revert AssociationFailed();
         localChainId = block.chainid;
         counterpartChainId = remoteChainId;
@@ -538,9 +584,42 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
         registry.status = RegistryStatus.Minted;
         registry.burnEvidence = evidence;
         totalMinted += transfer.amount;
-        // `_validateIncoming` has already required a well-formed EVM party, so the plain cast is exact.
-        // Cast inline rather than held in a local: one more stack slot here is too deep for solc.
-        (uint128 recipientAmount, uint128 feeAmount) = controller.mintForBridge(
+        (uint128 recipientAmount, uint128 feeAmount) = _mint(id, transfer, evidence);
+        emit TransferMinted(
+            id, address(uint160(uint256(transfer.recipient))), transfer.amount, recipientAmount, feeAmount, evidence
+        );
+    }
+
+    /// @notice Mint a transfer that was burned on the paired chain for the bridge this one replaced,
+    ///         once both validator groups of this bridge attest that burn. Anyone relaying may call.
+    /// @dev The replaced bridge lost the minter role when this one was appointed, so nothing burned
+    ///      for it could arrive otherwise. The transfer keeps its ID, which names the replaced bridge,
+    ///      and the controller mints an ID once, whichever bridge asks: neither bridge can mint it
+    ///      twice. It was never registered here, so there is no registry to check or to close. If the
+    ///      recipient cannot receive the token, this reverts until they can.
+    function mintInherited(Transfer calldata transfer, BurnEvidence calldata evidence, Certificate calldata certificate)
+        external
+        nonReentrant
+        onLocalChain
+    {
+        if (predecessor == bytes32(0)) revert InvalidTransfer();
+        _validateArriving(transfer, predecessorCounterpart, predecessor);
+        _validateReceipt(evidence.receipt);
+        bytes32 id = computeTransferId(transfer);
+        _authorize(BURN_FINALIZED, id, keccak256(abi.encode(evidence)), certificate, true, true);
+        totalInherited += transfer.amount;
+        (uint128 recipientAmount, uint128 feeAmount) = _mint(id, transfer, evidence);
+        emit TransferInherited(
+            id, address(uint160(uint256(transfer.recipient))), transfer.amount, recipientAmount, feeAmount, evidence
+        );
+    }
+
+    /// @dev `_validateArriving` has already required a well-formed EVM party, so the plain cast is exact.
+    function _mint(bytes32 id, Transfer calldata transfer, BurnEvidence calldata evidence)
+        private
+        returns (uint128 recipientAmount, uint128 feeAmount)
+    {
+        return controller.mintForBridge(
             id,
             transfer.sourceChainId.toUint64(),
             evidence.receipt.transactionReference,
@@ -548,9 +627,6 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
             address(uint160(uint256(transfer.recipient))),
             transfer.amount.toUint128(),
             transfer.minimumRecipientAmount.toUint128()
-        );
-        emit TransferMinted(
-            id, address(uint160(uint256(transfer.recipient))), transfer.amount, recipientAmount, feeAmount, evidence
         );
     }
 
@@ -690,6 +766,14 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     }
 
     function _validateIncoming(Transfer calldata transfer) private view {
+        _validateArriving(transfer, counterpartBridge, ChainTypes.evmParty(address(this)));
+    }
+
+    /// @dev A transfer from `sourceBridge` on the paired chain to `destinationBridge` on this one.
+    function _validateArriving(Transfer calldata transfer, bytes32 sourceBridge, bytes32 destinationBridge)
+        private
+        view
+    {
         bytes32 self = ChainTypes.evmParty(address(this));
         bytes32 localToken = ChainTypes.evmParty(address(token));
         if (
@@ -697,8 +781,8 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
             // The recipient must be a well-formed EVM party because it is minted to on this chain; the
             // depositor lives on the counterpart and is checked against that chain's type.
             counterpartBridge == bytes32(0) || transfer.sourceChainId != counterpartChainId
-                || transfer.sourceBridge != counterpartBridge || transfer.sourceToken != counterpartToken
-                || transfer.destinationChainId != localChainId || transfer.destinationBridge != self
+                || transfer.sourceBridge != sourceBridge || transfer.sourceToken != counterpartToken
+                || transfer.destinationChainId != localChainId || transfer.destinationBridge != destinationBridge
                 || transfer.destinationToken != localToken || !ChainTypes.isEvmParty(transfer.recipient)
                 || transfer.recipient == self || transfer.recipient == localToken
                 || transfer.recipient == ChainTypes.evmParty(address(controller))

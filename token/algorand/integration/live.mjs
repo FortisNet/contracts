@@ -11,7 +11,8 @@ import { Config, algo, microAlgos } from '@algorandfoundation/algokit-utils';
 import algosdk from 'algosdk';
 import { Wallet, getBytes, hexlify, randomBytes, toBeHex } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
-import { AlgorandClient, STORAGE, Xfn, addressOf, certificate, group, partyOf } from '../src/xfn.mjs';
+import { create } from '../deploy/deploy.mjs';
+import { AlgorandClient, BRIDGE, STORAGE, Xfn, addressOf, certificate, group, partyOf } from '../src/xfn.mjs';
 
 const token = process.env.TOKEN;
 if (!token) throw new Error('Run this through run.sh.');
@@ -351,13 +352,117 @@ await run(brg, 'activate_admin', 'admin2');
 await refused('the old administrator has no power left', 'only the administrator', () => run(ctl, 'set_pauser', 'admin', as('admin')));
 await refused('nor do the changes it announced', 'no such proposal', () => run(ctl, 'activate_max_bridge_mint', 'admin2'));
 await refused('nor the validators it announced', 'no such proposal', () => run(brg, 'activate_validators', 'admin2'));
+
+// ---------------------------------------------------------------- a replaced bridge
+// The limit for one mint is 1 XFN by now, and the first bridge has one validator in each group.
+const firstOnes = { a: [groupA[0]], b: [groupB[0]] };
+const secondOnes = { a: [groupA[1]], b: [groupB[1]] };
+/** A client that sends what its own check would refuse, so that the bridge has to. */
+const unchecked = (bridge) => Object.assign(new Xfn(algorand, { controller, bridge }), { checkInherited: async () => {} });
+const onItsWay = await incoming(UNIT);
+const { id: onItsWayId } = await register(onItsWay, firstOnes.a);
+const arrived = await incoming(UNIT);
+await mint((await register(arrived, firstOnes.a)).id, firstOnes);
+
+// As the README says: the first bridge's record is renamed, and the script then creates one that replaces it.
+const renamed = JSON.parse(fs.readFileSync(records, 'utf8'));
+renamed.local.previousBridge = renamed.local.bridge;
+delete renamed.local.bridge;
+fs.writeFileSync(records, JSON.stringify(renamed));
+const replacement = await deploy('bridge', 'local', '--admin', address.admin2, '--remote-chain', String(REMOTE),
+  '--validators-a', groupA[1].address, '--quorum-a', '1', '--validators-b', groupB[1].address, '--quorum-b', '1', '--broadcast');
+check('a bridge that replaces the first one deploys and passes its checks', replacement.ok && replacement.output.includes(`${route.bridge}, and mints`), replacement.ok ? '' : replacement.output);
+if (!replacement.ok) process.exit(1);
+const second = JSON.parse(fs.readFileSync(records, 'utf8')).local.bridge.application;
+const xfn2 = new Xfn(algorand, { controller, bridge: second });
+const brg2 = xfn2.bridge;
+const remote2 = p.evmParty('0x2222222222222222222222222222222222222222');
+/** `on` is the bridge that is asked, and `by` the bridge whose validators' certificate it is given. */
+const inherit = async (transfer, { burnReceipt = receipt(), supplyAfterBurn = 5n * UNIT, a = secondOnes.a, b = secondOnes.b, on = xfn2, by = on, signed } = {}) => on.mintInherited({
+  sender: relayer, transfer, burnReceipt, supplyAfterBurn,
+  certificate: signed ?? await by.certify({ stage: 'BURN_FINALIZED', id: p.transferId(transfer), evidence: p.evidenceHash(burnReceipt, supplyAfterBurn), a, b, validUntil: await later() }),
+});
+await refused('a bridge that replaces none inherits nothing', 'no predecessor', () => inherit(onItsWay, { ...firstOnes, on: unchecked(application) }));
+await refused('the client says so before anything is sent', 'replaces no other bridge', () => inherit(onItsWay, { ...firstOnes, on: xfn }));
+await refused('an unpaired bridge inherits nothing', 'not paired', () => inherit(onItsWay, { on: unchecked(second) }));
+await run(brg2, 'set_counterpart', 'admin2', getBytes(remote2), getBytes(remote.token));
+const route2 = await xfn2.route();
+check('the new bridge knows the bridge it replaces and what that one was paired with', route2.predecessor === route.bridge && route2.predecessorCounterpart === remote.bridge && route.predecessor === null);
+await refused('a bridge that is not appointed yet inherits nothing', 'only the bridge', () => inherit(onItsWay));
+for (const [label, parties] of [['a predecessor without its counterpart', [route.bridge, toBeHex(0, 32)]], ['a counterpart without a predecessor', [toBeHex(0, 32), remote.bridge]]]) {
+  await refused(`a bridge is not created with ${label}`, 'assert failed', () => create(algorand, as('deployer'), BRIDGE, [as('admin2'), BigInt(controller), REMOTE, ...parties.map((party) => getBytes(party))]));
+}
+
+await run(ctl, 'propose_bridge_minter', 'admin2', brg2.appId);
+await wait(2 * DAY + 60);
+await run(ctl, 'activate_bridge_minter', 'stranger');
+await refused('a bridge that was replaced cannot mint', 'only the bridge', () => mint(onItsWayId, firstOnes));
+
+// Each of these is attested by both groups of the new bridge. Only the route stands in the way: the bridge fills in
+// the one it inherits, so what was signed is another transfer.
+const raw = unchecked(second);
+for (const [label, change] of [
+  ['addressed to the new bridge itself', { sourceBridge: remote2, destinationBridge: route2.bridge }],
+  ['from the new bridge\'s own counterpart', { sourceBridge: remote2 }],
+  ['addressed to any other bridge', { destinationBridge: hexlify(randomBytes(32)) }],
+  ['of another token', { sourceToken: p.evmParty(Wallet.createRandom().address) }],
+  ['from another chain', { sourceChainId: 10n }],
+]) {
+  await refused(`a transfer ${label} is not inherited`, 'invalid signature', () => inherit({ ...onItsWay, ...change }, { on: raw }));
+}
+await refused('the client refuses such a transfer with a reason', 'not on its way', () => inherit({ ...onItsWay, destinationBridge: route2.bridge }));
+await refused('the new bridge is refused as recipient', 'invalid transfer', () => inherit({ ...onItsWay, recipient: route2.bridge }));
+await refused('inheriting needs group A of the new bridge', 'invalid certificate', () => inherit(onItsWay, { a: [] }));
+await refused('and its group B', 'invalid certificate', () => inherit(onItsWay, { b: [] }));
+await refused('the old bridge\'s validators cannot sign for the new one', 'invalid signature', () => inherit(onItsWay, firstOnes));
+{
+  // What the new bridge's validators signed for the old bridge does not count at the new one.
+  const [evidenceReceipt, validUntil] = [receipt(), await later()];
+  const digest = p.attestationDigest({
+    chainId: route2.localChainId, bridge: route.bridge, stage: 'BURN_FINALIZED', transferId: onItsWayId, evidence: p.evidenceHash(evidenceReceipt, 5n * UNIT), epoch: route2.epoch, validUntil,
+  });
+  const signed = certificate({ epoch: route2.epoch, validUntil, signaturesA: p.signDigest(digest, secondOnes.a), signaturesB: p.signDigest(digest, secondOnes.b) });
+  await refused('a certificate for the old bridge is not one for the new', 'invalid signature', () => inherit(onItsWay, { burnReceipt: evidenceReceipt, signed }));
+}
+await run(ctl, 'pause', 'pauser');
+await refused('nothing is inherited while paused', 'bridge paused', () => inherit(onItsWay));
+await run(ctl, 'unpause', 'admin2');
+await refused('the limit for one mint holds for inherited transfers', 'amount above limit', async () => inherit(await incoming(2n * UNIT)));
+
+const bobBefore = await balance(as('bob'));
+const inheritedBurn = receipt();
+await inherit(onItsWay, { burnReceipt: inheritedBurn });
+const totals = await brg2.state.global.getAll();
+check('the new bridge mints what was burned for the old one', await balance(as('bob')) - bobBefore === UNIT && BigInt(totals.total_inherited) === UNIT && BigInt(totals.total_minted) === 0n);
+await refused('an inherited transfer is minted once', 'transfer already minted', () => inherit(onItsWay));
+await refused('what the old bridge minted is not inherited', 'transfer already minted', () => inherit(arrived));
+await refused('one burn is inherited once', 'source burn already minted', async () => inherit(await incoming(UNIT), { burnReceipt: inheritedBurn }));
+
+const own = await incoming(UNIT, { sourceBridge: remote2, destinationBridge: route2.bridge });
+const [ownLock, ownBurn] = [receipt(), receipt()];
+const ownId = p.transferId(own);
+const certify2 = async (stage, evidence, a, b) => xfn2.certify({ stage, id: ownId, evidence, a, b, validUntil: await later() });
+await xfn2.register({ sender: relayer, transfer: own, lockReceipt: ownLock, certificate: await certify2('LOCK_FINALIZED', p.receiptHash(ownLock), secondOnes.a) });
+await xfn2.mint({ sender: relayer, id: ownId, burnReceipt: ownBurn, supplyAfterBurn: 5n * UNIT, certificate: await certify2('BURN_FINALIZED', p.evidenceHash(ownBurn, 5n * UNIT), secondOnes.a, secondOnes.b) });
+check('the new bridge mints its own transfers as usual', await balance(as('bob')) - bobBefore === 2n * UNIT);
+
+const stranded = await newLock(2n * UNIT);
+await xfn.markProcessing({ sender: relayer, id: stranded.id, registryReceipt: registered, certificate: await certify('REGISTRY_FINALIZED', stranded.id, registryHash, firstOnes.a) });
+await refused('a bridge that was replaced cannot burn', 'only the bridge', async () => xfn.burn({
+  sender: relayer, id: stranded.id, preimage: stranded.preimage, certificate: await certify('AUTHORIZE_BURN', stranded.id, registryHash, [], firstOnes.b),
+}));
+await wait(7300);
+const aliceBefore = await balance(as('alice'));
+await xfn.refund({ sender: relayer, id: stranded.id });
+check('what is locked in it is refunded after its deadline', await balance(as('alice')) - aliceBefore === 2n * UNIT);
+
 await run(ctl, 'clear_bridge_minter', 'admin2');
 const last = await register(await incoming(UNIT), [groupA[0]]);
 await refused('a bridge that was removed cannot mint', 'only the bridge', () => mint(last.id, { a: [groupA[0]], b: [groupB[0]] }));
 await xfn.refund({ sender: relayer, id: pendingLock.id });
 
 const holders = await Promise.all(['admin', 'alice', 'bob', 'treasury'].map((n) => balance(as(n))));
-check('all XFN is accounted for', holders.reduce((sum, v) => sum + v, 0n) + await balance(brg.appAddress) === await supply(), `${await supply() / UNIT} XFN`);
+check('all XFN is accounted for', holders.reduce((sum, v) => sum + v, 0n) + await balance(brg.appAddress) + await balance(brg2.appAddress) === await supply(), `${await supply() / UNIT} XFN`);
 
 console.log(failures ? `\n${failures} checks failed` : '\nall checks passed');
 process.exitCode = failures ? 1 : 0;

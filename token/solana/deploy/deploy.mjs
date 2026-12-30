@@ -93,6 +93,12 @@ function record(options, name, entry) {
   fs.renameSync(`${options.records}.tmp`, options.records);
 }
 
+/**
+ * A bridge's address comes from the token, its creator and a number. The bridge that replaces another takes the next
+ * number, or it would be the same account again. Takes the records of one network.
+ */
+export const bridgeNumber = ({ bridge, previousBridge }) => BigInt(bridge?.id ?? (previousBridge ? BigInt(previousBridge.id ?? 1) + 1n : 1));
+
 function sourceCommit(options) {
   const git = (...args) => child.execFileSync('git', ['-C', REPOSITORY, ...args], { encoding: 'utf8' }).trim();
   const changed = git('status', '--porcelain', '--', 'token/solana', 'token/protocol', ':!token/solana/deploy/deployments.json');
@@ -278,27 +284,45 @@ async function deployToken(connection) {
   return console.log(`\nSupply ${token.data.readBigUInt64LE(36) / UNIT} XFN. The token is complete.`);
 }
 
+/** What a new bridge has to know of the bridge it replaces: that bridge's party and the party it was paired with. */
+async function predecessorOf(connection, token, previousBridge) {
+  if (!previousBridge) return undefined;
+  const { options } = connection;
+  if (previousBridge.remoteChain !== options['remote-chain']) refuse('The previous bridge leads to another chain, so the new one cannot replace it');
+  const account = await connection.account(previousBridge.address);
+  if (account?.owner !== x.BRIDGE) refuse(`The previous bridge ${previousBridge.address} is not on ${options.networkName}`);
+  const state = x.readBridge(account.data);
+  if (state.mint !== token.mint) refuse('The previous bridge is of another token');
+  if (!state.counterpartType) refuse('The previous bridge was never paired, so nothing can be on its way to it. Remove its entry');
+  return { bridge: x.partyOf(previousBridge.address), counterpart: state.counterpartBridge };
+}
+
 async function deployBridge(connection) {
   const { options, payer } = connection;
-  const { token, bridge: known } = recorded(options);
+  const { token, bridge: known, previousBridge } = recorded(options);
   if (!token || token.sentUntil) refuse('Deploy the token first');
   if (known && known.remoteChain !== options['remote-chain']) refuse(`${options.records} already has a bridge to chain ${known.remoteChain}`);
   build();
-  const bridge = await x.Bridge.at(token.mint, known?.creator ?? payer.address);
+  const bridge = await x.Bridge.at(token.mint, known?.creator ?? payer.address, bridgeNumber({ bridge: known, previousBridge }));
+  const predecessor = await predecessorOf(connection, token, previousBridge);
   const { validators: v } = options;
   show(`Bridge on ${options.networkName}`, [
     ['Chain ID', options.network.chainId], ['Other chain', options['remote-chain']], ['Token', token.mint], ['Administrator', `${token.admin}, the token's`],
     ['Group A', `${v.quorumA} of ${v.groupA.length}: ${v.groupA.join(', ')}`], ['Group B', `${v.quorumB} of ${v.groupB.length}: ${v.groupB.join(', ')}`],
     ['Payer', payer.address], ['Program', `${x.BRIDGE}${await connection.program(x.BRIDGE) ? ' (already deployed)' : ''}`],
-    ['Bridge', `${bridge.address}${known ? ' (already created)' : ''}`], ['Source', sourceCommit(options)],
+    ['Bridge', `${bridge.address}${known ? ' (already created)' : ''}`],
+    ['Replaces', predecessor ? `${previousBridge.address}, and mints what was burned for it` : 'no bridge'], ['Source', sourceCommit(options)],
   ]);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
   if (!known) await confirm(options, 'This deploys the bridge for good, with these validators.', 'BRIDGE');
   await deployProgram(connection, 'bridge', x.BRIDGE);
   report(await checkProgram(connection, 'bridge', x.BRIDGE));
-  const settings = { localChainId: options.network.chainId, counterpartChainId: options['remote-chain'], validators: v };
+  const settings = { localChainId: options.network.chainId, counterpartChainId: options['remote-chain'], validators: v, predecessor };
   if (!await connection.account(bridge.address)) await connection.send([x.computeLimit(200_000), bridge.initialize(settings)]);
-  record(options, 'bridge', { address: bridge.address, program: x.BRIDGE, creator: bridge.creator, party: bridge.party, tokenParty: x.partyOf(token.mint), remoteChain: options['remote-chain'], commit: sourceCommit(options) });
+  record(options, 'bridge', {
+    address: bridge.address, program: x.BRIDGE, creator: bridge.creator, id: String(bridge.id), party: bridge.party, tokenParty: x.partyOf(token.mint),
+    remoteChain: options['remote-chain'], ...(predecessor && { predecessor }), commit: sourceCommit(options),
+  });
 
   const account = await connection.account(bridge.address);
   const state = x.readBridge(account.data);
@@ -307,6 +331,7 @@ async function deployBridge(connection) {
     ['it uses this token and its controller', account.owner === x.BRIDGE && state.mint === token.mint && state.config === await x.configOf(token.mint)],
     ['it is on the right network and serves the other chain', state.localChainId === options.network.chainId && state.counterpartChainId === BigInt(options['remote-chain'])],
     ['the administrator is the token\'s', state.admin === token.admin],
+    ['it replaces the intended bridge, or none', state.predecessor === (predecessor?.bridge ?? x.NOBODY) && state.predecessorCounterpart === (predecessor?.counterpart ?? x.NOBODY)],
     ['the validators are the intended ones', JSON.stringify(state.validators) === JSON.stringify({ quorumA: v.quorumA, quorumB: v.quorumB, groupA: v.groupA, groupB: v.groupB })],
   ]);
   return console.log(`\nOn the other chain, register chain ${options.network.chainId} with type 2, then pair its bridge with:

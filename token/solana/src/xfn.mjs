@@ -17,6 +17,8 @@ export const ASSOCIATED_TOKEN_PROGRAM = address('ATokenGPvbdGVxr1b2hvZbsiqW5xWH2
 export const SYSTEM_PROGRAM = address('11111111111111111111111111111111');
 const COMPUTE_BUDGET = address('ComputeBudget111111111111111111111111111111');
 export const NONE = SYSTEM_PROGRAM; // The zero address stands for "nobody".
+/** The same as a party. */
+export const NOBODY = `0x${'0'.repeat(64)}`;
 
 // ---------------------------------------------------------------- encoding (Borsh)
 
@@ -171,10 +173,15 @@ export class Bridge {
     return b;
   }
 
-  initialize({ localChainId, counterpartChainId, validators }) {
+  /**
+   * `predecessor` only for a bridge that replaces another: `{ bridge, counterpart }`, the replaced bridge and the bridge
+   * on the other chain that one was paired with, both as parties. It is permanent.
+   */
+  initialize({ localChainId, counterpartChainId, validators, predecessor }) {
     return make(BRIDGE, 'initialize', [
       sw(this.creator), r(this.config), r(this.mint), w(this.address), w(this.vault), r(TOKEN_PROGRAM), r(SYSTEM_PROGRAM),
-    ], u64(this.id), u64(localChainId), u64(counterpartChainId), validatorSet(validators));
+    ], u64(this.id), u64(localChainId), u64(counterpartChainId), validatorSet(validators), word(predecessor?.bridge ?? NOBODY),
+    word(predecessor?.counterpart ?? NOBODY));
   }
 
   async setCounterpart({ admin, counterpartChainId, bridge, token }) {
@@ -253,6 +260,21 @@ export class Bridge {
     ], receipt(burnReceipt), u64(supplyAfterBurn));
   }
 
+  /**
+   * Mints a transfer that was burned on the other chain for the bridge this one replaced. `transfer` is the whole
+   * transfer, from the replaced bridge's counterpart to the replaced bridge; the certificate is `BURN_FINALIZED` of this
+   * bridge's validators for its unchanged ID, `p.transferId(transfer)`. Otherwise as `mintTransfer`.
+   */
+  async mintInherited({ payer, transfer, counterpartChainId, burnReceipt, supplyAfterBurn, certificate, certificatePayer, treasury = NONE }) {
+    const [id, recipient] = [p.transferId(transfer), addressOf(transfer.recipient)];
+    return make(BRIDGE, 'mint_inherited', [
+      sw(payer), w(this.address), w(certificate), w(certificatePayer), r(this.config), w(this.mint), r(await chainOf(this.mint, counterpartChainId)),
+      w(await mintRecordOf(this.mint, id)), w(await burnRecordOf(this.mint, counterpartChainId, burnReceipt)), r(recipient),
+      w(await tokenAccountOf(this.mint, recipient)), treasury === NONE ? r(BRIDGE) : w(await tokenAccountOf(this.mint, treasury)),
+      r(CONTROLLER), r(TOKEN_PROGRAM), r(SYSTEM_PROGRAM),
+    ], transferFields(transfer), receipt(burnReceipt), u64(supplyAfterBurn));
+  }
+
   async cancelRegistration({ id, refundReceipt, certificate, certificatePayer }) {
     return make(BRIDGE, 'cancel_registration', [
       r(this.address), w(await registrationOf(this.address, id)), w(certificate), w(certificatePayer),
@@ -295,8 +317,8 @@ export function readBridge(bytes) {
   const x = new Reader(bytes, 'Bridge');
   const state = {
     creator: x.key(), id: x.u64(), config: x.key(), mint: x.key(), admin: x.key(), guardian: x.key(), localChainId: x.u64(), counterpartChainId: x.u64(),
-    counterpartType: Number(x.number(1)), counterpartBridge: x.word(), counterpartToken: x.word(), totalLocked: x.u64(), totalBurned: x.u64(),
-    totalMinted: x.u64(), totalRefunded: x.u64(), epoch: x.u64(), proposalEpoch: x.u64(),
+    counterpartType: Number(x.number(1)), counterpartBridge: x.word(), counterpartToken: x.word(), predecessor: x.word(), predecessorCounterpart: x.word(),
+    totalLocked: x.u64(), totalBurned: x.u64(), totalMinted: x.u64(), totalInherited: x.u64(), totalRefunded: x.u64(), epoch: x.u64(), proposalEpoch: x.u64(),
   };
   x.take(2);
   const [quorumA, quorumB] = [Number(x.number(1)), Number(x.number(1))];

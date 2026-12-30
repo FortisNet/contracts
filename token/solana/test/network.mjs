@@ -186,6 +186,19 @@ export class Network {
       await this.bridge.mintTransfer({ payer: this.relayer, id, recipient, counterpartChainId: REMOTE, burnReceipt, supplyAfterBurn, treasury, ...certificate }),
     );
   }
+  /**
+   * Mints `transfer`, which was burned for the bridge that this one replaced. `attested` replaces parts of what the
+   * validators sign, and `certificate` the whole certificate.
+   */
+  async mintInherited(transfer, { burnReceipt = receipt(), a = this.quorum, b = this.quorum, treasury, attested = {}, certificate } = {}) {
+    const supplyAfterBurn = 5n * UNIT;
+    const signed = { stage: 'BURN_FINALIZED', id: p.transferId(transfer), evidence: p.evidenceHash(burnReceipt, supplyAfterBurn), ...attested };
+    certificate ??= await this.certify(signed.stage, signed.id, signed.evidence, a, b);
+    return this.send(
+      await x.createTokenAccount({ payer: this.relayer, owner: x.addressOf(transfer.recipient), mint: this.mint }),
+      await this.bridge.mintInherited({ payer: this.relayer, transfer, counterpartChainId: REMOTE, burnReceipt, supplyAfterBurn, treasury, ...certificate }),
+    );
+  }
   async cancelRegistration(id) {
     const refundReceipt = receipt();
     return this.send(await this.bridge.cancelRegistration({ id, refundReceipt, ...await this.certify('REFUND_FINALIZED', id, p.receiptHash(refundReceipt), this.quorum, this.quorum) }));

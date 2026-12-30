@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Wallet } from 'ethers';
-import { readOptions } from '../deploy/deploy.mjs';
+import { bridgeNumber, readOptions } from '../deploy/deploy.mjs';
 import * as x from '../src/xfn.mjs';
 
 const admin = x.BRIDGE; // Any address will do.
@@ -26,4 +26,12 @@ test('the deployment script refuses what cannot be right', () => {
   assert.throws(() => bridge(a, 1, [a[0].toLowerCase()], 1), /overlap/);
   assert.throws(() => bridge(a, 1, b, 1, '1103806595573'), /--remote-chain/, 'the bridge\'s own chain');
   assert.throws(() => bridge(a, 1, b, 1, '1', '--admin', admin), /leave out --admin/);
+});
+
+test('the bridge that replaces another gets an address of its own', () => {
+  assert.equal(bridgeNumber({}), 1n);
+  assert.equal(bridgeNumber({ bridge: { address: admin } }), 1n, 'a bridge recorded before bridges had numbers');
+  assert.equal(bridgeNumber({ previousBridge: { address: admin } }), 2n);
+  assert.equal(bridgeNumber({ previousBridge: { id: '2' } }), 3n);
+  assert.equal(bridgeNumber({ bridge: { id: '2' }, previousBridge: { id: '1' } }), 2n, 'a run that was interrupted');
 });

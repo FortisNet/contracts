@@ -46,6 +46,10 @@ chain registry, a pause, and one mint for each source burn. These parts differ b
 **Opting in.** `register` refuses a transfer whose recipient has not. If the recipient opts out before the mint, the mint
 fails and can be repeated once they opt in again.
 
+**A replaced bridge.** The controller lets one bridge mint and burn, as the EVM token does. A bridge that is replaced can
+do neither from that moment. What was on its way to it is minted by the new bridge, which is created knowing the one it
+replaces. See [Replacing the bridge](#replacing-the-bridge).
+
 **Exchanges.** The protocol has no place for a note. Do not send to an exchange that needs one; send to your own account first.
 
 ## Build and test
@@ -87,3 +91,21 @@ Then the administrator:
    proposes this chain with type 2 and its bridge.
 3. Two days later, activates all four and pairs both bridges with `set_counterpart`. Pairing is permanent; check the
    addresses first.
+
+## Replacing the bridge
+
+A bridge is paired for good, here and on the other chain, so a new bridge here comes with a new bridge there.
+
+1. Have the validators stop signing `LOCK_FINALIZED` for the old bridges, so that nothing new sets out through them.
+2. In `deploy/deployments.json`, rename the entry `bridge` to `previousBridge`. Then create the new bridge with
+   `deploy.mjs bridge`, which shows what it replaces, and pair it as above.
+3. Call `propose_bridge_minter` with the new bridge and `activate_bridge_minter` two days later. From that moment the
+   old bridge and its validators have no power left: it can neither mint nor burn.
+4. A transfer that was burned on the other chain for the old bridge is minted by the new one (`mintInherited` in
+   `src/xfn.mjs`), once both groups of the new bridge's validators attest that burn. Its ID is still the old one, and
+   the controller mints an ID once, so it cannot be minted twice. Its record in the old bridge stays open, with the
+   ALGO it locked.
+5. What is locked in the old bridge for the other chain can no longer be burned and is refunded after its deadline.
+
+A new bridge inherits only from the one bridge it replaces, so let everything that was on its way to an earlier one
+arrive before replacing a bridge a second time.

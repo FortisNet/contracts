@@ -26,6 +26,11 @@ const incoming = {
   destinationChainId: LOCAL, destinationBridge: here, destinationToken: token,
   nonce: 7n, depositor: p.evmParty(`0x${'aa'.repeat(20)}`), recipient: hash(`01${BOB}${STAKE}`), ...terms,
 };
+// Addressed to the bridge that this one replaced, from the bridge that one was paired with.
+const predecessor = { bridge: hash(`71${'9b'.repeat(28)}`), counterpart: p.evmParty(`0x${'0b'.repeat(20)}`) };
+const inherited = { ...incoming, sourceBridge: predecessor.counterpart, destinationBridge: predecessor.bridge, nonce: 9n };
+// Attested just the same, but for another bridge here, and from another bridge there.
+const strays = [{ ...inherited, destinationBridge: hash(`71${'9c'.repeat(28)}`) }, { ...inherited, sourceBridge: remote.bridge }];
 const receipt = { transactionReference: `0x${'d1'.repeat(32)}`, index: 4, blockNumber: 99, blockHash: `0x${'d2'.repeat(32)}` };
 
 const wallets = [1, 2, 3, 4, 5, 6].map((i) => new Wallet(`0x${String(i).padStart(64, '0')}`));
@@ -71,6 +76,12 @@ const constants = {
   registry_finalized: certificate('REGISTRY_FINALIZED', outgoing, p.receiptHash(receipt), 'a'),
   authorize_burn: certificate('AUTHORIZE_BURN', outgoing, p.receiptHash(receipt), 'b'),
   burn_finalized: certificate('BURN_FINALIZED', incoming, p.evidenceHash(receipt, 77), 'ab'),
+  predecessor_party: `#"${predecessor.bridge.slice(2)}"`,
+  predecessor_counterpart: `#"${predecessor.counterpart.slice(2)}"`,
+  inherited: record('Transfer', inherited),
+  inherited_id: `#"${p.transferId(inherited).slice(2)}"`,
+  inherited_burn_finalized: certificate('BURN_FINALIZED', inherited, p.evidenceHash(receipt, 77), 'ab'),
+  strays: `[${strays.map((t) => `(${record('Transfer', t)}, #"${p.transferId(t).slice(2)}", ${certificate('BURN_FINALIZED', t, p.evidenceHash(receipt, 77), 'ab')})`).join(', ')}]`,
   refund_finalized: certificate('REFUND_FINALIZED', incoming, p.receiptHash(receipt), 'ab'),
   evm_transfers: `[${Object.entries(vectors).filter(([, v]) => v.hashlock).map(([, v]) => vector(v)).join(', ')}]`,
   evm_receipt: `(${record('Receipt', { transactionReference, index, blockNumber, blockHash })}, #"${receiptHash.slice(2)}", ${supplyAfterBurn}, #"${burnEvidenceHash.slice(2)}")`,

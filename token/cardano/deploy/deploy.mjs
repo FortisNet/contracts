@@ -155,14 +155,22 @@ export async function load(lucid, entry) {
   const controller = xfn.controllerScript(lucid, entry.controller.seed);
   if (controller.hash !== entry.controller.hash) refuse('The recorded controller was made from other code than plutus.json');
   const deployment = { controller, refs: {} };
-  if (entry.bridge) {
-    deployment.bridge = xfn.bridgeScript(lucid, {
-      seed: entry.bridge.seed, controller: controller.hash, localChainId: entry.chainId, counterpartChainId: entry.bridge.remoteChain,
+  const bridgeOf = (recorded) => {
+    const bridge = xfn.bridgeScript(lucid, {
+      seed: recorded.seed, controller: controller.hash, localChainId: entry.chainId, counterpartChainId: recorded.remoteChain,
+      predecessor: recorded.predecessor,
     });
-    if (deployment.bridge.hash !== entry.bridge.hash) refuse('The recorded bridge was made from other code than plutus.json');
-  }
-  for (const name of ['controller', 'bridge']) {
-    if (entry[name]?.reference) [deployment.refs[name]] = await lucid.utxosByOutRef([entry[name].reference]);
+    if (bridge.hash !== recorded.hash) refuse('A recorded bridge was made from other code than plutus.json');
+    return bridge;
+  };
+  const published = async (recorded) => (recorded?.reference ? (await lucid.utxosByOutRef([recorded.reference]))[0] : undefined);
+  if (entry.bridge) deployment.bridge = bridgeOf(entry.bridge);
+  for (const name of ['controller', 'bridge']) deployment.refs[name] = await published(entry[name]);
+  // The bridge that was replaced, as a deployment of its own: pass it wherever the old bridge is meant.
+  if (entry.previousBridge) {
+    deployment.previous = {
+      controller, bridge: bridgeOf(entry.previousBridge), refs: { controller: deployment.refs.controller, bridge: await published(entry.previousBridge) },
+    };
   }
   return deployment;
 }
@@ -245,14 +253,32 @@ async function deployToken(options, lucid) {
   return console.log(`\nXFN is ${script.hash}.${xfn.NAMES.xfn}\nCommit ${path.relative(process.cwd(), options.records)}. Next, create the bridge.`);
 }
 
+/** What a new bridge has to know of the bridge it replaces: that bridge's party and the party it was paired with. */
+async function predecessorOf(lucid, { chainId, controller, previousBridge }, remoteChain) {
+  if (!previousBridge) return null;
+  if (BigInt(previousBridge.remoteChain) !== remoteChain) refuse('The previous bridge leads to another chain, so the new one cannot replace it');
+  const previous = xfn.bridgeScript(lucid, {
+    seed: previousBridge.seed, controller: controller.hash, localChainId: chainId, counterpartChainId: previousBridge.remoteChain,
+    predecessor: previousBridge.predecessor,
+  });
+  if (previous.hash !== previousBridge.hash) refuse('The previous bridge was made from other code than plutus.json');
+  const { state } = await xfn.bridgeState(lucid, previous);
+  if (!state.counterpart) refuse('The previous bridge was never paired, so nothing can be on its way to it. Remove its entry');
+  return { bridge: xfn.partyOf(previous.address), counterpart: state.counterpart.bridge };
+}
+
 async function deployBridge(options, lucid) {
-  const { chainId, controller, bridge } = readRecords(options)[options.networkName] ?? {};
+  const { chainId, controller, bridge, previousBridge } = readRecords(options)[options.networkName] ?? {};
   if (!controller?.checkedAt) refuse('Deploy the token first');
-  if (bridge?.checkedAt) refuse(`The bridge exists already: ${bridge.hash}. To replace it, move its entry elsewhere in ${options.records}`);
+  if (bridge?.checkedAt) {
+    refuse(`The bridge exists already: ${bridge.hash}. To replace it, rename its entry in ${options.records} to "previousBridge". See "Replacing the bridge" in the README`);
+  }
   const { adminCredential: admin, validators, remoteChain } = options;
+  const predecessor = bridge?.predecessor ?? await predecessorOf(lucid, { chainId, controller, previousBridge }, remoteChain);
   plan([
     ['network', `${options.networkName} (chain ${chainId})`],
     ['paired chain', String(remoteChain)],
+    ['replaces', predecessor ? `${previousBridge.hash}, and mints what was burned for it` : 'no bridge'],
     ['administrator', options.admin],
     ['validators A', `${validators.quorumA} of ${validators.groupA.join(', ')}`],
     ['validators B', `${validators.quorumB} of ${validators.groupB.join(', ')}`],
@@ -262,16 +288,16 @@ async function deployBridge(options, lucid) {
   await confirm(options, 'This creates the bridge on the public network.');
   console.log('');
   const { script, state, isPublished } = await create(options, lucid, 'bridge', {
-    scriptFor: (seed) => xfn.bridgeScript(lucid, { seed, controller: controller.hash, localChainId: chainId, counterpartChainId: remoteChain }),
+    scriptFor: (seed) => xfn.bridgeScript(lucid, { seed, controller: controller.hash, localChainId: chainId, counterpartChainId: remoteChain, predecessor }),
     build: (made, seed) => xfn.createBridge(lucid, { bridge: made, seed, admin, validators }),
-    extra: { remoteChain: String(remoteChain) },
+    extra: { remoteChain: String(remoteChain), ...(predecessor && { predecessor }) },
   });
   console.log('\nReading it back from the ledger');
   const expected = { ...validators, quorumA: BigInt(validators.quorumA), quorumB: BigInt(validators.quorumB) };
   report([
     ['the administrator controls it, and is also the guardian', same(state.admin, admin) && same(state.guardian, admin)],
     ['the validators are the intended ones', same(state.validators, { groupA: expected.groupA, groupB: expected.groupB, quorumA: expected.quorumA, quorumB: expected.quorumB })],
-    ['it is not paired yet, and nothing is announced', state.counterpart === null && state.pending.length === 0],
+    ['it is not paired yet, it is open, and nothing is announced', state.counterpart === null && !state.closed && state.pending.length === 0],
     ['the script is published', isPublished],
   ]);
   record(options, { bridge: { ...readRecords(options)[options.networkName].bridge, admin: options.admin, validators, checkedAt: new Date().toISOString() } });

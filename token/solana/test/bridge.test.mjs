@@ -178,6 +178,188 @@ test('a second bridge has no power until governance appoints it', async () => {
   await assert.rejects(n.mintTransfer(await n.register(n.incoming(UNIT))), /NotBridge/);
 });
 
+// ---------------------------------------------------------------- a replaced bridge
+
+const { proposals } = x.controller;
+/** The bridge on the other chain that the new bridge is paired with. */
+const there = p.evmParty('0x2222222222222222222222222222222222222222');
+const appoint = async (n, bridge) => {
+  const proposal = proposals.bridgeMinter(bridge.address);
+  await n.send(await x.controller.propose({ admin: n.admin, mint: n.mint, proposal }));
+  n.wait(2n * DAY);
+  await n.send(await x.controller.activate({ caller: n.stranger, mint: n.mint, proposal, payer: n.admin }));
+};
+/** Deadlines that outlast a replacement. */
+const late = (n) => ({ refundAfter: n.now() + 9n * DAY, burnBefore: n.now() + 10n * DAY });
+/** A bridge that replaces the first one, which is `predecessor` unless that is given. */
+const successor = async (n, id, predecessor = { bridge: n.bridge.party, counterpart: remote.bridge }) => {
+  const bridge = await x.Bridge.at(n.mint, n.deployer, id);
+  // As the deployment script sends it.
+  await n.send(x.priorityFee(100_000n), x.computeLimit(200_000), bridge.initialize({ localChainId: LOCAL, counterpartChainId: REMOTE, validators: n.validators(), predecessor }));
+  return bridge;
+};
+/**
+ * A transfer was burned on the other chain for the first bridge, `old`, where it is registered. Unless `before` minted
+ * it, it has not arrived when governance puts `next` in the place of `old`.
+ */
+const replaced = async ({ before = async () => {}, ...options } = { size: 1, quorum: 1 }) => {
+  const n = await start(options);
+  const old = n.bridge;
+  const transfer = n.incoming(100n * UNIT, late(n));
+  const id = await n.register(transfer);
+  const context = { n, old, transfer, id };
+  await before(context);
+  const next = await successor(n, 2);
+  await n.send(await next.setCounterpart({ admin: n.admin, counterpartChainId: REMOTE, bridge: there, token: remote.token }));
+  await appoint(n, next);
+  n.bridge = next;
+  return { ...context, next };
+};
+
+test('the old bridge cannot mint once it is replaced', async () => {
+  const { n, old, id } = await replaced();
+  n.bridge = old;
+  await assert.rejects(n.mintTransfer(id), /NotBridge/);
+  assert.equal(await n.balance(n.bob), 0n);
+});
+
+test('the new bridge mints what was burned for the old one, with the largest groups', async () => {
+  const { n, old, next, transfer, id } = await replaced({ quorum: 16 });
+  assert.deepEqual([n.state().predecessor, n.state().predecessorCounterpart], [old.party, remote.bridge]);
+  const supply = n.supply();
+  const result = await n.mintInherited(transfer);
+  assert.ok(result.computeUnitsConsumed() < 200_000n, `${result.computeUnitsConsumed()} compute units`);
+  assert.equal(await n.balance(n.bob), 100n * UNIT);
+  assert.equal(n.supply(), supply + 100n * UNIT);
+  assert.deepEqual([n.state().totalInherited, n.state().totalMinted], [100n * UNIT, 0n]);
+  // The transfer is known under the ID that names the old bridge, and was never registered here.
+  assert.equal(transfer.destinationBridge, old.party);
+  assert.equal(n.data(await x.registrationOf(next.address, id)), null);
+
+  // Its own transfers come from the bridge it is paired with.
+  await n.mintTransfer(await n.register(n.incoming(UNIT, { sourceBridge: there })));
+  assert.deepEqual([n.state().totalInherited, n.state().totalMinted, await n.balance(n.bob)], [100n * UNIT, UNIT, 101n * UNIT]);
+});
+
+test('an inherited transfer is minted once', async () => {
+  const { n, old, transfer, id } = await replaced();
+  const burnReceipt = receipt();
+  await n.mintInherited(transfer, { burnReceipt });
+  // Not again by the new bridge, with the same burn or another one.
+  await assert.rejects(n.mintInherited(transfer, { burnReceipt }), /already in use/);
+  await assert.rejects(n.mintInherited(transfer), /already in use/);
+  // And not by the old bridge, should it ever be appointed again.
+  await appoint(n, old);
+  n.bridge = old;
+  await assert.rejects(n.mintTransfer(id), /already in use/);
+  assert.equal(await n.balance(n.bob), 100n * UNIT);
+});
+
+test('what the old bridge minted is not inherited', async () => {
+  const burnReceipt = receipt();
+  const { n, transfer } = await replaced({ size: 1, quorum: 1, before: ({ n, id }) => n.mintTransfer(id, { burnReceipt }) });
+  await assert.rejects(n.mintInherited(transfer), /already in use/);
+  // Nor is its burn, under another transfer ID.
+  await assert.rejects(n.mintInherited({ ...transfer, nonce: transfer.nonce + 1n }, { burnReceipt }), /already in use/);
+  assert.equal(await n.balance(n.bob), 100n * UNIT);
+});
+
+test('a bridge inherits only transfers for the bridge it replaced', async () => {
+  const { n, next, transfer } = await replaced();
+  // Each of these is attested by both groups, under its own ID; only the route stands in the way.
+  const other = p.evmParty('0x3333333333333333333333333333333333333333');
+  for (const route of [
+    { sourceBridge: there, destinationBridge: next.party }, { sourceBridge: there }, { destinationBridge: next.party }, { destinationBridge: x.partyOf(n.stranger) },
+    { sourceBridge: other }, { sourceToken: other }, { destinationToken: x.partyOf(n.stranger) }, { sourceChainId: 10n }, { destinationChainId: p.CHAIN_IDS.solana.mainnet },
+  ]) await assert.rejects(n.mintInherited({ ...transfer, ...route }), /InvalidCertificate/, JSON.stringify(route, (_, v) => (typeof v === 'bigint' ? String(v) : v)));
+  // Nothing is minted to the bridge or the token, where it would be lost.
+  for (const recipient of [next.party, x.partyOf(n.mint)]) await assert.rejects(n.mintInherited({ ...transfer, recipient }), /InvalidRecipient/);
+  for (const field of [{ amount: 0n }, { minimumRecipientAmount: 100n * UNIT + 1n }, { hashlock: x.NOBODY }, { burnBefore: transfer.refundAfter }, { depositor: x.partyOf(n.alice) }]) {
+    await assert.rejects(n.mintInherited({ ...transfer, ...field }), /InvalidTransfer/);
+  }
+  assert.equal(await n.balance(n.bob), 0n);
+  // The transfer itself is fine.
+  await n.mintInherited(transfer);
+  assert.equal(await n.balance(n.bob), 100n * UNIT);
+});
+
+test('a bridge that replaces none, or is not paired, inherits nothing', async () => {
+  const n = await start({ size: 1, quorum: 1 });
+  const transfer = n.incoming(100n * UNIT, late(n));
+  assert.deepEqual([n.state().predecessor, n.state().predecessorCounterpart], [x.NOBODY, x.NOBODY]);
+  await assert.rejects(n.mintInherited(transfer), /InvalidTransfer/);
+  // Not even a transfer that names no bridges at all, as this bridge's empty predecessor would read.
+  await assert.rejects(n.mintInherited({ ...transfer, sourceBridge: x.NOBODY, destinationBridge: x.NOBODY }), /InvalidTransfer/);
+
+  n.bridge = await successor(n, 2);
+  await assert.rejects(n.mintInherited(transfer), /NotPaired/);
+  assert.equal(n.data(await x.tokenAccountOf(n.mint, n.bob)), null);
+});
+
+test('inheriting needs both groups of the new bridge', async () => {
+  const { n, old, next, transfer } = await replaced({ size: 2, quorum: 2 });
+  await assert.rejects(n.mintInherited(transfer, { b: 0 }), /InvalidCertificate/);
+  await assert.rejects(n.mintInherited(transfer, { a: 0 }), /InvalidCertificate/);
+  await assert.rejects(n.mintInherited(transfer, { a: 1 }), /InvalidCertificate/);
+  // What validators signed for the old bridge is for the old bridge.
+  const burnReceipt = receipt();
+  n.bridge = old;
+  const certificate = await n.certify('BURN_FINALIZED', p.transferId(transfer), p.evidenceHash(burnReceipt, 5n * UNIT), 2, 2);
+  n.bridge = next;
+  await assert.rejects(n.mintInherited(transfer, { burnReceipt, certificate }), /ConstraintHasOne/);
+  // Nor does another stage do, or other evidence.
+  await assert.rejects(n.mintInherited(transfer, { attested: { stage: 'REFUND_FINALIZED' } }), /InvalidCertificate/);
+  await assert.rejects(n.mintInherited(transfer, { attested: { evidence: p.evidenceHash(receipt(), 5n * UNIT) } }), /InvalidCertificate/);
+  assert.equal(await n.balance(n.bob), 0n);
+});
+
+test('the pause, the limit and the fee hold for inherited transfers', async () => {
+  const { n, transfer } = await replaced();
+  const { admin, mint } = n;
+  await n.send(await x.controller.pause({ caller: admin, mint }));
+  await assert.rejects(n.mintInherited(transfer), /BridgePaused/);
+  await n.send(await x.controller.unpause({ admin, mint }));
+  await n.send(await x.controller.lowerMaxBridgeMint({ admin, mint, limit: 100n * UNIT - 1n }));
+  await assert.rejects(n.mintInherited(transfer), /AmountAboveLimit/);
+  const limit = proposals.maxBridgeMint(100n * UNIT);
+  await n.send(await x.controller.propose({ admin, mint, proposal: limit }));
+  n.wait(2n * DAY);
+  await n.send(await x.controller.activate({ caller: n.stranger, mint, proposal: limit, payer: admin }));
+  await n.send(await x.controller.setBridgeFee({ admin, mint, feeBps: 100, treasury: n.treasury }));
+  await assert.rejects(n.mintInherited(transfer), /TreasuryRequired/);
+  await assert.rejects(n.mintInherited({ ...transfer, minimumRecipientAmount: 100n * UNIT }, { treasury: n.treasury }), /MinimumNotMet/);
+  await n.mintInherited(transfer, { treasury: n.treasury });
+  assert.deepEqual([await n.balance(n.bob), await n.balance(n.treasury)], [99n * UNIT, UNIT]);
+});
+
+test('what is locked in the old bridge is refunded', async () => {
+  let locked;
+  const { n, old } = await replaced({ size: 1, quorum: 1, before: async ({ n }) => {
+    locked = [await n.lock(40n * UNIT, late(n)), await n.lock(UNIT, late(n))];
+    await n.process(locked[0]);
+  } });
+  n.bridge = old;
+  await assert.rejects(n.burn(locked[0]), /NotBridge/);
+  n.wait(7n * DAY);
+  await n.refund(locked[1]);
+  await assert.rejects(n.refund(locked[0]), /InvalidDeadline/);
+  n.wait(DAY);
+  await n.refund(locked[0]);
+  assert.equal(await n.balance(n.alice), 1_000n * UNIT);
+  assert.equal(n.state().totalLocked, 0n);
+});
+
+test('a bridge is created with both parts of a predecessor or neither', async () => {
+  const n = await start({ size: 1, quorum: 1 });
+  const old = n.bridge.party;
+  const itself = (await x.Bridge.at(n.mint, n.deployer, 2)).party;
+  for (const predecessor of [
+    { bridge: old }, { counterpart: remote.bridge }, { bridge: itself, counterpart: remote.bridge }, { bridge: x.partyOf(n.mint), counterpart: remote.bridge },
+  ]) await assert.rejects(successor(n, 2, predecessor), /InvalidConfiguration/);
+  n.bridge = await successor(n, 2);
+  assert.deepEqual([n.state().predecessor, n.state().predecessorCounterpart, n.state().totalInherited], [old, remote.bridge, 0n]);
+});
+
 test('a bridge is set up with sound settings and paired once', async () => {
   const n = await start({ size: 1, quorum: 1 });
   const [[a], [b]] = [wallets(1), wallets(1)];

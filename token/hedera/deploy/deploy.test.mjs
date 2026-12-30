@@ -16,6 +16,7 @@ const ADMIN = `0x${'ad'.repeat(20)}`;
 const V = (n) => `0x${String(n).repeat(40)}`;
 const BRIDGE = ['bridge', 'local', '--admin', ADMIN, '--remote-chain', '1', '--validators-a', `${V(1)},${V(2)},${V(3)}`,
   '--quorum-a', '2', '--validators-b', `${V(4)},${V(5)}`, '--quorum-b', '2'];
+const PARTY = (address) => `0x${address.slice(2).padStart(64, '0')}`;
 const contractKey = (hex) => ({ _type: 'ProtobufEncoded', key: hex });
 const CONTROLLER_KEY = contractKey('0a0318e907'); // contract 0.0.1001
 const goodToken = () => ({
@@ -62,12 +63,18 @@ test('refuses unsafe or unclear input', () => {
   assert.equal(readOptions(controller).genesisUnits, 10_000_000_000_000n);
   assert.equal(readOptions([...controller, '--genesis', '0']).genesisUnits, 0n);
   const replace = (from, to) => BRIDGE.map((value) => (value === from ? to : value));
-  readOptions(BRIDGE);
+  assert.match(readOptions(BRIDGE).predecessor, /^0x0{64}$/);
+  assert.equal(readOptions([...BRIDGE, '--predecessor', PARTY(V(8)), '--predecessor-counterpart', `0x${'9'.repeat(64)}`]).predecessor,
+    PARTY(V(8)));
   for (const argv of [[], ['controller'], ['controller', 'testnet'], ['controller', 'toString', '--admin', ADMIN],
     ['controller', 'testnet', '--admin', V(0)], [...controller, '--genesis', '2000000001'], [...controller, '--genesis', '1.5'],
     [...controller, '--broadcast'], [...controller, '--broadcast', '--account', '../key'],
     [...controller, '--check', V(1), '--broadcast', '--account', 'a'], [...controller, '--private-key', 'x'],
-    replace('1', '298'), replace(`${V(4)},${V(5)}`, `${V(4)},${V(1)}`), BRIDGE.slice(0, -2), [...BRIDGE.slice(0, -1), '3']]) {
+    replace('1', '298'), replace(`${V(4)},${V(5)}`, `${V(4)},${V(1)}`), BRIDGE.slice(0, -2), [...BRIDGE.slice(0, -1), '3'],
+    [...BRIDGE, '--predecessor', PARTY(V(8))], [...BRIDGE, '--predecessor-counterpart', PARTY(V(9))],
+    [...BRIDGE, '--predecessor', V(8), '--predecessor-counterpart', PARTY(V(9))],
+    [...BRIDGE, '--predecessor', PARTY(V(0)), '--predecessor-counterpart', PARTY(V(9))],
+    [...BRIDGE, '--predecessor', `0x${'8'.repeat(64)}`, '--predecessor-counterpart', PARTY(V(9))]]) {
     assert.throws(() => readOptions(argv), undefined, argv.join(' '));
   }
 });
@@ -184,6 +191,18 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
   const swapped = BRIDGE.map((value) => (value === `${V(4)},${V(5)}` ? `${V(4)},${V(6)}` : value));
   expect(await run(...swapped, '--check', bridge), 1, /FAIL validator groups/);
   expect(await run(...BRIDGE, '--controller', bridge, '--replace'), 1, /FAIL only the controller can change the supply/);
+
+  // A bridge that replaces the first one.
+  const replacing = [...BRIDGE, '--predecessor', PARTY(bridge), '--predecessor-counterpart', PARTY(V(9))];
+  expect(await run(...replacing, '--check', bridge), 1, /FAIL bridge replaces the intended one/);
+  expect(await run(...replacing, ...sign), 1, /already has a bridge/);
+  expect(await run(...replacing, ...sign, '--replace'), 0, /replaces .*, permanent[^]*ok {3}bridge replaces the intended one/);
+  const second = saved().bridge.address;
+  state.bridge = second;
+  assert.notEqual(second, bridge);
+  expect(await run(...replacing, '--check', second), 0, /ok {3}bridge replaces the intended one/);
+  assert.equal(saved().bridge.predecessor, PARTY(bridge).toLowerCase());
+  expect(await run(...BRIDGE, '--check', second), 1, /FAIL bridge replaces no other/);
 
   // Someone holding a key to the controller could delete it, and minting with it.
   state.controllerKey = { _type: 'ED25519', key: 'ab'.repeat(32) };

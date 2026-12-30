@@ -83,3 +83,26 @@ Then the administrator:
 3. Proposes the other chain and the bridge (`Chain`, `BridgeMinter`) on the controller. On the other chain's token, proposes
    this chain with type 2 and its bridge.
 4. Two days later, activates all four and pairs both bridges. Pairing is permanent; check the addresses first.
+
+## Replacing the bridge
+
+A bridge is paired for good, here and on the other chain, so a new bridge here comes with a new bridge there. The
+controller's rules are the same as the EVM token's: one bridge can mint, and a bridge that is replaced can no longer
+mint or burn from that moment. What was on its way to it is finished by the new bridge, which is deployed knowing the
+one it replaces.
+
+1. Have the validators stop signing `LOCK_FINALIZED` for the old bridge, here and on the other chain, so that nothing
+   new sets out for it.
+2. In `deploy/deployments.json`, rename the entry `bridge` to `previousBridge`. Then deploy the new bridge with
+   `deploy.mjs bridge`, which shows what it replaces, and pair it with the new bridge on the other chain.
+3. On the controller, propose the new bridge as `BridgeMinter` and activate it two days later.
+4. A transfer that was burned on the other chain for the old bridge is minted by the new one with `mint_inherited`,
+   once both groups of the new bridge's validators sign `BURN_FINALIZED` for it under the new bridge's domain. Its ID
+   is still the old one, and the controller mints an ID once, so neither bridge can mint it twice.
+5. What is locked in the old bridge for the other chain can no longer be burned and is refunded after its deadline.
+
+The old bridge and its validators have no power left after step 3. A new bridge inherits only from the one bridge it
+replaces, so let everything that was on its way to an earlier one arrive before replacing a bridge a second time.
+
+Validators of the new bridge must check such a burn on the old bridge of the other chain. `mint_inherited` reads no
+registration, so the recipient's trustline is checked only by the mint itself, which can be repeated once it is there.

@@ -53,6 +53,10 @@ contract DeployInterledgerBridge is Script {
         address token;
         uint256 remoteChainId;
         InterledgerBridge.ValidatorConfig validators;
+        // The bridge on this chain that the new one replaces and the remote bridge that one was paired
+        // with, both as parties; zero when it replaces none.
+        bytes32 predecessor;
+        bytes32 predecessorCounterpart;
     }
 
     // ---------------------------------------------------------------------
@@ -85,6 +89,11 @@ contract DeployInterledgerBridge is Script {
         if (cfg.validators.groupA.length == 0 || cfg.validators.groupB.length == 0) {
             revert ValidatorsRequired();
         }
+
+        // Only when this bridge replaces another one to the same chain. The new bridge then mints what
+        // was burned on the paired chain for the old one; see `mintInherited`.
+        cfg.predecessor = vm.envOr("BRIDGE_PREDECESSOR", bytes32(0));
+        cfg.predecessorCounterpart = vm.envOr("BRIDGE_PREDECESSOR_COUNTERPART", bytes32(0));
     }
 
     // ---------------------------------------------------------------------
@@ -94,7 +103,10 @@ contract DeployInterledgerBridge is Script {
     /// @notice Creation code for a configuration, constructor arguments included.
     function initCode(Config memory cfg) public pure returns (bytes memory) {
         return abi.encodePacked(
-            type(InterledgerBridge).creationCode, abi.encode(cfg.admin, cfg.token, cfg.remoteChainId, cfg.validators)
+            type(InterledgerBridge).creationCode,
+            abi.encode(
+                cfg.admin, cfg.token, cfg.remoteChainId, cfg.validators, cfg.predecessor, cfg.predecessorCounterpart
+            )
         );
     }
 
@@ -141,7 +153,9 @@ contract DeployInterledgerBridge is Script {
         }
 
         vm.startBroadcast();
-        bridge = new InterledgerBridge{salt: cfg.salt}(cfg.admin, cfg.token, cfg.remoteChainId, cfg.validators);
+        bridge = new InterledgerBridge{salt: cfg.salt}(
+            cfg.admin, cfg.token, cfg.remoteChainId, cfg.validators, cfg.predecessor, cfg.predecessorCounterpart
+        );
         vm.stopBroadcast();
 
         if (address(bridge) != predicted) revert AddressMismatch(predicted, address(bridge));
@@ -158,6 +172,8 @@ contract DeployInterledgerBridge is Script {
         console.log("groupB size      ", cfg.validators.groupB.length);
         console.log("quorumA          ", cfg.validators.quorumA);
         console.log("quorumB          ", cfg.validators.quorumB);
+        console.log("replaces         ");
+        console.logBytes32(cfg.predecessor);
         console.log("initCodeHash     ");
         console.logBytes32(keccak256(initCode(cfg)));
         console.log("predicted address", predicted);

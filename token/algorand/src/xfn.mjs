@@ -36,6 +36,12 @@ const receiptValue = (r) => ({
   transactionReference: getBytes(r.transactionReference), index: BigInt(r.index), blockNumber: BigInt(r.blockNumber),
   blockHash: getBytes(r.blockHash),
 });
+/** The eight fields of a transfer that the bridge is given. It fills in the chains, bridges and tokens itself. */
+const transferValue = (t) => ({
+  nonce: getBytes(toBeHex(t.nonce, 32)), depositor: getBytes(t.depositor), recipient: getBytes(t.recipient), amount: BigInt(t.amount),
+  minimum_recipient_amount: BigInt(t.minimumRecipientAmount), hashlock: getBytes(t.hashlock), refund_after: BigInt(t.refundAfter),
+  burn_before: BigInt(t.burnBefore),
+});
 const snake = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`), v]));
 
 export class Xfn {
@@ -109,24 +115,44 @@ export class Xfn {
   async register({ sender, transfer, lockReceipt, certificate }) {
     await this.checkIncoming(transfer);
     const result = await this.call(this.bridge, 'register', sender, [
-      await this.#pay(sender, STORAGE.register),
-      {
-        nonce: getBytes(toBeHex(transfer.nonce, 32)), depositor: getBytes(transfer.depositor), recipient: getBytes(transfer.recipient),
-        amount: BigInt(transfer.amount), minimum_recipient_amount: BigInt(transfer.minimumRecipientAmount),
-        hashlock: getBytes(transfer.hashlock), refund_after: BigInt(transfer.refundAfter), burn_before: BigInt(transfer.burnBefore),
-      },
-      snake(receiptValue(lockReceipt)), certificate,
+      await this.#pay(sender, STORAGE.register), transferValue(transfer), snake(receiptValue(lockReceipt)), certificate,
     ]);
     return { ...result, id: hex(result.return) };
   }
 
   /** A call may name 8 accounts, assets, applications and boxes, and minting uses more. The call before it lends its own 8. */
-  async mint({ sender, id, burnReceipt, supplyAfterBurn, certificate }) {
-    const args = [await this.#pay(sender, STORAGE.mint), getBytes(id), snake(receiptValue(burnReceipt)), BigInt(supplyAfterBurn), certificate];
+  async #mint(sender, method, args) {
     return this.algorand.newGroup()
       .addAppCallMethodCall(await this.bridge.params.call({ method: 'party', sender, args: [], maxFee: microAlgos(1_000) }))
-      .addAppCallMethodCall(await this.bridge.params.call({ method: 'mint', sender, args, maxFee: MAX_FEE }))
+      .addAppCallMethodCall(await this.bridge.params.call({ method, sender, args, maxFee: MAX_FEE }))
       .send({ coverAppCallInnerTransactionFees: true, populateAppCallResources: true, suppressLog: true });
+  }
+
+  async mint({ sender, id, burnReceipt, supplyAfterBurn, certificate }) {
+    return this.#mint(sender, 'mint', [await this.#pay(sender, STORAGE.mint), getBytes(id), snake(receiptValue(burnReceipt)), BigInt(supplyAfterBurn), certificate]);
+  }
+
+  /** Refuse early, with a reason, a transfer that was not on its way to the bridge this one replaced. */
+  async checkInherited(transfer) {
+    const state = await this.route();
+    const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+    if (!state.predecessor) throw new Error('This bridge replaces no other bridge');
+    if (BigInt(transfer.sourceChainId) !== state.counterpartChainId || !same(transfer.sourceBridge, state.predecessorCounterpart)
+      || !same(transfer.sourceToken, state.counterpartToken) || BigInt(transfer.destinationChainId) !== state.localChainId
+      || !same(transfer.destinationBridge, state.predecessor) || !same(transfer.destinationToken, state.token)) {
+      throw new Error('This transfer was not on its way to the bridge that this one replaced');
+    }
+  }
+
+  /**
+   * Mint a transfer that was burned on the other chain for the bridge this one replaced. `transfer` is the whole
+   * transfer as it was locked there, and the certificate is by both groups of this bridge, for the transfer's own ID.
+   */
+  async mintInherited({ sender, transfer, burnReceipt, supplyAfterBurn, certificate }) {
+    await this.checkInherited(transfer);
+    return this.#mint(sender, 'mint_inherited', [
+      await this.#pay(sender, STORAGE.mint), transferValue(transfer), snake(receiptValue(burnReceipt)), BigInt(supplyAfterBurn), certificate,
+    ]);
   }
 
   cancelRegistration({ sender, id, refundReceipt, certificate }) {
@@ -135,13 +161,18 @@ export class Xfn {
 
   // ---------------------------------------------------------------- what validators read and sign
 
-  /** Both ends of the route, as they are named in transfers. */
+  /**
+   * Both ends of the route, as they are named in transfers. `predecessor` is the bridge here that this one replaces and
+   * `predecessorCounterpart` the bridge that one was paired with; both are null for a bridge that replaces none.
+   */
   async route() {
     const s = await this.bridge.state.global.getAll();
+    const replaced = (party) => (/^0x0+$/.test(hex(party)) ? null : hex(party));
     return {
       localChainId: BigInt(s.local_chain_id), bridge: partyOf(this.bridge.appAddress), token: assetParty(BigInt(s.xfn)),
       counterpartChainId: BigInt(s.counterpart_chain_id), counterpartBridge: hex(s.counterpart_bridge),
       counterpartToken: hex(s.counterpart_token), epoch: BigInt(s.epoch),
+      predecessor: replaced(s.predecessor), predecessorCounterpart: replaced(s.predecessor_counterpart),
     };
   }
 

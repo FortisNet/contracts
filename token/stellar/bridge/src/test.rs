@@ -2,10 +2,14 @@ extern crate std;
 use super::*;
 use k256::ecdsa::SigningKey;
 use protocol::EVM;
-use soroban_sdk::{testutils::Ledger as _, Bytes};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    Bytes,
+};
 use std::vec::Vec as List;
 use xfn_controller::{
-    Controller, ControllerClient as Governance, Proposal as ControllerProposal, Slot as ControllerSlot,
+    Controller, ControllerClient as Governance, Error as ControllerError, Proposal as ControllerProposal,
+    Slot as ControllerSlot,
 };
 use xfn_testkit::{account, asset, Asset};
 
@@ -57,7 +61,7 @@ impl World {
         controller.mint_genesis();
         let bridge = BridgeClient::new(
             &env,
-            &env.register(Bridge, (&admin, &controller.address, LOCAL, REMOTE, validators(&env))),
+            &env.register(Bridge, (&admin, &controller.address, LOCAL, REMOTE, validators(&env), None::<Predecessor>)),
         );
         controller.propose(&ControllerProposal::Chain(REMOTE, EVM));
         controller.propose(&ControllerProposal::BridgeMinter(bridge.address.clone()));
@@ -112,9 +116,24 @@ impl World {
         epoch: u64,
         valid_until: u64,
     ) -> Certificate {
+        self.sign_for(&self.bridge.party(), stage, id, evidence, a, b, epoch, valid_until)
+    }
+
+    /// For the bridge named `party`, by the same validators.
+    #[allow(clippy::too_many_arguments)]
+    fn sign_for(
+        &self,
+        party: &BytesN<32>,
+        stage: Stage,
+        id: &BytesN<32>,
+        evidence: &BytesN<32>,
+        a: &[u8],
+        b: &[u8],
+        epoch: u64,
+        valid_until: u64,
+    ) -> Certificate {
         let env = &self.env;
-        let digest =
-            attestation_digest(env, LOCAL, &self.bridge.party(), stage, id, evidence, epoch, valid_until).to_array();
+        let digest = attestation_digest(env, LOCAL, party, stage, id, evidence, epoch, valid_until).to_array();
         let signatures = |name: char, members: &[u8]| {
             let mut keys: List<_> = members.iter().map(|n| key(name, *n)).collect();
             keys.sort_by_key(|k| address_of(env, k).to_array());
@@ -192,6 +211,57 @@ impl World {
         let evidence = self.burn_evidence(burn);
         let certificate = self.sign(Stage::BurnFinalized, &id, &evidence_hash(&self.env, &evidence), a, b);
         flat(self.bridge.try_mint(transfer, &evidence, &certificate))
+    }
+
+    /// A new bridge that knows `self.bridge` as the one it replaces. Not paired and not appointed.
+    fn successor(&self) -> BridgeClient<'static> {
+        let replaced = Predecessor { bridge: self.bridge.party(), counterpart: self.evm(0xb1) };
+        let arguments = (&self.admin, &self.controller.address, LOCAL, REMOTE, validators(&self.env), Some(replaced));
+        BridgeClient::new(&self.env, &self.env.register(Bridge, arguments))
+    }
+
+    /// Replaces `self.bridge` two days from now: the new bridge is paired with a new one on the other chain and
+    /// appointed.
+    fn replace(&self) -> BridgeClient<'static> {
+        self.env.mock_all_auths();
+        let next = self.successor();
+        next.set_counterpart(&self.evm(0xb2), &self.evm(0x70));
+        self.controller.propose(&ControllerProposal::BridgeMinter(next.address.clone()));
+        self.wait(2 * DAY);
+        self.controller.activate(&ControllerSlot::BridgeMinter);
+        self.env.set_auths(&[]);
+        next
+    }
+
+    /// Both groups of `bridge` attest burn `burn` of `transfer`, as it is.
+    fn attested(&self, bridge: &BridgeClient, transfer: &Transfer, burn: u8) -> (BurnEvidence, Certificate) {
+        let (id, evidence) = (transfer_id(&self.env, transfer), self.burn_evidence(burn));
+        let (hash, both, until) = (evidence_hash(&self.env, &evidence), [1, 2], self.now() + HOUR);
+        let certificate = self.sign_for(
+            &bridge.party(),
+            Stage::BurnFinalized,
+            &id,
+            &hash,
+            &both,
+            &both,
+            bridge.config().epoch,
+            until,
+        );
+        (evidence, certificate)
+    }
+
+    fn inherit(&self, bridge: &BridgeClient, transfer: &Transfer, burn: u8) -> Result<(), Error> {
+        let (evidence, certificate) = self.attested(bridge, transfer, burn);
+        flat(bridge.try_mint_inherited(transfer, &evidence, &certificate))
+    }
+
+    /// Why the controller refuses an inherited mint that the bridge lets through. Its error arrives as it is.
+    fn refused(&self, bridge: &BridgeClient, transfer: &Transfer, burn: u8) -> ControllerError {
+        let (evidence, certificate) = self.attested(bridge, transfer, burn);
+        match bridge.try_mint_inherited(transfer, &evidence, &certificate) {
+            Err(Ok(error)) => ControllerError::try_from(error).unwrap(),
+            other => panic!("{other:?}"),
+        }
     }
 }
 
@@ -511,4 +581,258 @@ fn recovers_only_what_is_not_escrow() {
     w.bridge.recover_excess(&w.alice);
     assert_eq!(w.balance(&w.bridge.address), 100 * XFN);
     assert_eq!(w.balance(&w.alice), 900 * XFN);
+}
+
+// ---------------------------------------------------------------- replacing the bridge
+// The controller lets one bridge mint, so the old one cannot finish a transfer that is under way. The new bridge,
+// made to know the one it replaces, does.
+
+#[test]
+fn the_old_bridge_cannot_mint_once_replaced() {
+    let w = World::new();
+    let bob = w.asset.holder(&w.env, 3);
+    let transfer = w.incoming(&bob, 0);
+    let id = w.register(&transfer).unwrap();
+    w.replace();
+    let (evidence, certificate) = w.attested(&w.bridge, &transfer, 9);
+    assert!(w.bridge.try_mint(&transfer, &evidence, &certificate).is_err());
+    assert_eq!(w.bridge.registry(&id), Some(RegistryStatus::AwaitingBurn));
+    assert_eq!((w.balance(&bob), w.controller.supply()), (0, GENESIS));
+}
+
+#[test]
+fn the_new_bridge_mints_what_was_burned_for_the_old_one() {
+    let w = World::new();
+    let (bob, treasury) = (w.asset.holder(&w.env, 3), w.asset.holder(&w.env, 4));
+    w.controller.set_bridge_fee(&200, &Some(treasury.clone()));
+    let transfer = w.incoming(&bob, 0);
+    let id = w.register(&transfer).unwrap();
+    let next = w.replace();
+    assert_eq!(next.predecessor(), Some(Predecessor { bridge: w.bridge.party(), counterpart: w.evm(0xb1) }));
+    // Nobody has to authorize anything, and the old bridge's registration plays no part.
+    w.inherit(&next, &transfer, 9).unwrap();
+    assert_eq!((w.balance(&bob), w.balance(&treasury)), (98 * XFN, 2 * XFN));
+    assert_eq!(w.controller.supply(), GENESIS + 100 * XFN);
+    assert_eq!(w.controller.mint_record(&id).unwrap().recipient, bob);
+    let config = next.config();
+    assert_eq!((config.total_inherited, config.total_minted), (100 * XFN, 0));
+    assert_eq!((next.registry(&id), w.bridge.registry(&id)), (None, Some(RegistryStatus::AwaitingBurn)));
+}
+
+#[test]
+fn an_inherited_transfer_is_minted_once() {
+    let w = World::new();
+    let bob = w.asset.holder(&w.env, 3);
+    let (transfer, other) = (w.incoming(&bob, 0), w.incoming(&bob, 1));
+    let next = w.replace();
+    w.inherit(&next, &transfer, 9).unwrap();
+    // Neither again, nor with another burn, nor another transfer with the same burn.
+    assert_eq!(w.refused(&next, &transfer, 9), ControllerError::TransferAlreadyMinted);
+    assert_eq!(w.refused(&next, &transfer, 10), ControllerError::TransferAlreadyMinted);
+    assert_eq!(w.refused(&next, &other, 9), ControllerError::SourceBurnAlreadyMinted);
+    assert_eq!((w.balance(&bob), next.config().total_inherited), (100 * XFN, 100 * XFN));
+    w.inherit(&next, &other, 10).unwrap();
+    assert_eq!(w.controller.supply(), GENESIS + 200 * XFN);
+}
+
+#[test]
+fn what_the_old_bridge_minted_is_not_inherited() {
+    let w = World::new();
+    let bob = w.asset.holder(&w.env, 3);
+    let transfer = w.incoming(&bob, 0);
+    w.register(&transfer).unwrap();
+    w.mint(&transfer, 9, &[1, 2], &[1, 2]).unwrap();
+    let next = w.replace();
+    assert_eq!(w.refused(&next, &transfer, 9), ControllerError::TransferAlreadyMinted);
+    assert_eq!(w.refused(&next, &transfer, 10), ControllerError::TransferAlreadyMinted);
+    assert_eq!((w.balance(&bob), w.controller.supply()), (100 * XFN, GENESIS + 100 * XFN));
+}
+
+#[test]
+fn inherits_only_transfers_for_the_bridge_it_replaced() {
+    let w = World::new();
+    let bob = w.asset.holder(&w.env, 3);
+    let good = w.incoming(&bob, 0);
+    let next = w.replace();
+    let (old, new, there, x) = (w.bridge.party(), next.party(), w.evm(0xb2), w.evm(0xcc));
+    // Each of these is attested by both groups; only the transfer itself stands in the way.
+    let changes: [&dyn Fn(&mut Transfer); 19] = [
+        // Its own transfers, those of the new pair, and those for another bridge.
+        &|t| (t.source_bridge, t.destination_bridge) = (there.clone(), new.clone()),
+        &|t| t.source_bridge = there.clone(),
+        &|t| t.destination_bridge = new.clone(),
+        &|t| t.source_bridge = x.clone(),
+        &|t| t.destination_bridge = x.clone(),
+        &|t| (t.source_bridge, t.destination_bridge) = (old.clone(), w.evm(0xb1)),
+        &|t| t.source_chain_id = 2,
+        &|t| t.source_token = x.clone(),
+        &|t| t.destination_chain_id = 2,
+        &|t| t.destination_token = x.clone(),
+        &|t| t.depositor = t.recipient.clone(),
+        &|t| t.recipient = w.evm(0),
+        &|t| t.recipient = new.clone(),
+        &|t| t.recipient = t.destination_token.clone(),
+        &|t| t.amount = 0,
+        &|t| t.amount = MAX_SUPPLY + 1,
+        &|t| t.minimum_recipient_amount = t.amount + 1,
+        &|t| t.hashlock = w.evm(0),
+        &|t| t.burn_before = t.refund_after,
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut transfer = good.clone();
+        change(&mut transfer);
+        assert_eq!(w.inherit(&next, &transfer, 9), Err(Error::InvalidTransfer), "change {i}");
+    }
+    let (mut evidence, certificate) = w.attested(&next, &good, 9);
+    evidence.receipt.block_number = 0;
+    assert_eq!(flat(next.try_mint_inherited(&good, &evidence, &certificate)), Err(Error::InvalidReceipt));
+    assert_eq!(w.controller.supply(), GENESIS);
+    // The transfer itself is fine, also long after its deadlines.
+    w.wait(10 * DAY);
+    w.inherit(&next, &good, 9).unwrap();
+    // And the new bridge's own transfers go the ordinary way only.
+    let mut own = good.clone();
+    (own.source_bridge, own.destination_bridge) = (there.clone(), new.clone());
+    assert_eq!(w.inherit(&next, &own, 10), Err(Error::InvalidTransfer));
+}
+
+#[test]
+fn a_bridge_that_replaces_none_inherits_nothing() {
+    let w = World::new();
+    let transfer = w.incoming(&w.asset.holder(&w.env, 3), 0);
+    assert_eq!(w.bridge.predecessor(), None);
+    assert_eq!(w.inherit(&w.bridge, &transfer, 9), Err(Error::InvalidTransfer));
+    assert_eq!(w.controller.supply(), GENESIS);
+}
+
+#[test]
+fn an_unpaired_bridge_inherits_nothing() {
+    let w = World::new();
+    let transfer = w.incoming(&w.asset.holder(&w.env, 3), 0);
+    let unpaired = w.successor();
+    assert_eq!(w.inherit(&unpaired, &transfer, 9), Err(Error::NotPaired));
+}
+
+#[test]
+fn inheriting_needs_both_groups_of_the_new_bridge() {
+    let w = World::new();
+    let transfer = w.incoming(&w.asset.holder(&w.env, 3), 0);
+    let next = w.replace();
+    let (id, evidence) = (transfer_id(&w.env, &transfer), w.burn_evidence(9));
+    let (hash, here, until) = (evidence_hash(&w.env, &evidence), next.party(), w.now() + HOUR);
+    let inherit = |c: &Certificate| flat(next.try_mint_inherited(&transfer, &evidence, c)).unwrap_err();
+    let sign = |party: &BytesN<32>, stage: Stage, hash: &BytesN<32>, a: &[u8], b: &[u8]| {
+        w.sign_for(party, stage, &id, hash, a, b, 1, until)
+    };
+    for (a, b) in [(&[1, 2][..], &[][..]), (&[], &[1, 2]), (&[1, 2], &[1]), (&[1], &[1, 2])] {
+        assert_eq!(inherit(&sign(&here, Stage::BurnFinalized, &hash, a, b)), Error::InvalidCertificate);
+    }
+    assert_eq!(inherit(&sign(&here, Stage::BurnFinalized, &hash, &[1, 9], &[1, 2])), Error::InvalidSignature);
+    // What the validators signed for the old bridge is for the old bridge.
+    let old = w.bridge.party();
+    assert_eq!(inherit(&sign(&old, Stage::BurnFinalized, &hash, &[1, 2], &[1, 2])), Error::InvalidSignature);
+    // Nor does another step do, or other evidence, or another transfer's certificate.
+    assert_eq!(inherit(&sign(&here, Stage::RefundFinalized, &hash, &[1, 2], &[1, 2])), Error::InvalidSignature);
+    assert_eq!(inherit(&sign(&here, Stage::LockFinalized, &hash, &[1, 2], &[1, 2])), Error::InvalidSignature);
+    let other = evidence_hash(&w.env, &w.burn_evidence(10));
+    assert_eq!(inherit(&sign(&here, Stage::BurnFinalized, &other, &[1, 2], &[1, 2])), Error::InvalidSignature);
+    let (_, another) = w.attested(&next, &w.incoming(&w.asset.holder(&w.env, 4), 1), 9);
+    assert_eq!(inherit(&another), Error::InvalidSignature);
+    // An old set of validators and an expired certificate.
+    let both = [1, 2];
+    let stale = w.sign_for(&here, Stage::BurnFinalized, &id, &hash, &both, &both, 2, until);
+    assert_eq!(inherit(&stale), Error::InvalidCertificate);
+    let expired = w.sign_for(&here, Stage::BurnFinalized, &id, &hash, &both, &both, 1, w.now() - 1);
+    assert_eq!(inherit(&expired), Error::InvalidCertificate);
+    assert_eq!((w.controller.supply(), next.config().total_inherited), (GENESIS, 0));
+    inherit_ok(&w, &next, &transfer);
+}
+
+fn inherit_ok(w: &World, bridge: &BridgeClient, transfer: &Transfer) {
+    w.inherit(bridge, transfer, 9).unwrap();
+    assert_eq!(bridge.config().total_inherited, transfer.amount);
+}
+
+#[test]
+fn the_pause_and_the_limit_hold_for_inherited_transfers() {
+    let w = World::new();
+    let bob = w.asset.holder(&w.env, 3);
+    let transfer = w.incoming(&bob, 0);
+    let next = w.replace();
+    let governed = |change: &dyn Fn()| {
+        w.env.mock_all_auths();
+        change();
+        w.env.set_auths(&[]);
+    };
+    governed(&|| w.controller.pause(&w.admin));
+    assert_eq!(w.refused(&next, &transfer, 9), ControllerError::BridgePaused);
+    governed(&|| w.controller.unpause());
+    governed(&|| w.controller.lower_max_bridge_mint(&(99 * XFN)));
+    assert_eq!(w.refused(&next, &transfer, 9), ControllerError::AmountAboveLimit);
+    assert_eq!((w.balance(&bob), next.config().total_inherited), (0, 0));
+
+    let mut small = w.incoming(&bob, 1);
+    small.amount = 99 * XFN;
+    w.inherit(&next, &small, 9).unwrap();
+    assert_eq!(w.balance(&bob), 99 * XFN);
+    // A new bridge that was not appointed mints nothing.
+    governed(&|| w.controller.clear_bridge_minter());
+    assert_eq!(w.refused(&next, &w.incoming(&bob, 2), 10), ControllerError::NoBridgeMinter);
+}
+
+#[test]
+fn what_is_locked_in_the_old_bridge_is_refunded() {
+    let w = World::new();
+    let next = w.successor();
+    next.set_counterpart(&w.evm(0xb2), &w.evm(0x70));
+    w.controller.propose(&ControllerProposal::BridgeMinter(next.address.clone()));
+    w.wait(2 * DAY);
+    let (locked, processing) = (w.lock(100 * XFN), w.processing(50 * XFN));
+    w.controller.activate(&ControllerSlot::BridgeMinter);
+    w.env.set_auths(&[]);
+
+    // It can no longer be burned.
+    let evidence = receipt_hash(&w.env, &w.receipt(7));
+    let certificate = w.sign(Stage::AuthorizeBurn, &processing, &evidence, &[], &[1, 2]);
+    assert!(w.bridge.try_burn(&processing, &w.secret(), &certificate).is_err());
+    assert_eq!(w.bridge.deposit(&processing).unwrap().status, DepositStatus::Processing);
+    assert_eq!((w.balance(&w.bridge.address), w.controller.supply()), (150 * XFN, GENESIS));
+
+    w.wait(HOUR);
+    w.bridge.refund(&locked);
+    w.wait(HOUR);
+    w.bridge.refund(&processing);
+    assert_eq!((w.balance(&w.alice), w.balance(&w.bridge.address)), (1_000 * XFN, 0));
+    assert_eq!(w.bridge.config().total_refunded, 150 * XFN);
+}
+
+#[test]
+fn a_predecessor_is_named_in_full_and_is_another_contract() {
+    let w = World::new();
+    let env = &w.env;
+    let deploy = |at: &Address, bridge: BytesN<32>, counterpart: BytesN<32>| {
+        let arguments = (
+            &w.admin,
+            &w.controller.address,
+            LOCAL,
+            REMOTE,
+            validators(env),
+            Some(Predecessor { bridge, counterpart }),
+        );
+        fails(|| drop(env.register_at(at, Bridge, arguments)))
+    };
+    let (at, old, there) = (Address::generate(env), w.bridge.party(), w.evm(0xb1));
+    assert!(deploy(&at, w.evm(0), there.clone()));
+    assert!(deploy(&at, old.clone(), w.evm(0)));
+    // Itself, and the token.
+    assert!(deploy(&at, party(&at), there.clone()));
+    assert!(deploy(&at, party(&w.asset.token), there.clone()));
+    assert!(!deploy(&at, old.clone(), there.clone()));
+    let bridge = BridgeClient::new(env, &at);
+    assert_eq!(bridge.predecessor(), Some(Predecessor { bridge: old, counterpart: there }));
+    assert_eq!(bridge.config().total_inherited, 0);
+}
+
+fn fails(call: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err()
 }

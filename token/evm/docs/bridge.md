@@ -658,9 +658,29 @@ are reissued. This is a liveness convenience for validators, not a transfer dead
 fee exemption. On that chain: inbound mints revert until a minter is appointed; outbound burns revert
 too, so `Processing` deposits wait for `burnBefore` and are cancelled with a refund; locks still
 work but now pay the transfer fee. Transfers already burned elsewhere and addressed to the old bridge
-are stranded for good, because the destination bridge address is inside the transfer ID and a
-successor bridge rejects transfers not addressed to itself. Treat minter replacement as an operation
-that waits for the route to drain.
+can no longer be minted by it. They are minted by the bridge that replaces it; see
+[Replacing a bridge](#replacing-a-bridge). After `clearBridgeMinter` with no successor they wait
+until a successor is appointed.
+
+<a id="replacing-a-bridge"></a>
+**Replacing a bridge.** A bridge is paired for good, so a new bridge on one chain comes with a new
+bridge on the other. A new bridge is deployed knowing the one it replaces: `predecessor` and
+`predecessorCounterpart`, the old bridge on its own chain and the bridge that one was paired with
+(`BRIDGE_PREDECESSOR` and `BRIDGE_PREDECESSOR_COUNTERPART` for the deployment script, both as
+32-byte parties). Once the token's administrator has appointed it:
+
+- a transfer that was burned on the paired chain for the old bridge is minted by the new one with
+  `mintInherited(transfer, evidence, certificate)`, where both validator groups **of the new bridge**
+  sign `BURN_FINALIZED` for the transfer's unchanged ID under the new bridge's domain;
+- the token mints a transfer ID once, whichever bridge asks, so neither bridge can mint it twice;
+- the old bridge and its validators have no power left; what is locked in it is refunded after its
+  deadline, less the transfer fee if one is set, as described above;
+- `mintInherited` takes only transfers from `predecessorCounterpart` to `predecessor`. A bridge
+  inherits from one bridge, so let everything on its way to an earlier one arrive before replacing a
+  bridge a second time.
+
+Validators of the new bridge must check such a burn on the **old** source bridge, and that the old
+destination bridge has not minted the transfer.
 
 **Lowering `maxBridgeMintAmount`.** Strands every already-burned transfer above the new value until it
 is raised again, and raising it for one raises it for all. Stop new locks, let in-flight transfers

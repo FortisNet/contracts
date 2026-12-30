@@ -156,6 +156,12 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
     IBridgeToken public immutable token;
     uint256 public immutable localChainId;
     uint256 public immutable counterpartChainId;
+    /// @notice The bridge on this chain that this one replaces, as a party; zero when it replaces none.
+    /// @dev A replaced bridge can no longer mint, so this one mints what was burned on the paired chain
+    ///      for it; see `mintInherited`.
+    bytes32 public immutable predecessor;
+    /// @notice The bridge on the paired chain that `predecessor` was paired with.
+    bytes32 public immutable predecessorCounterpart;
     bytes32 public counterpartBridge;
     bytes32 public counterpartToken;
     /// @dev `ChainTypes` constant of the counterpart chain, copied from the token's registry at pairing.
@@ -167,6 +173,8 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
     uint256 public totalLocked;
     uint256 public totalBurned;
     uint256 public totalMinted;
+    /// @notice Minted for transfers that were addressed to `predecessor`; not part of `totalMinted`.
+    uint256 public totalInherited;
     uint256 public totalRefunded;
     address[] private _groupA;
     address[] private _groupB;
@@ -216,6 +224,14 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
         uint256 feeAmount,
         BurnEvidence evidence
     );
+    event TransferInherited(
+        bytes32 indexed transferId,
+        address indexed recipient,
+        uint256 grossAmount,
+        uint256 recipientAmount,
+        uint256 feeAmount,
+        BurnEvidence evidence
+    );
     event TransferRefunded(bytes32 indexed transferId, address indexed depositor, uint256 amount, bool wasProcessing);
     event RegistryCancelled(bytes32 indexed transferId, Receipt refundReceipt);
     event RemoteSupplyUpdated(uint256 indexed blockNumber, bytes32 blockHash, uint256 totalSupply);
@@ -233,10 +249,18 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
     /// @param localToken The XFN token on this chain.
     /// @param remoteChainId The paired chain.
     /// @param config Initial validator groups and quorums.
-    constructor(address admin, address localToken, uint256 remoteChainId, ValidatorConfig memory config)
-        AccessControlDefaultAdminRules(2 days, admin)
-        EIP712("FortisNet Interledger Bridge", "1")
-    {
+    /// @param replacedBridge The bridge on this chain that this one replaces, as a party; zero for none.
+    ///        It must lead to the same paired chain.
+    /// @param replacedCounterpart The bridge on the paired chain that `replacedBridge` was paired with;
+    ///        zero exactly when `replacedBridge` is.
+    constructor(
+        address admin,
+        address localToken,
+        uint256 remoteChainId,
+        ValidatorConfig memory config,
+        bytes32 replacedBridge,
+        bytes32 replacedCounterpart
+    ) AccessControlDefaultAdminRules(2 days, admin) EIP712("FortisNet Interledger Bridge", "1") {
         // The token takes chain IDs as uint64; a larger ID could lock and burn but never mint.
         if (
             localToken.code.length == 0 || remoteChainId == 0 || remoteChainId == block.chainid
@@ -244,6 +268,21 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
         ) {
             revert InvalidConfiguration();
         }
+        // Both or neither. A bridge cannot replace itself, the token, or something that is no EVM account.
+        if (
+            (replacedBridge == bytes32(0)) != (replacedCounterpart == bytes32(0))
+                || (
+                    replacedBridge != bytes32(0)
+                        && (
+                            !ChainTypes.isEvmParty(replacedBridge) || replacedBridge == ChainTypes.evmParty(address(this))
+                                || replacedBridge == ChainTypes.evmParty(localToken)
+                        )
+                )
+        ) {
+            revert InvalidConfiguration();
+        }
+        predecessor = replacedBridge;
+        predecessorCounterpart = replacedCounterpart;
         token = IBridgeToken(localToken);
         localChainId = block.chainid;
         counterpartChainId = remoteChainId;
@@ -512,6 +551,37 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
         );
     }
 
+    /// @notice Mint a transfer that was burned on the paired chain for the bridge this one replaced,
+    ///         once both validator groups of this bridge attest that burn. Anyone relaying may call.
+    /// @dev The replaced bridge lost the minter role when this one was appointed, so nothing burned
+    ///      for it could arrive otherwise. The transfer keeps its ID, which names the replaced bridge,
+    ///      and the token mints an ID once, whichever bridge asks: neither bridge can mint it twice.
+    ///      It was never registered here, so there is no registry to check or to close.
+    function mintInherited(Transfer calldata transfer, BurnEvidence calldata evidence, Certificate calldata certificate)
+        external
+        nonReentrant
+        onLocalChain
+    {
+        if (predecessor == bytes32(0)) revert InvalidTransfer();
+        _validateArriving(transfer, predecessorCounterpart, predecessor);
+        _validateReceipt(evidence.receipt);
+        bytes32 id = computeTransferId(transfer);
+        _authorize(BURN_FINALIZED, id, keccak256(abi.encode(evidence)), certificate, true, true);
+        totalInherited += transfer.amount;
+        (uint128 recipientAmount, uint128 feeAmount) = token.mintForBridge(
+            id,
+            transfer.sourceChainId.toUint64(),
+            evidence.receipt.transactionReference,
+            evidence.receipt.index.toUint32(),
+            address(uint160(uint256(transfer.recipient))),
+            transfer.amount.toUint128(),
+            transfer.minimumRecipientAmount.toUint128()
+        );
+        emit TransferInherited(
+            id, address(uint160(uint256(transfer.recipient))), transfer.amount, recipientAmount, feeAmount, evidence
+        );
+    }
+
     /// @notice Refund an unprocessed deposit to its depositor after `refundAfter`. Anyone may call.
     function refundDeposit(bytes32 id) external nonReentrant onLocalChain {
         if (deposits[id].status != DepositStatus.Locked) revert InvalidState();
@@ -608,6 +678,14 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
     }
 
     function _validateIncoming(Transfer calldata transfer) private view {
+        _validateArriving(transfer, counterpartBridge, ChainTypes.evmParty(address(this)));
+    }
+
+    /// @dev A transfer from `sourceBridge` on the paired chain to `destinationBridge` on this one.
+    function _validateArriving(Transfer calldata transfer, bytes32 sourceBridge, bytes32 destinationBridge)
+        private
+        view
+    {
         bytes32 self = ChainTypes.evmParty(address(this));
         bytes32 localToken = ChainTypes.evmParty(address(token));
         if (
@@ -615,8 +693,8 @@ contract InterledgerBridge is AccessControlDefaultAdminRules, EIP712, Reentrancy
             // must be a well-formed EVM party because it is minted to on this chain; the depositor
             // lives on the counterpart and is checked against that chain's type.
             counterpartBridge == bytes32(0) || transfer.sourceChainId != counterpartChainId
-                || transfer.sourceBridge != counterpartBridge || transfer.sourceToken != counterpartToken
-                || transfer.destinationChainId != localChainId || transfer.destinationBridge != self
+                || transfer.sourceBridge != sourceBridge || transfer.sourceToken != counterpartToken
+                || transfer.destinationChainId != localChainId || transfer.destinationBridge != destinationBridge
                 || transfer.destinationToken != localToken || !ChainTypes.isEvmParty(transfer.recipient)
                 || transfer.recipient == self || transfer.recipient == localToken
                 || !ChainTypes.isValidParty(transfer.depositor, counterpartChainType) || transfer.amount == 0

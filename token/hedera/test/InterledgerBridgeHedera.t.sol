@@ -2,9 +2,11 @@
 pragma solidity 0.8.37;
 
 import {HederaResponseCodes as Codes} from "hiero-contracts/common/HederaResponseCodes.sol";
+import {IHederaTokenService as IHts} from "hiero-contracts/token-service/IHederaTokenService.sol";
 import {ChainTypes} from "xfn-evm/ChainTypes.sol";
 import {FortisNetToken} from "xfn-evm/FortisNetToken.sol";
 import {InterledgerBridge} from "xfn-evm/InterledgerBridge.sol";
+import {FortisNetTokenController as Controller} from "../src/FortisNetTokenController.sol";
 import {InterledgerBridgeHedera as Bridge} from "../src/InterledgerBridgeHedera.sol";
 import {ControllerFixture} from "./FortisNetTokenController.t.sol";
 
@@ -25,11 +27,13 @@ abstract contract PairFixture is ControllerFixture {
         controller.mintGenesis();
         vm.prank(admin);
         token.transfer(alice, 1_000 * UNIT);
-        hedera = new Bridge(admin, address(controller), ETHEREUM, _config());
+        hedera = new Bridge(admin, address(controller), ETHEREUM, _config(), bytes32(0), bytes32(0));
 
         vm.chainId(ETHEREUM);
         ethToken = new FortisNetToken(admin, GENESIS);
-        ethereum = Bridge(address(new InterledgerBridge(admin, address(ethToken), HEDERA, _evmConfig())));
+        ethereum = Bridge(
+            address(new InterledgerBridge(admin, address(ethToken), HEDERA, _evmConfig(), bytes32(0), bytes32(0)))
+        );
         vm.startPrank(admin);
         ethToken.transfer(alice, 1_000 * UNIT);
         ethToken.proposeChain(HEDERA, ChainTypes.EVM);
@@ -151,12 +155,12 @@ contract InterledgerBridgeHederaTest is PairFixture {
     function testConstructorRejectsBadConfiguration() public {
         vm.chainId(HEDERA);
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
-        new Bridge(admin, alice, ETHEREUM, _config());
+        new Bridge(admin, alice, ETHEREUM, _config(), bytes32(0), bytes32(0));
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
-        new Bridge(admin, address(controller), HEDERA, _config());
+        new Bridge(admin, address(controller), HEDERA, _config(), bytes32(0), bytes32(0));
         // Passing the token instead of the controller must fail.
         vm.expectRevert();
-        new Bridge(admin, address(token), ETHEREUM, _config());
+        new Bridge(admin, address(token), ETHEREUM, _config(), bytes32(0), bytes32(0));
     }
 
     /// @dev The full protocol, both ways, with every fee on: only the destination's bridge fee is paid.
@@ -347,5 +351,358 @@ contract InterledgerBridgeHederaTest is PairFixture {
         hedera.activateValidators();
         assertEq(hedera.validatorEpoch(), 2);
         assertEq(hedera.validatorGroup(vm.addr(11)), 2);
+    }
+}
+
+/// @dev Replacing the bridge on Hedera while a transfer from Ethereum is under way. The controller lets
+///      one bridge mint, so the old one cannot finish it; the new bridge, built to know the one it
+///      replaces, does.
+contract InterledgerBridgeHederaReplacementTest is PairFixture {
+    Bridge internal newEthereum;
+    Bridge internal newHedera;
+
+    /// @dev Burned on Ethereum for the old Hedera bridge, and not minted yet.
+    function _burnedForTheOldBridge() internal returns (Bridge.Transfer memory t) {
+        t = _lock(ethereum, bob, 100 * UNIT);
+        _register(hedera, t);
+        _process(ethereum, t);
+        _burn(ethereum, t);
+    }
+
+    /// @dev A new pair of bridges; the one on Hedera replaces `hedera` and is appointed.
+    function _replace() internal {
+        vm.chainId(ETHEREUM);
+        newEthereum = Bridge(
+            address(
+                new InterledgerBridge(
+                    admin, address(ethToken), HEDERA, _evmConfig(), _party(address(ethereum)), _party(address(hedera))
+                )
+            )
+        );
+        vm.chainId(HEDERA);
+        newHedera = _replacement(_party(address(hedera)), _party(address(ethereum)));
+        vm.startPrank(admin);
+        newHedera.setCounterpart(_party(address(newEthereum)), _party(address(ethToken)));
+        controller.proposeBridgeMinter(address(newHedera));
+        vm.warp(block.timestamp + 2 days);
+        controller.activateBridgeMinter();
+        vm.stopPrank();
+    }
+
+    function _replacement(bytes32 old, bytes32 there) internal returns (Bridge) {
+        return new Bridge(admin, address(controller), ETHEREUM, _config(), old, there);
+    }
+
+    function _evidence(Bridge.Transfer memory t) internal pure returns (Bridge.BurnEvidence memory) {
+        return Bridge.BurnEvidence(_receipt(t, "burn"), 1);
+    }
+
+    function _burnCert(Bridge bridge, Bridge.Transfer memory t, Bridge.BurnEvidence memory e)
+        internal
+        returns (Bridge.Certificate memory)
+    {
+        return _cert(bridge, bridge.BURN_FINALIZED(), t, keccak256(abi.encode(e)));
+    }
+
+    function _inherit(Bridge bridge, Bridge.Transfer memory t) internal {
+        Bridge.BurnEvidence memory e = _evidence(t);
+        bridge.mintInherited(t, e, _burnCert(bridge, t, e));
+    }
+
+    /// @dev Attested by both groups; only the route stands in the way.
+    function _expectNotInherited(Bridge bridge, Bridge.Transfer memory t) internal {
+        Bridge.BurnEvidence memory e = _evidence(t);
+        Bridge.Certificate memory c = _burnCert(bridge, t, e);
+        vm.expectRevert(Bridge.InvalidTransfer.selector);
+        bridge.mintInherited(t, e, c);
+    }
+
+    function _expectAlreadyMinted(Bridge bridge, Bridge.Transfer memory t, Bridge.BurnEvidence memory e) internal {
+        Bridge.Certificate memory c = _burnCert(bridge, t, e);
+        vm.expectRevert(
+            abi.encodeWithSelector(Controller.BridgeTransferAlreadyMinted.selector, bridge.computeTransferId(t))
+        );
+        bridge.mintInherited(t, e, c);
+    }
+
+    /// @dev A memory struct is assigned by reference; changing one field needs a copy.
+    function _copy(Bridge.Transfer memory t) internal pure returns (Bridge.Transfer memory) {
+        return abi.decode(abi.encode(t), (Bridge.Transfer));
+    }
+
+    function testTheOldBridgeCannotMintOnceReplaced() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        _replace();
+        assertFalse(controller.hasRole(controller.FEE_EXEMPT_ROLE(), address(hedera)));
+        Bridge.BurnEvidence memory e = _evidence(t);
+        Bridge.Certificate memory c = _burnCert(hedera, t, e);
+        vm.expectRevert(_missingRole(address(hedera), minterRole));
+        hedera.mintFromBurn(t, e, c);
+    }
+
+    function testTheNewBridgeMintsWhatWasBurnedForTheOldOne() public {
+        _setFees(200, 100);
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        bytes32 id = ethereum.computeTransferId(t);
+        _replace();
+        Bridge.BurnEvidence memory e = _evidence(t);
+        Bridge.Certificate memory c = _burnCert(newHedera, t, e);
+
+        vm.expectEmit(address(newHedera));
+        emit Bridge.TransferInherited(id, bob, 100 * UNIT, 99 * UNIT, UNIT, e);
+        newHedera.mintInherited(t, e, c);
+
+        assertEq(token.balanceOf(bob), 99 * UNIT);
+        assertEq(token.balanceOf(fees), UNIT);
+        assertEq(token.totalSupply(), GENESIS + 100 * UNIT);
+        assertEq(newHedera.totalInherited(), 100 * UNIT);
+        assertEq(newHedera.totalMinted(), 0);
+        assertEq(token.balanceOf(address(newHedera)), 0);
+        // The controller knows the transfer under the ID that names the old bridge.
+        assertEq(t.destinationBridge, _party(address(hedera)));
+        assertEq(controller.getBridgeMintRecords(id).recipient, bob);
+    }
+
+    function testAnInheritedTransferIsMintedOnce() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        _replace();
+        _inherit(newHedera, t);
+
+        // Not again by the new bridge, with the same burn or another one.
+        _expectAlreadyMinted(newHedera, t, _evidence(t));
+        _expectAlreadyMinted(newHedera, t, Bridge.BurnEvidence(_receipt(t, "another burn"), 1));
+
+        // And not by the old bridge, should it ever be appointed again.
+        vm.prank(admin);
+        controller.proposeBridgeMinter(address(hedera));
+        vm.warp(block.timestamp + 2 days);
+        controller.activateBridgeMinter();
+        Bridge.BurnEvidence memory e = _evidence(t);
+        Bridge.Certificate memory c = _burnCert(hedera, t, e);
+        vm.expectRevert(
+            abi.encodeWithSelector(Controller.BridgeTransferAlreadyMinted.selector, hedera.computeTransferId(t))
+        );
+        hedera.mintFromBurn(t, e, c);
+        assertEq(token.totalSupply(), GENESIS + 100 * UNIT);
+    }
+
+    function testWhatTheOldBridgeMintedIsNotInherited() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        _mintFromBurn(hedera, t);
+        _replace();
+        _expectAlreadyMinted(newHedera, t, _evidence(t));
+        _expectAlreadyMinted(newHedera, t, Bridge.BurnEvidence(_receipt(t, "another burn"), 1));
+        assertEq(token.totalSupply(), GENESIS + 100 * UNIT);
+    }
+
+    /// @dev One source burn is minted once, under whichever transfer ID and by whichever bridge.
+    function testABurnTheOldBridgeMintedBacksNoInheritedTransfer() public {
+        Bridge.Transfer memory first = _burnedForTheOldBridge();
+        Bridge.Transfer memory second = _burnedForTheOldBridge();
+        _mintFromBurn(hedera, first);
+        _replace();
+        Bridge.BurnEvidence memory e = _evidence(first);
+        Bridge.Certificate memory c = _burnCert(newHedera, second, e);
+        bytes32 burnId = controller.computeSourceBurnId(ETHEREUM, e.receipt.transactionReference, 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(Controller.SourceBurnAlreadyMinted.selector, burnId, hedera.computeTransferId(first))
+        );
+        newHedera.mintInherited(second, e, c);
+    }
+
+    function testInheritsOnlyTransfersForTheBridgeItReplaced() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        _replace();
+
+        Bridge.Transfer memory own = _copy(t);
+        own.sourceBridge = _party(address(newEthereum));
+        own.destinationBridge = _party(address(newHedera));
+        _expectNotInherited(newHedera, own);
+
+        Bridge.Transfer memory fromTheNewPair = _copy(t);
+        fromTheNewPair.sourceBridge = _party(address(newEthereum));
+        _expectNotInherited(newHedera, fromTheNewPair);
+
+        Bridge.Transfer memory toItself = _copy(t);
+        toItself.destinationBridge = _party(address(newHedera));
+        _expectNotInherited(newHedera, toItself);
+
+        Bridge.Transfer memory toAnother = _copy(t);
+        toAnother.destinationBridge = _party(makeAddr("another bridge"));
+        _expectNotInherited(newHedera, toAnother);
+
+        Bridge.Transfer memory otherToken = _copy(t);
+        otherToken.sourceToken = _party(makeAddr("another token"));
+        _expectNotInherited(newHedera, otherToken);
+
+        Bridge.Transfer memory otherLocalToken = _copy(t);
+        otherLocalToken.destinationToken = _party(address(controller));
+        _expectNotInherited(newHedera, otherLocalToken);
+
+        Bridge.Transfer memory otherChain = _copy(t);
+        otherChain.sourceChainId = 10;
+        _expectNotInherited(newHedera, otherChain);
+
+        Bridge.Transfer memory toOtherChain = _copy(t);
+        toOtherChain.destinationChainId = 296;
+        _expectNotInherited(newHedera, toOtherChain);
+
+        address[3] memory own3 = [address(newHedera), address(token), address(controller)];
+        for (uint256 i; i < own3.length; ++i) {
+            Bridge.Transfer memory toOwnContract = _copy(t);
+            toOwnContract.recipient = _party(own3[i]);
+            _expectNotInherited(newHedera, toOwnContract);
+        }
+
+        Bridge.Transfer memory noAccount = _copy(t);
+        noAccount.recipient = keccak256("no account");
+        _expectNotInherited(newHedera, noAccount);
+
+        Bridge.Transfer memory tooLittle = _copy(t);
+        tooLittle.minimumRecipientAmount = t.amount + 1;
+        _expectNotInherited(newHedera, tooLittle);
+
+        Bridge.Transfer memory badDeadlines = _copy(t);
+        badDeadlines.burnBefore = t.refundAfter;
+        _expectNotInherited(newHedera, badDeadlines);
+
+        // The transfer itself is fine.
+        assertEq(token.totalSupply(), GENESIS);
+        _inherit(newHedera, t);
+        assertEq(token.balanceOf(bob), 100 * UNIT);
+    }
+
+    function testABridgeThatReplacesNoneInheritsNothing() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        assertEq(hedera.predecessor(), bytes32(0));
+        assertEq(hedera.predecessorCounterpart(), bytes32(0));
+        _expectNotInherited(hedera, t);
+        // Nor a transfer that names nobody, which is what its empty predecessor would match.
+        Bridge.Transfer memory nobody = _copy(t);
+        (nobody.sourceBridge, nobody.destinationBridge) = (bytes32(0), bytes32(0));
+        _expectNotInherited(hedera, nobody);
+    }
+
+    function testAnUnpairedBridgeInheritsNothing() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        vm.chainId(HEDERA);
+        Bridge unpaired = _replacement(_party(address(hedera)), _party(address(ethereum)));
+        _expectNotInherited(unpaired, t);
+    }
+
+    function testInheritingNeedsBothGroupsOfTheNewBridge() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        _replace();
+        Bridge.BurnEvidence memory e = _evidence(t);
+
+        Bridge.Certificate memory c = _burnCert(newHedera, t, e);
+        c.signaturesB = new bytes[](0);
+        vm.expectRevert(Bridge.InvalidCertificate.selector);
+        newHedera.mintInherited(t, e, c);
+        c = _burnCert(newHedera, t, e);
+        c.signaturesA = c.signaturesB;
+        vm.expectRevert(Bridge.InvalidSignature.selector);
+        newHedera.mintInherited(t, e, c);
+
+        // What the old bridge's validators signed is for the old bridge.
+        c = _burnCert(hedera, t, e);
+        vm.expectRevert(Bridge.InvalidSignature.selector);
+        newHedera.mintInherited(t, e, c);
+
+        // Nor does another stage do, or other evidence, or a receipt that names no burn.
+        c = _cert(newHedera, newHedera.REFUND_FINALIZED(), t, keccak256(abi.encode(e)));
+        vm.expectRevert(Bridge.InvalidSignature.selector);
+        newHedera.mintInherited(t, e, c);
+        c = _burnCert(newHedera, t, Bridge.BurnEvidence(_receipt(t, "another burn"), 1));
+        vm.expectRevert(Bridge.InvalidSignature.selector);
+        newHedera.mintInherited(t, e, c);
+        e.receipt.transactionReference = bytes32(0);
+        c = _burnCert(newHedera, t, e);
+        vm.expectRevert(Bridge.InvalidReceipt.selector);
+        newHedera.mintInherited(t, e, c);
+
+        vm.chainId(ETHEREUM);
+        vm.expectRevert(Bridge.WrongChain.selector);
+        newHedera.mintInherited(t, e, c);
+        assertEq(token.totalSupply(), GENESIS);
+    }
+
+    function testThePauseAndTheLimitHoldForInheritedTransfers() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        _replace();
+        Bridge.BurnEvidence memory e = _evidence(t);
+        Bridge.Certificate memory c = _burnCert(newHedera, t, e);
+
+        vm.prank(admin);
+        controller.pauseBridge();
+        vm.expectRevert(Controller.BridgeMintingPaused.selector);
+        newHedera.mintInherited(t, e, c);
+        vm.startPrank(admin);
+        controller.unpauseBridge();
+        controller.setMaxBridgeMintAmount(99 * UNIT);
+        vm.stopPrank();
+        vm.expectRevert(abi.encodeWithSelector(Controller.BridgeMintAmountTooHigh.selector, 100 * UNIT, 99 * UNIT));
+        newHedera.mintInherited(t, e, c);
+        assertEq(newHedera.totalInherited(), 0);
+
+        vm.prank(admin);
+        controller.proposeMaxBridgeMintAmount(100 * UNIT);
+        vm.warp(block.timestamp + 2 days);
+        controller.activateMaxBridgeMintAmount();
+        _inherit(newHedera, t);
+        assertEq(token.balanceOf(bob), 100 * UNIT);
+    }
+
+    /// @dev Nothing was registered here, so the recipient was never checked by this bridge.
+    function testInheritedMintRetriesOnceTheRecipientCanReceive() public {
+        Bridge.Transfer memory t = _burnedForTheOldBridge();
+        _replace();
+        vm.prank(bob);
+        token.dissociate();
+        Bridge.BurnEvidence memory e = _evidence(t);
+        Bridge.Certificate memory c = _burnCert(newHedera, t, e);
+        vm.expectRevert(_htsFailure(IHts.transferToken.selector, Codes.TOKEN_NOT_ASSOCIATED_TO_ACCOUNT));
+        newHedera.mintInherited(t, e, c);
+        assertEq(newHedera.totalInherited(), 0);
+        vm.prank(bob);
+        token.associate();
+        newHedera.mintInherited(t, e, c);
+        assertEq(token.balanceOf(bob), 100 * UNIT);
+    }
+
+    function testWhatIsLockedInTheOldBridgeIsRefunded() public {
+        Bridge.Transfer memory leaving = _lock(hedera, bob, 40 * UNIT);
+        bytes32 id = hedera.computeTransferId(leaving);
+        _replace();
+        vm.warp(leaving.refundAfter);
+        hedera.refundDeposit(id);
+        assertEq(token.balanceOf(alice), 1_000 * UNIT);
+        assertEq(hedera.totalLocked(), 0);
+    }
+
+    function testConstructorTakesBothPartsOfAPredecessorOrNeither() public {
+        vm.chainId(HEDERA);
+        bytes32 old = _party(address(hedera));
+        bytes32 there = _party(address(ethereum));
+
+        vm.expectRevert(Bridge.InvalidConfiguration.selector);
+        _replacement(old, bytes32(0));
+        vm.expectRevert(Bridge.InvalidConfiguration.selector);
+        _replacement(bytes32(0), there);
+        // Not an EVM account, the token, the controller, and the new bridge itself.
+        vm.expectRevert(Bridge.InvalidConfiguration.selector);
+        _replacement(keccak256("no account"), there);
+        vm.expectRevert(Bridge.InvalidConfiguration.selector);
+        _replacement(_party(address(token)), there);
+        vm.expectRevert(Bridge.InvalidConfiguration.selector);
+        _replacement(_party(address(controller)), there);
+        bytes32 self = _party(vm.computeCreateAddress(address(this), vm.getNonce(address(this))));
+        vm.expectRevert(Bridge.InvalidConfiguration.selector);
+        _replacement(self, there);
+
+        Bridge bridge = _replacement(old, there);
+        assertEq(bridge.predecessor(), old);
+        assertEq(bridge.predecessorCounterpart(), there);
+        assertEq(bridge.totalInherited(), 0);
     }
 }

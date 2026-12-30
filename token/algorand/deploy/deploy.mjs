@@ -17,6 +17,7 @@ import readline from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { AlgorandClient, algo, microAlgos } from '@algorandfoundation/algokit-utils';
 import algosdk from 'algosdk';
+import { getBytes } from 'ethers';
 import { CHAIN_IDS } from '../../protocol/protocol.mjs';
 import { BRIDGE, CONTROLLER, Xfn, group, partyOf } from '../src/xfn.mjs';
 
@@ -32,6 +33,7 @@ const MAX_SUPPLY = 2_000_000_000n; // whole XFN
 /** What each application's account has to hold for itself: its asset, its settings and its waiting proposals. */
 const DEPOSIT = { controller: algo(1), bridge: algo(1) };
 const MAX_SIGNATURES = 24;
+const NONE = `0x${'0'.repeat(64)}`;
 
 export class DeployError extends Error {}
 const refuse = (message) => { throw new DeployError(message); };
@@ -139,7 +141,7 @@ const program = (spec) => {
 };
 
 /** Sends the committed bytes, so no node's compiler is trusted. */
-async function create(algorand, sender, spec, args) {
+export async function create(algorand, sender, spec, args) {
   const { methods, state } = JSON.parse(spec);
   const { ints, bytes } = state.schema.global;
   const { approvalProgram, clearStateProgram } = program(spec);
@@ -209,21 +211,38 @@ async function deployToken(options, { algorand, deployer }) {
   return console.log(`\nMinted ${options.genesis} XFN to the administrator. The token is complete.`);
 }
 
+/** What a new bridge has to know of the bridge it replaces: that bridge's party and the party it was paired with. */
+async function predecessorOf(options, algorand, { token, previousBridge }) {
+  if (!previousBridge) return null;
+  if (previousBridge.remoteChain !== options['remote-chain']) refuse('The previous bridge leads to another chain, so the new one cannot replace it');
+  const previous = new Xfn(algorand, { controller: token.controller, bridge: previousBridge.application });
+  if (!await isOurs(algorand, BigInt(previousBridge.application), BRIDGE)) refuse('The previous bridge does not run the program in artifacts');
+  const [route, state] = await Promise.all([previous.route(), previous.bridge.state.global.getAll()]);
+  if (String(state.controller) !== token.controller) refuse('The previous bridge uses another controller');
+  if (/^0x0+$/.test(route.counterpartBridge)) refuse('The previous bridge was never paired, so nothing can be on its way to it. Remove its entry');
+  return { bridge: route.bridge, counterpart: route.counterpartBridge };
+}
+
 async function deployBridge(options, { algorand, deployer }) {
-  const { token, bridge: known } = recorded(options);
+  const { token, bridge: known, previousBridge } = recorded(options);
   if (!token?.asset) refuse('Deploy the token first');
   if (known && known.remoteChain !== options['remote-chain']) refuse(`${options.records} already has a bridge to chain ${known.remoteChain}`);
+  // To replace a bridge, its entry is renamed to "previousBridge". See "Replacing the bridge" in the README.
+  const predecessor = known?.predecessor ?? await predecessorOf(options, algorand, { token, previousBridge });
   show(`Bridge on ${options.networkName}`, [
     ['Chain ID', options.network.chainId], ['Other chain', options['remote-chain']], ['Administrator', options.admin], ['Controller', token.controller],
     ['Group A', `${options.quorumA} of ${options.groupA.length}: ${options.groupA.join(', ')}`],
     ['Group B', `${options.quorumB} of ${options.groupB.length}: ${options.groupB.join(', ')}`],
+    ['Replaces', predecessor ? `${predecessor.bridge}, and mints what was burned for it` : 'no bridge'],
     ['Deployer', deployer], ['Bridge', known ? `${known.application} (already created)` : 'new'], ['Source', sourceCommit(options)],
   ]);
   checkAdmin(options);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
   if (!known) await confirm(options, 'This deploys the bridge with these validators.', 'BRIDGE');
   const application = BigInt(known?.application
-    ?? await create(algorand, deployer, BRIDGE, [options.admin, BigInt(token.controller), BigInt(options['remote-chain'])]));
+    ?? await create(algorand, deployer, BRIDGE, [
+      options.admin, BigInt(token.controller), BigInt(options['remote-chain']), getBytes(predecessor?.bridge ?? NONE), getBytes(predecessor?.counterpart ?? NONE),
+    ]));
   if (!known) record(options, 'bridge', { application: String(application), remoteChain: options['remote-chain'] });
 
   const xfn = new Xfn(algorand, { controller: token.controller, bridge: application });
@@ -234,7 +253,7 @@ async function deployBridge(options, { algorand, deployer }) {
   const party = partyOf(xfn.bridge.appAddress);
   record(options, 'bridge', {
     application: String(application), address: xfn.bridge.appAddress.toString(), party, tokenParty: route.token,
-    remoteChain: options['remote-chain'], commit: sourceCommit(options),
+    remoteChain: options['remote-chain'], ...(predecessor && { predecessor }), commit: sourceCommit(options),
   });
   const bytes = (v) => Buffer.from(v).toString('hex');
   console.log(`\nBridge ${application}`);
@@ -243,6 +262,7 @@ async function deployBridge(options, { algorand, deployer }) {
     ['it uses this controller and its XFN', String(state.controller) === token.controller && BigInt(state.xfn) === BigInt(token.asset)],
     ['it is on the right network and serves the other chain', route.localChainId === options.network.chainId && route.counterpartChainId === BigInt(options['remote-chain'])],
     ['the administrator is the intended one', state.admin === options.admin],
+    ['it replaces the intended bridge, or none', route.predecessor === (predecessor?.bridge ?? null) && route.predecessorCounterpart === (predecessor?.counterpart ?? null)],
     ['the validators are the intended ones', route.epoch === 1n && bytes(validators.group_a) === bytes(wanted.group_a)
       && bytes(validators.group_b) === bytes(wanted.group_b) && validators.quorum_a === wanted.quorum_a && validators.quorum_b === wanted.quorum_b],
   ]);
