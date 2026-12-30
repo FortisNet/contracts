@@ -7,10 +7,11 @@ use aiken/primitive/bytearray
 use cardano/address.{Address, Credential, Script, VerificationKey}
 use cardano/assets.{Assets}
 use cardano/transaction.{
-  InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, Withdraw,
-  placeholder,
+  DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
+  Withdraw, placeholder,
 }
 use token/controller
+use xfn/token/fixtures
 use xfn/token/names
 use xfn/token/types.{
   ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
@@ -1179,4 +1180,243 @@ test the_policy_is_no_treasury() fail {
     ControllerState { ..state, treasury: Some(own) },
     admin_key,
   )
+}
+
+// ---------------------------------------------------------------- attempts on the token
+
+/// A second transfer, after the one that `minting` names. It burned `burn_reference` on the other chain.
+fn second_mint(
+  burn_reference: ByteArray,
+  proofs: List<forestry.Proof>,
+) -> (ControllerRedeemer, Transaction) {
+  let second = bytearray.replicate(32, 0x2d)
+  let (before, _) = after_mint(state)
+  let action = BridgeMint {
+    transfer_id: second,
+    source_chain_id: 1,
+    burn_reference,
+    burn_index: 4,
+    recipient: alice,
+    amount: 1000,
+    minimum_recipient_amount: 990,
+  }
+  let next = ControllerState {
+    ..before,
+    supply: before.supply + 1000,
+    minted: fixtures.minted_twice,
+  }
+  (
+    FromBridge { action, proofs },
+    Transaction {
+      ..placeholder,
+      inputs: [state_input(before)],
+      outputs: [
+        state_output(next),
+        output(alice, xfn(990), second),
+        output(treasury, xfn(10), second),
+      ],
+      mint: xfn(1000),
+    }
+      |> asked(action),
+  )
+}
+
+test the_record_is_the_one_javascript_keeps() {
+  after_mint(state).1st.minted == fixtures.minted_once
+}
+
+test another_transfer_is_minted_after_the_first() {
+  let (redeemer, tx) = second_mint(
+    bytearray.replicate(32, 0xd2),
+    fixtures.second_proofs,
+  )
+  spend(redeemer, tx)
+}
+
+test one_burn_is_minted_once() fail {
+  // A new transfer ID for the burn that was minted already. Its own proof is good; no proof makes the burn new.
+  let (redeemer, tx) = second_mint(
+    bytearray.replicate(32, 0xd1),
+    fixtures.same_burn_proofs,
+  )
+  spend(redeemer, tx)
+}
+
+test a_proof_for_another_record_is_worth_nothing() fail {
+  // The proofs of the second transfer, used on the record before the first.
+  let (redeemer, tx) = second_mint(
+    bytearray.replicate(32, 0xd2),
+    fixtures.second_proofs,
+  )
+  spend(redeemer, Transaction { ..tx, inputs: [state_input(state)] })
+}
+
+test a_burn_elsewhere_is_named_by_32_bytes() fail {
+  let (redeemer, tx) = second_mint(
+    bytearray.replicate(31, 0xd2),
+    fixtures.second_proofs,
+  )
+  spend(redeemer, tx)
+}
+
+test another_script_does_not_ask_for_the_bridge() fail {
+  let authorization: Data = Authorization { action: minting, witness: 0 }
+  let request: Pairs<transaction.ScriptPurpose, Data> = [
+    Pair(Withdraw(Script(new_key)), authorization),
+  ]
+  mint_from(
+    state,
+    Transaction { ..mint_transaction(state, 10), redeemers: request },
+  )
+}
+
+test the_bridge_asks_by_a_withdrawal_and_in_no_other_way() fail {
+  let authorization: Data = Authorization { action: minting, witness: 0 }
+  let request: Pairs<transaction.ScriptPurpose, Data> = [
+    Pair(transaction.Mint(minter), authorization),
+  ]
+  mint_from(
+    state,
+    Transaction { ..mint_transaction(state, 10), redeemers: request },
+  )
+}
+
+test nothing_else_is_minted_along_with_a_bridge_mint() {
+  let tx = mint_transaction(state, 10)
+  let also = fn(name: ByteArray, quantity: Int) {
+    mint_from(
+      state,
+      Transaction { ..tx, mint: assets.add(tx.mint, policy, name, quantity) },
+    )
+  }
+  and {
+    !also(names.metadata, 1),
+    !also(names.metadata, -1),
+    !also(names.controller, -1),
+    !also("other", 1),
+  }
+}
+
+test governance_mints_and_burns_nothing_at_all() {
+  let tx = pausing()
+  let with = fn(name: ByteArray, quantity: Int) {
+    spend(
+      Pause,
+      Transaction { ..tx, mint: assets.from_asset(policy, name, quantity) },
+    )
+  }
+  and {
+    spend(Pause, tx),
+    !with(names.xfn, -1),
+    !with(names.metadata, 1),
+    !with(names.metadata, -1),
+    !with(names.controller, 1),
+    !with(names.controller, -1),
+  }
+}
+
+test holders_burn_only_xfn() {
+  let burn = fn(name: ByteArray) {
+    controller.controller.mint(
+      seed,
+      HolderBurn,
+      policy,
+      Transaction { ..placeholder, mint: assets.from_asset(policy, name, -1) },
+    )
+  }
+  and {
+    burn(names.xfn),
+    !burn(names.metadata),
+    !burn(names.controller),
+  }
+}
+
+test an_action_changes_only_what_it_says() {
+  let tx = pausing()
+  let leaving = fn(next: ControllerState) {
+    spend(Pause, Transaction { ..tx, outputs: [state_output(next)] })
+  }
+  let thief = VerificationKey(new_key)
+  and {
+    leaving(paused),
+    !leaving(ControllerState { ..paused, admin: thief }),
+    !leaving(ControllerState { ..paused, pauser: thief }),
+    !leaving(ControllerState { ..paused, supply: paused.supply - 1 }),
+    !leaving(ControllerState { ..paused, minter: Some(new_key) }),
+    !leaving(ControllerState { ..paused, minter: None }),
+    !leaving(ControllerState { ..paused, max_bridge_mint: 2 * million }),
+    !leaving(ControllerState { ..paused, bridge_fee_bps: 0 }),
+    !leaving(ControllerState { ..paused, treasury: Some(alice) }),
+    !leaving(ControllerState { ..paused, minted: bytearray.replicate(32, 9) }),
+    !leaving(
+      ControllerState {
+        ..paused,
+        pending: [Pending { proposal: Minter(new_key), ready_at: 0 }],
+      },
+    ),
+  }
+}
+
+test the_state_stays_where_it_is_and_as_it_is() {
+  let tx = pausing()
+  let good = state_output(paused)
+  let leaving = fn(output: Output) {
+    spend(Pause, Transaction { ..tx, outputs: [output] })
+  }
+  let staked = Address {
+    payment_credential: Script(policy),
+    stake_credential: Some(address.Inline(VerificationKey(new_key))),
+  }
+  and {
+    leaving(good),
+    // More ada is welcome.
+    leaving(Output { ..good, value: assets.add(good.value, "", "", 1) }),
+    !leaving(Output { ..good, address: alice }),
+    // Whoever staked it would earn its rewards and vote with it.
+    !leaving(Output { ..good, address: staked }),
+    !leaving(Output { ..good, reference_script: Some(minter) }),
+    !leaving(
+      Output { ..good, value: assets.add(good.value, minter, "junk", 1) },
+    ),
+    !leaving(
+      Output { ..good, value: assets.add(good.value, policy, names.xfn, 1) },
+    ),
+    !leaving(Output { ..good, value: assets.add(good.value, "", "", -1) }),
+    // A datum that is only named by its hash could not be read by the next transaction.
+    !leaving(Output { ..good, datum: DatumHash(bytearray.replicate(32, 7)) }),
+    !leaving(Output { ..good, datum: NoDatum }),
+  }
+}
+
+test proposing_needs_a_time() fail {
+  // Without an end, the two days could not be counted from anywhere.
+  let proposal = Minter(new_key)
+  let tx = change(state, waiting(proposal), [admin_key], now)
+  spend(
+    ProposeController(proposal),
+    Transaction { ..tx, validity_range: interval.after(now) },
+  )
+}
+
+test recovering_needs_the_real_state() fail {
+  // A state of the thief's own making, without the token that marks the real one.
+  let forged = Output {
+    ..state_output(ControllerState { ..state, admin: VerificationKey(new_key) }),
+    value: assets.from_lovelace(5_000_000),
+  }
+  let lost = Output {
+    address: address.from_script(policy),
+    value: xfn(5),
+    datum: NoDatum,
+    reference_script: None,
+  }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [Input { output_reference: seed, output: lost }],
+    reference_inputs: [
+      Input { output_reference: state_reference, output: forged },
+    ],
+    extra_signatories: [new_key],
+  }
+  controller.controller.spend(seed, None, RecoverFromController, seed, tx)
 }

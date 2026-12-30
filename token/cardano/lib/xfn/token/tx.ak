@@ -30,16 +30,6 @@ pub fn start_of(range: ValidityRange) -> Int {
   start
 }
 
-/// `block.timestamp < seconds` on an EVM chain.
-pub fn is_before(range: ValidityRange, seconds: Int) -> Bool {
-  end_of(range) <= seconds * 1000
-}
-
-/// `block.timestamp >= seconds` on an EVM chain.
-pub fn is_from(range: ValidityRange, seconds: Int) -> Bool {
-  start_of(range) >= seconds * 1000
-}
-
 /// A key signs the transaction. A script, such as a native multisig, takes part by spending one of its outputs or
 /// by a withdrawal; either makes the ledger run it.
 pub fn is_authorized(self: Transaction, who: Credential) -> Bool {

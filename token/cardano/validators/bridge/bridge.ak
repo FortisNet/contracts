@@ -23,6 +23,7 @@ use cardano/certificate.{Certificate, RegisterCredential}
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Spend, Transaction, Withdraw,
 }
+use xfn/bridge/deadline
 use xfn/bridge/names as bridge_names
 use xfn/bridge/protocol.{
   AuthorizeBurn, BurnFinalized, LockFinalized, RefundFinalized,
@@ -81,7 +82,7 @@ validator bridge(
           t.recipient != counterpart.bridge,
           t.recipient != counterpart.token,
           has_sound_terms(t),
-          tx.is_before(self.validity_range, t.refund_after),
+          deadline.is_before(self.validity_range, t.refund_after),
           registry_receipt_hash == None,
           tx.is_kept(
             output,
@@ -114,7 +115,7 @@ validator bridge(
           party.party_of(registered_by, local_chain_id) != "",
           is_outside(registered_by.payment_credential, policy, controller),
           has_sound_terms(t),
-          tx.is_before(self.validity_range, t.refund_after),
+          deadline.is_before(self.validity_range, t.refund_after),
           tx.is_kept(
             output,
             address.from_script(policy),
@@ -167,7 +168,7 @@ validator bridge(
         )
         and {
           deposit.registry_receipt_hash == None,
-          tx.is_before(self.validity_range, deposit.transfer.refund_after),
+          deadline.is_before(self.validity_range, deposit.transfer.refund_after),
           tx.mints_exactly(self, policy, []),
           tx.is_kept(
             tx.output_with(self.outputs, policy, id),
@@ -196,7 +197,7 @@ validator bridge(
           Some(_) -> deposit.transfer.burn_before
         }
         and {
-          tx.is_from(self.validity_range, deadline),
+          deadline.is_from(self.validity_range, deadline),
           tx.mints_exactly(self, policy, [Pair(id, -1)]),
           tx.is_paid(
             self.outputs,
@@ -211,7 +212,10 @@ validator bridge(
         expect (id, Arriving(registration)) = held(input, policy)
         and {
           // The source can burn until then, so before it a refund cannot be the final word.
-          tx.is_from(self.validity_range, registration.transfer.burn_before),
+          deadline.is_from(
+            self.validity_range,
+            registration.transfer.burn_before,
+          ),
           tx.mints_exactly(self, policy, [Pair(id, -1)]),
           tx.is_paid(
             self.outputs,
@@ -326,7 +330,7 @@ validator bridge(
                 destination_chain_id: t.destination_chain_id,
                 amount: t.amount,
               },
-              tx.is_before(self.validity_range, t.burn_before),
+              deadline.is_before(self.validity_range, t.burn_before),
               is_preimage(preimage, t.hashlock),
               tx.is_paid(self.outputs, deposit.depositor, id, ada_of(input)),
               is_attested(
@@ -547,7 +551,7 @@ fn is_attested(
   )
   and {
     certificate.epoch == state.epoch,
-    tx.is_before(self.validity_range, certificate.valid_until),
+    deadline.is_before(self.validity_range, certificate.valid_until),
     protocol.is_signed(state.validators, stage, digest, certificate),
   }
 }
