@@ -12,6 +12,7 @@ import {
   Constr, Data, applyParamsToScript, credentialToAddress, credentialToRewardAddress, getAddressDetails, validatorToScriptHash,
 } from '@lucid-evolution/lucid';
 import { blake2b } from '@noble/hashes/blake2.js';
+import { bech32 } from '@scure/base';
 import { sha256 } from 'ethers';
 import {
   MAX_SUPPLY, RAW32, evidenceHash, isValidParty, receiptHash, transferId,
@@ -19,9 +20,10 @@ import {
 
 // `../integration` runs scripts whose waiting time is seconds instead of days; nothing else may set this.
 const blueprint = JSON.parse(fs.readFileSync(process.env.XFN_TEST_BLUEPRINT || new URL('../plutus.json', import.meta.url), 'utf8'));
-const compiled = (name) => blueprint.validators.find(({ title }) => title === `${name}.${name}.spend`).compiledCode;
+/** The controller is in `validators/token`, the bridge in `validators/bridge`. */
+const compiled = (name) => blueprint.validators.find(({ title }) => title.endsWith(`/${name}.${name}.spend`)).compiledCode;
 
-/** Names of the tokens, as in `lib/xfn/names.ak`. */
+/** Names of the tokens, as in `lib/xfn/token/names.ak` and `lib/xfn/bridge/names.ak`. */
 export const NAMES = {
   xfn: '0014df1058464e',
   metadata: '000643b058464e',
@@ -29,6 +31,8 @@ export const NAMES = {
   bridge: Buffer.from('XFN_BRIDGE').toString('hex'),
 };
 export const CONFIG_DELAY = Number(process.env.XFN_TEST_DELAY || 172_800_000);
+/** How long a proposal can be carried out once it is ready, in milliseconds. */
+export const PROPOSAL_WINDOW = 604_800_000;
 /** Ada kept in outputs of the scripts. The ledger asks for less, also when 32 new validators wait beside 32 current ones. */
 const STATE_ADA = 15_000_000n;
 const TRANSFER_ADA = 5_000_000n;
@@ -169,10 +173,13 @@ const mark = (id) => inline(strip(id));
 
 const network = (lucid) => lucid.config().network;
 
-export function controllerScript(lucid, seed) {
-  const script = { type: 'PlutusV3', script: applyParamsToScript(compiled('controller'), [outRef(seed)]) };
+/** The controller as it goes on the ledger, with its seed and nonce put in. The ID of the policy is the hash of this. */
+export const controllerApplied = (seed, nonce = '') => applyParamsToScript(compiled('controller'), [outRef(seed), strip(nonce ?? '')]);
+/** `nonce` is a byte string in hexadecimal that the script ignores. It only gives the policy another ID. */
+export function controllerScript(lucid, seed, nonce = '') {
+  const script = { type: 'PlutusV3', script: controllerApplied(seed, nonce) };
   const hash = validatorToScriptHash(script);
-  return { script, hash, address: credentialToAddress(network(lucid), { type: 'Script', hash }) };
+  return { script, hash, address: credentialToAddress(network(lucid), { type: 'Script', hash }), nonce: strip(nonce ?? '') };
 }
 /**
  * `predecessor` is the bridge that this one replaces, if any: `{ bridge, counterpart }`, the parties of that bridge and
@@ -194,20 +201,50 @@ export function bridgeScript(lucid, { seed, controller, localChainId, counterpar
 
 /** CIP-68 metadata, which wallets read from the ledger itself. */
 export const METADATA = {
-  name: 'FortisNet', description: 'The token of the FortisNet network', ticker: 'XFN', url: 'https://fortisnet.io', decimals: 6n,
+  name: 'XFN',
+  description: 'FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy.',
+  ticker: 'XFN', url: 'https://token.fortisnet.io', decimals: 6n,
   logo: 'https://fortisnet.io/assets/logos/fortis-favicon.svg',
+  // Not one of the standard's own properties. It allows more, and wallets that do not know one leave it out.
+  github: 'https://github.com/FortisNet',
 };
 const text = (value) => Buffer.from(value, 'utf8').toString('hex');
 export const metadataData = () => make(0)(
-  new Map(Object.entries(METADATA).map(([key, value]) => [text(key), typeof value === 'bigint' ? value : text(value)])), 1n, [],
+  // Version 1, and nothing of our own in the third place, which the standard wants there all the same.
+  new Map(Object.entries(METADATA).map(([key, value]) => [text(key), typeof value === 'bigint' ? value : text(value)])), 1n, make(0)(),
 );
 
 const unit = (script, name) => script.hash + strip(name);
+
+/** The fingerprint of an asset (CIP-14), by which explorers and wallets name it: `asset1...`. */
+export const fingerprint = (policy, name = '') => bech32.encode('asset', bech32.toWords(blake2b(bytes(`${strip(policy)}${strip(name)}`), { dkLen: 20 })));
+
+/**
+ * A message for whoever reads the transaction (CIP-20): what was done, in words. Nothing checks it; what counts is the
+ * transaction itself. Each line is at most 64 bytes, as metadata has to be.
+ */
+const MESSAGE = 674;
+const said = (tx, ...lines) => tx.attachMetadata(MESSAGE, { msg: lines.flatMap((line) => String(line).match(/.{1,64}/g) ?? []) });
+const inWords = (value) => (typeof value === 'object' && value !== null
+  ? JSON.stringify(value, (_, v) => (typeof v === 'bigint' ? String(v) : v)) : String(value));
+
+/**
+ * What the Cardano Token Registry (CIP-26) is told about XFN, which is what its own metadata says. The registry takes
+ * a name of up to 50 characters, a description of up to 500, a ticker of 2 to 9 and at most 19 decimals.
+ */
+export function registryEntry(controller) {
+  const { name, description, ticker, url, decimals } = METADATA;
+  if (name.length > 50 || description.length > 500 || !/^.{2,9}$/.test(ticker) || url.length > 250 || decimals > 19n || !url.startsWith('https://')) {
+    throw new Error('The metadata does not fit the registry');
+  }
+  const subject = `${strip(controller.hash)}${NAMES.xfn}`.toLowerCase();
+  return { subject, fingerprint: fingerprint(controller.hash, NAMES.xfn), name, description, ticker, url, decimals: Number(decimals) };
+}
 const EMPTY_TRIE = '0'.repeat(64);
 
 /** Issues XFN. Works once: the script's name depends on `seed`, which this spends. */
-export function createToken(lucid, { seed, admin, genesis, recipient }) {
-  const controller = controllerScript(lucid, seed);
+export function createToken(lucid, { seed, admin, genesis, recipient, nonce = '' }) {
+  const controller = controllerScript(lucid, seed, nonce);
   const state = {
     admin, pauser: admin, supply: genesis, minter: null, maxBridgeMint: 1_000_000n * 1_000_000n, bridgeFeeBps: 0n, treasury: null, paused: false,
     minted: EMPTY_TRIE, pending: [],
@@ -216,7 +253,8 @@ export function createToken(lucid, { seed, admin, genesis, recipient }) {
     .mintAssets({ [unit(controller, NAMES.xfn)]: genesis, [unit(controller, NAMES.metadata)]: 1n, [unit(controller, NAMES.controller)]: 1n }, cbor(make(0)()))
     .pay.ToContract(controller.address, inline(controllerData(state)), { lovelace: STATE_ADA, [unit(controller, NAMES.controller)]: 1n })
     .pay.ToContract(controller.address, inline(metadataData()), { lovelace: TRANSFER_ADA, [unit(controller, NAMES.metadata)]: 1n })
-    .pay.ToAddress(recipient, { lovelace: PAYMENT_ADA, [unit(controller, NAMES.xfn)]: genesis });
+    .pay.ToAddress(recipient, { lovelace: PAYMENT_ADA, [unit(controller, NAMES.xfn)]: genesis })
+    .attachMetadata(MESSAGE, { msg: ['XFN is created', `policy ${controller.hash}`, `genesis supply ${genesis} units of XFN`] });
 }
 
 /** Creates a bridge and registers the reward account through which it works with the controller. */
@@ -241,6 +279,20 @@ async function holder(lucid, script, name) {
   const utxo = (await lucid.utxosAtWithUnit(script.address, unit(script, name)))[0];
   if (!utxo) throw new Error('Not found on the ledger');
   return utxo;
+}
+/** What a CIP-68 metadata datum says, as text and numbers, or null if it is not one. */
+export function metadataFrom(datum) {
+  let data;
+  try { data = Data.from(datum); } catch { return null; }
+  if (data?.index !== 0 || data.fields.length !== 3 || !(data.fields[0] instanceof Map)) return null;
+  const [map, version] = data.fields;
+  const read = (value) => (typeof value === 'string' ? Buffer.from(value, 'hex').toString('utf8') : value);
+  return { version, values: Object.fromEntries([...map].map(([key, value]) => [read(key), read(value)])) };
+}
+/** The token's metadata as the ledger holds it, for good. Wallets read the name, the decimals and the logo from it. */
+export async function tokenMetadata(lucid, controller) {
+  const utxo = await holder(lucid, controller, NAMES.metadata);
+  return { utxo, ...(metadataFrom(utxo.datum ?? '') ?? { version: null, values: null }) };
 }
 export async function controllerState(lucid, controller) {
   const utxo = await holder(lucid, controller, NAMES.controller);
@@ -392,6 +444,12 @@ export async function register(lucid, { controller, bridge, refs }, { transfer, 
  */
 export class Minted {
   constructor(trie = new Trie()) { this.trie = trie; }
+  /** The record after the given redeemers of the controller's state, oldest first. Only mints for the bridge add to it. */
+  static async from(redeemers) {
+    const minted = new Minted();
+    for (const { id, burnId } of redeemers.map(mintIn).filter(Boolean)) await minted.add(id, burnId);
+    return minted;
+  }
   get root() { return (this.trie.hash ?? Buffer.alloc(32)).toString('hex'); }
   /** Adds a mint and returns the proofs, in the script's order, that it was new. */
   async add(id, burnId) {
@@ -411,6 +469,55 @@ export class Minted {
 }
 
 const CLOSED = 'The bridge is closed to new transfers';
+
+/** The transfer and the burn that a redeemer of the controller's state mints, or null if it mints nothing. */
+export function mintIn(redeemer) {
+  const data = typeof redeemer === 'string' ? Data.from(redeemer) : redeemer;
+  const action = data?.index === 0 ? data.fields[0] : null;
+  if (action?.index !== 0) return null;
+  const [id, sourceChainId, transactionReference, index] = action.fields;
+  return { id: `0x${id}`, burnId: burnIdOf(sourceChainId, { transactionReference: `0x${transactionReference}`, index }) };
+}
+
+/**
+ * Every mint for the bridge carries this note in its transaction's metadata: the transfer and the burn, as two texts.
+ * The label is "XFN" as a number. Nothing on the ledger checks the note; `rebuildMinted` checks what it makes of them.
+ */
+export const MINT_NOTE = 5785166;
+const noted = (tx, id, burnId) => tx.attachMetadata(MINT_NOTE, [strip(id), strip(burnId)]);
+
+/**
+ * The record of mints, rebuilt from the ledger alone: Kupo lists every transaction that spent the controller's state,
+ * in order, and what each minted is read from the note it carries. The redeemer says the same, but Kupo (2.12) gives
+ * the redeemers of a transaction to the wrong inputs, so they are not used. The result is checked against the state as
+ * it is now, so a wrong or incomplete history is refused.
+ */
+export async function rebuildMinted(lucid, controller, kupoUrl) {
+  const kupo = async (path) => {
+    const answer = await fetch(`${kupoUrl.replace(/\/$/, '')}${path}`);
+    if (!answer.ok) throw new Error(`Kupo answered ${answer.status}`);
+    return answer.json();
+  };
+  const noteOf = async ({ slot_no: slot, transaction_id: id }) => {
+    const note = (await kupo(`/metadata/${slot}?transaction_id=${id}`))[0]?.schema?.[MINT_NOTE]?.list?.map((item) => item.string);
+    return note?.length === 2 && note.every((text) => /^[0-9a-f]{64}$/.test(text ?? '')) ? { id: `0x${note[0]}`, burnId: `0x${note[1]}` } : null;
+  };
+  const matches = await kupo(`/matches/${controller.hash}.${NAMES.controller}?order=oldest_first`);
+  const made = new Map(matches.map((match) => [match.transaction_id, match]));
+  const spending = new Set(matches.map((match) => match.spent_at?.transaction_id).filter(Boolean));
+  const first = matches.filter((match) => !spending.has(match.transaction_id));
+  if (first.length !== 1) throw new Error('The history of the state does not start in one place');
+  const minted = new Minted();
+  for (let at = first[0]; at?.spent_at; at = made.get(at.spent_at.transaction_id)) {
+    const mint = await noteOf(at.spent_at);
+    if (mint) await minted.add(mint.id, mint.burnId);
+  }
+  const { state } = await controllerState(lucid, controller);
+  if (minted.root !== state.minted) {
+    throw new Error('The history does not lead to the record on the ledger: a mint was made without its note, or with a wrong one');
+  }
+  return minted;
+}
 
 export const feeOf = (state, recipient, amount) => (
   state.treasury && state.treasury !== recipient ? (BigInt(amount) * state.bridgeFeeBps) / 10_000n : 0n);
@@ -439,7 +546,7 @@ export async function mint(lucid, { controller, bridge, refs }, { id, receipt, s
     .pay.ToContract(controller.address, inline(controllerData(next)), controllerUtxo.assets)
     .pay.ToAddressWithData(recipient, mark(id), { lovelace: utxo.assets.lovelace, [xfn]: transfer.amount - fee });
   if (fee > 0n) tx = tx.pay.ToAddressWithData(state.treasury, mark(id), { lovelace: PAYMENT_ADA, [xfn]: fee });
-  return within(lucid, tx, { until: validUntil }).tx;
+  return within(lucid, noted(tx, id, burnIdOf(transfer.sourceChainId, receipt)), { until: validUntil }).tx;
 }
 
 /**
@@ -475,7 +582,7 @@ export async function mintInherited(lucid, { controller, bridge, refs }, { trans
     .pay.ToContract(controller.address, inline(controllerData(next)), controllerUtxo.assets)
     .pay.ToAddressWithData(recipient, mark(id), { lovelace: PAYMENT_ADA, [xfn]: BigInt(transfer.amount) - fee });
   if (fee > 0n) tx = tx.pay.ToAddressWithData(state.treasury, mark(id), { lovelace: PAYMENT_ADA, [xfn]: fee });
-  return within(lucid, tx, { until: validUntil }).tx;
+  return within(lucid, noted(tx, id, burnIdOf(transfer.sourceChainId, receipt)), { until: validUntil }).tx;
 }
 
 /** Closes a transfer that both groups attest was refunded on the other chain. */
@@ -517,11 +624,12 @@ const withoutProposal = (pending, kind) => {
  * A change to the controller (`target` 'controller') or the bridge ('bridge'). `change` is one of
  *   { propose: { kind, value } }, { cancel: kind }, { activate: kind }        both
  *   { lowerMaxBridgeMint }, { clearMinter: true }, { bridgeFee: { bps, treasury } }, { pauser }, { paused }   controller
+ *   { announce: text }, or { announce: { say: text, label, content } } to carry other metadata as well      controller
  *   { guardian }, { closed }                                                  bridge
  * `signer` is who acts, if that is not the administrator: the pauser or the guardian. `nativeScript` is needed when a
- * multisig script acts.
+ * multisig script acts. `expired` cancels a proposal of the controller whose window is over, which anyone may do.
  */
-export async function govern(lucid, deployment, target, change, { signer, nativeScript } = {}) {
+export async function govern(lucid, deployment, target, change, { signer, nativeScript, expired = false } = {}) {
   const isController = target === 'controller';
   const script = deployment[target];
   const { utxo, state } = await (isController ? controllerState : bridgeState)(lucid, script);
@@ -541,6 +649,13 @@ export async function govern(lucid, deployment, target, change, { signer, native
   } else if (name === 'cancel') {
     redeemer = at(2, 5)(BigInt(kinds.indexOf(value)));
     next = () => ({ ...state, pending: withoutProposal(state.pending, value) });
+    if (expired) {
+      if (!isController) throw new Error('Only a proposal of the controller is cleared away by anyone');
+      const waiting = state.pending.find((item) => item.proposal.kind === value);
+      if (!waiting) throw new Error('No such proposal is waiting');
+      window = { from: Math.floor((Number(waiting.readyAt) + PROPOSAL_WINDOW) / 1000) + 1 };
+      who = null;
+    }
   } else if (name === 'activate') {
     const waiting = state.pending.find((item) => item.proposal.kind === value);
     if (!waiting) throw new Error('No such proposal is waiting');
@@ -561,10 +676,13 @@ export async function govern(lucid, deployment, target, change, { signer, native
   } else {
     const [data, changed] = (isController ? {
       lowerMaxBridgeMint: () => [make(4)(BigInt(value)), { maxBridgeMint: value }],
-      clearMinter: () => [make(5)(), { minter: null }],
+      // A bridge that waits to be appointed is dropped with the one in office.
+      clearMinter: () => [make(5)(), { minter: null, pending: state.pending.filter((item) => item.proposal.kind !== 'minter') }],
       bridgeFee: () => [make(6)(BigInt(value.bps), option(value.treasury, addressData)), { bridgeFeeBps: value.bps, treasury: value.treasury }],
       pauser: () => [make(7)(credentialData(value)), { pauser: value }],
       paused: () => [make(value ? 8 : 9)(), { paused: value }],
+      // Changes nothing: the transaction is the administrator's word for what its metadata says.
+      announce: () => [make(11)(), {}],
     } : {
       guardian: () => [make(7)(credentialData(value)), { guardian: value }],
       closed: () => [make(value ? 9 : 10)(), { closed: value }],
@@ -573,8 +691,14 @@ export async function govern(lucid, deployment, target, change, { signer, native
     next = () => ({ ...state, ...changed });
   }
   const { tx, end } = within(lucid, started, window);
-  const changed = tx.collectFrom([utxo], cbor(redeemer))
-    .pay.ToContract(script.address, inline((isController ? controllerData : bridgeData)(next(end))), utxo.assets);
+  const carried = name === 'announce' && typeof value === 'object' ? value : null;
+  let changed = said(tx.collectFrom([utxo], cbor(redeemer))
+    .pay.ToContract(script.address, inline((isController ? controllerData : bridgeData)(next(end))), utxo.assets),
+  `XFN ${target}: ${name}${expired ? ' (its time is over)' : ''}`, inWords(carried ? carried.say ?? '' : value));
+  if (carried?.label !== undefined) {
+    if (Number(carried.label) === MESSAGE) throw new Error('That label holds the message. Say it with `say`');
+    changed = changed.attachMetadata(Number(carried.label), carried.content);
+  }
   return who ? authorize(lucid, changed, who, nativeScript) : changed;
 }
 
@@ -582,6 +706,9 @@ export async function govern(lucid, deployment, target, change, { signer, native
 export async function recover(lucid, deployment, target, utxo, { nativeScript } = {}) {
   const isController = target === 'controller';
   const { utxo: stateUtxo, state } = await (isController ? controllerState : bridgeState)(lucid, deployment[target]);
-  const tx = lucid.newTx().readFrom([stateUtxo, deployment.refs[target]]).collectFrom([utxo], cbor(make(isController ? 10 : 8)()));
+  const tx = said(
+    lucid.newTx().readFrom([stateUtxo, deployment.refs[target]]).collectFrom([utxo], cbor(make(isController ? 10 : 8)())),
+    `XFN ${target}: recover what was sent by mistake`, `${utxo.txHash}#${utxo.outputIndex}`,
+  );
   return authorize(lucid, tx, state.admin, nativeScript);
 }

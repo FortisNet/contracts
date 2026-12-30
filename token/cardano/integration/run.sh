@@ -67,9 +67,9 @@ trap finish EXIT
 # The scripts with one change: proposals wait 5 seconds instead of two days.
 mkdir "$work/project"
 cp -R ../aiken.toml ../aiken.lock ../lib ../validators "$work/project/"
-sed -i.bak 's/config_delay = 172_800_000/config_delay = 5_000/' "$work/project/lib/xfn/tx.ak"
-! cmp -s "$work/project/lib/xfn/tx.ak" "$work/project/lib/xfn/tx.ak.bak" || { echo "The delay was not found" >&2; exit 1; }
-rm "$work/project/lib/xfn/tx.ak.bak"
+sed -i.bak 's/config_delay = 172_800_000/config_delay = 5_000/' "$work/project/lib/xfn/token/tx.ak"
+! cmp -s "$work/project/lib/xfn/token/tx.ak" "$work/project/lib/xfn/token/tx.ak.bak" || { echo "The delay was not found" >&2; exit 1; }
+rm "$work/project/lib/xfn/token/tx.ak.bak"
 (cd "$work/project" && "$AIKEN" build >"$work/build.log" 2>&1) || { cat "$work/build.log" >&2; exit 1; }
 
 # Every run starts a new ledger; only the programs are kept.

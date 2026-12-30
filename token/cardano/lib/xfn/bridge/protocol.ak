@@ -7,13 +7,9 @@
 
 use aiken/crypto.{ScriptHash}
 use aiken/primitive/bytearray
-use cardano/address.{
-  Address, Credential, Inline, Pointer, Script, VerificationKey,
-}
+use cardano/address
 use cardano/transaction.{OutputReference}
-
-/// 2 billion XFN, the cap on every chain.
-pub const max_supply = 2_000_000_000_000_000
+use xfn/token/party.{party_of, uint, word}
 
 /// Account layouts, as in `ChainTypes.sol`.
 pub const evm = 1
@@ -24,9 +20,6 @@ pub const tagged20 = 3
 
 /// Chains without an EIP-155 ID have one assigned by governance, from 2^32 up.
 pub const first_assigned_chain_id = 4_294_967_296
-
-/// 2^32 + 1815. Every other chain ID is a Cardano test network.
-pub const cardano_mainnet = 4_294_969_111
 
 /// Signature checks have to fit in one transaction with everything else.
 pub const max_validators_per_group = 16
@@ -110,17 +103,6 @@ const domain_prefix =
     |> bytearray.concat(crypto.keccak_256("FortisNet Interledger Bridge"))
     |> bytearray.concat(crypto.keccak_256("1"))
 
-/// A `uint256` as Solidity encodes it. Fails for a number that is negative or too large.
-fn uint(value: Int) -> ByteArray {
-  bytearray.from_int_big_endian(value, 32)
-}
-
-/// A `bytes32`.
-fn word(value: ByteArray) -> ByteArray {
-  expect bytearray.length(value) == 32
-  value
-}
-
 pub fn transfer_id(t: Transfer) -> ByteArray {
   transfer_domain
     |> bytearray.concat(uint(t.source_chain_id))
@@ -160,18 +142,6 @@ pub fn evidence_hash(r: Receipt, supply_after_burn: Int) -> ByteArray {
   receipt_bytes(r)
     |> bytearray.concat(uint(supply_after_burn))
     |> crypto.keccak_256
-}
-
-/// `FortisNetToken.computeSourceBurnId` identifies a burn by the same three values.
-pub fn source_burn_id(
-  chain_id: Int,
-  reference: ByteArray,
-  index: Int,
-) -> ByteArray {
-  uint(chain_id)
-    |> bytearray.concat(word(reference))
-    |> bytearray.concat(uint(index))
-    |> crypto.blake2b_256
 }
 
 /// What validators sign. An EVM bridge puts its address in the EIP-712 domain; this one puts its party in the
@@ -347,43 +317,6 @@ pub fn is_valid_party(party: ByteArray, chain_type: Int) -> Bool {
   } else {
     False
   }
-}
-
-/// The party of a Cardano address: BLAKE2b-256 of its bytes (CIP-19), which do not fit in 32 bytes themselves.
-/// It covers the staking part, so the owner's staking rights cannot be exchanged on the way. Fails for an address
-/// the ledger would reject and for the obsolete pointer addresses.
-pub fn party_of(address: Address, chain_id: Int) -> ByteArray {
-  let network = if chain_id == cardano_mainnet {
-    1
-  } else {
-    0
-  }
-  let (payment_kind, payment) = credential(address.payment_credential)
-  let (stake_kind, stake) = when address.stake_credential is {
-    None -> (6, "")
-    Some(Inline(stake)) -> {
-      let (kind, hash) = credential(stake)
-      (2 * kind, hash)
-    }
-    Some(Pointer { .. }) -> fail
-  }
-  bytearray.concat(payment, stake)
-    |> bytearray.push(16 * ( payment_kind + stake_kind ) + network)
-    |> crypto.blake2b_256
-}
-
-fn credential(value: Credential) -> (Int, ByteArray) {
-  let (kind, hash) = when value is {
-    VerificationKey(hash) -> (0, hash)
-    Script(hash) -> (1, hash)
-  }
-  expect bytearray.length(hash) == 28
-  (kind, hash)
-}
-
-/// Whether the ledger can hold such a credential.
-pub fn is_valid_credential(value: Credential) -> Bool {
-  credential(value).1st >= 0
 }
 
 /// The party of a script's plain address.

@@ -2,12 +2,13 @@
 
 use aiken/collection/list
 use aiken/primitive/bytearray
-use cardano/address.{Address, Inline, Pointer, Script, VerificationKey}
+use cardano/address.{Address, Inline, VerificationKey}
 use cardano/transaction.{OutputReference}
-use xfn/fixtures
-use xfn/protocol.{
+use xfn/bridge/fixtures
+use xfn/bridge/protocol.{
   BurnFinalized, Certificate, LockFinalized, Receipt, Transfer, Validators,
 }
+use xfn/token/party
 
 const key = bytearray.replicate(28, 0xa1)
 
@@ -127,46 +128,14 @@ test parties_of_other_chains() {
   }
 }
 
-test every_kind_of_address_has_its_own_party() {
-  let of = fn(payment, stake) {
-    protocol.party_of(
-      Address { payment_credential: payment, stake_credential: stake },
-      protocol.cardano_mainnet,
-    )
-  }
-  let all = [
-    of(VerificationKey(key), None),
-    of(Script(key), None),
-    of(VerificationKey(key), Some(Inline(VerificationKey(stake)))),
-    of(Script(key), Some(Inline(VerificationKey(stake)))),
-    of(VerificationKey(key), Some(Inline(Script(stake)))),
-    of(Script(key), Some(Inline(Script(stake)))),
-    protocol.party_of(address.from_verification_key(key), 1815),
-  ]
-  and {
-    list.length(list.unique(all)) == 7,
-    // From the JavaScript fixtures.
-    of(VerificationKey(key), Some(Inline(VerificationKey(stake)))) == fixtures.outgoing.depositor,
-  }
-}
-
-test pointer_addresses_are_refused() fail {
-  let pointer = Pointer {
-    slot_number: 1,
-    transaction_index: 1,
-    certificate_index: 1,
-  }
-  protocol.party_of(
+test parties_match_javascript() {
+  party.party_of(
     Address {
       payment_credential: VerificationKey(key),
-      stake_credential: Some(pointer),
+      stake_credential: Some(Inline(VerificationKey(stake))),
     },
-    1,
-  ) != ""
-}
-
-test impossible_addresses_are_refused() fail {
-  protocol.party_of(address.from_verification_key(#"a1"), 1) != ""
+    party.cardano_mainnet,
+  ) == fixtures.outgoing.depositor
 }
 
 test nonces_match_javascript() {
@@ -190,7 +159,7 @@ const validators =
 
 const digest =
   protocol.attestation_digest(
-    protocol.cardano_mainnet,
+    party.cardano_mainnet,
     fixtures.bridge_party,
     BurnFinalized,
     fixtures.incoming_id,

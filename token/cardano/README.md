@@ -1,4 +1,10 @@
-# FortisNet Token on Cardano
+# FortisNet Token (XFN) on Cardano
+
+> FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy with a 2 billion supply cap. The policy cannot be changed, and nobody can freeze, take or block XFN.
+
+Website: https://fortisnet.io
+Contact: support@fortisnet.io
+Security: security@fortisnet.io
 
 [All FortisNet contracts](../../README.md) · [Bridge protocol](../protocol/README.md)
 
@@ -6,10 +12,12 @@ XFN on Cardano is a native token. The ledger itself moves it, so sending it cost
 script. Two scripts, written in [Aiken](https://aiken-lang.org) for Plutus V3, decide only about new XFN:
 
 ```text
-validators/controller.ak   The minting policy: genesis supply, governance, and what a bridge may mint and burn
-validators/bridge.ak       Moves XFN between Cardano and one other chain
-lib/xfn/                   Shared types, the bridge protocol, and reading of transactions
-validators/tests/          Whole transactions, each valid one and the same with one thing wrong
+validators/token/          The token: controller.ak, its minting policy with genesis supply, governance, and what its bridge may mint and burn
+validators/bridge/         The bridge: bridge.ak, which moves XFN between Cardano and one other chain
+lib/xfn/token/             What the token is made of: its state, its names, the cap, and reading of transactions
+lib/xfn/bridge/            What only the bridge needs: the bridge protocol, its state and its test fixtures
+registry/                  The logo for the Cardano Token Registry
+..._test.ak                Tests next to what they test: whole transactions, each valid one and the same with one thing wrong
 plutus.json                The compiled scripts, which deployment uses
 src/xfn.mjs                Builds every transaction the scripts accept
 deploy/                    Deployment, and the administrator's transactions
@@ -20,7 +28,7 @@ integration/               The whole system on a real Cardano node
 
 | Property | Value |
 | --- | --- |
-| Name, ticker, decimals | `FortisNet`, `XFN`, 6 |
+| Name, ticker, decimals | `XFN`, `XFN`, 6 |
 | Asset name | `0014df10` + `XFN`: a fungible token under [CIP-68](https://cips.cardano.org/cip/CIP-68), with its metadata on the ledger |
 | Supply | At most 2,000,000,000 XFN, enforced by the policy |
 | Can be frozen, taken back or paused | No. Pausing stops only bridge mints |
@@ -59,6 +67,23 @@ same action. The administrator can replace the bridge with another one after a t
 no longer mint or burn, but it still refunds what is locked in it, and the new bridge mints what was burned on the other
 chain for the old one. See [Replacing the bridge](#replacing-the-bridge).
 
+**What stays.** Three outputs at the controller's address can never be spent away: the state, which every change makes
+anew in the same place; the metadata; and any output that carries a published script, which transactions refer to. A
+mint for the bridge does not fit in a transaction that carries both scripts, so they are published once and stay.
+`deploy.mjs publish` looks whether they are still where the records say and publishes again what is not.
+
+**Proposals.** A sensitive change waits two days and can then be carried out for seven. The administrator and the
+pauser can cancel it. Once its seven days are over, anyone can clear it away (`change ... '{"cancel":"minter"}'
+--expired`). Clearing the minter also drops a bridge that waits to be appointed, so that nobody can undo the stop.
+
+**Announcing.** The administrator can make a transaction that changes nothing (`change ... '{"announce":"..."}'`). It
+shows that whoever controls the token made it, so what it carries in its metadata is the administrator's word: a
+message, or a registration of the token. The controller cannot see metadata and checks none of it.
+
+**Changes that change nothing** are refused: pausing what is paused, setting the pauser or the fee that is already set.
+Each would only take the state from whoever was about to use it. The pauser can be neither the controller itself nor
+the bridge, because both take part in transactions that anyone can make.
+
 **Time.** A script sees only the window in which its transaction is valid. "Before" has to hold at the end of that window,
 "after" at its start.
 
@@ -95,7 +120,15 @@ node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file ~/deploye
   --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2
 ```
 
-Each shows its plan; add `--broadcast` to send. A run that was interrupted is finished by running it again. The
+**An ID of a wanted form.** The policy's ID follows from the controller's code, the output its creation spends and a
+nonce that the script ignores. `node deploy/vanity.mjs --seed <transaction>#<index> --prefix d608f --suffix bc464`
+looks for the nonce that gives an ID beginning and ending so, and `--estimate` says how long that takes on the
+machine: every digit wanted is 16 times the work. The trying is done by `deploy/vanity.c`, which the script compiles
+itself and which needs a C compiler. Deploy with the `--seed` and `--nonce` it prints. Whatever is found
+holds only for the code as it is then.
+
+Each shows its plan; add `--broadcast` to send. The token's plan lists its metadata, which is in `METADATA` in `src/xfn.mjs` and
+can never be corrected afterwards: read it before you send. The script reads it back from the ledger and checks it. A run that was interrupted is finished by running it again. The
 genesis supply (`--genesis`, default 10,000,000) goes to the administrator, which should be a multisig.
 
 The administrator then acts through `change`, which prints a transaction for its wallet to sign. In order:
@@ -127,7 +160,36 @@ replaces.
 A new bridge inherits only from the one bridge it replaces, so let everything that was on its way to an earlier one
 arrive before replacing a bridge a second time. The old bridge and its validators have no power left after step 3.
 
+## Standards
+
+| Standard | Here |
+| --- | --- |
+| [CIP-14](https://cips.cardano.org/cip/CIP-14), fingerprint | Derived from the policy and the name. The deployment prints it |
+| [CIP-20](https://cips.cardano.org/cip/CIP-20), messages | Every transaction of the administrator says in words what it does. Nothing checks the words |
+| [CIP-26](https://cips.cardano.org/cip/CIP-26), token registry | Not on the ledger: an entry to submit once XFN exists on the main network, see below |
+| [CIP-31](https://cips.cardano.org/cip/CIP-31), [CIP-32](https://cips.cardano.org/cip/CIP-32), [CIP-33](https://cips.cardano.org/cip/CIP-33) | The state is read by reference, datums are inline, and the scripts are published once |
+| [CIP-57](https://cips.cardano.org/cip/CIP-57), blueprint | `plutus.json`, which the build writes and the tests compare with the source |
+| [CIP-67](https://cips.cardano.org/cip/CIP-67), [CIP-68](https://cips.cardano.org/cip/CIP-68) | XFN has the label 333, its metadata the label 100, in version 1 of the datum, which the controller demands |
+| [CIP-88](https://cips.cardano.org/cip/CIP-88), policy registration | Not possible yet: version 1 knows only native scripts, and XFN's policy is a Plutus script. An announcement by the administrator can carry a registration once the standard takes one from such a policy |
+
+**The token registry.** Many wallets and explorers take a token's name, decimals and logo from the
+[Cardano Token Registry](https://github.com/cardano-foundation/cardano-token-registry) and not from the ledger.
+`node deploy/deploy.mjs registry mainnet` prints the subject, the fingerprint and the commands that make the entry
+from the same values as the metadata, with the logo in `registry/xfn.png`. The registry asks for no source code. A
+native token's entry carries its policy script; XFN's policy is a Plutus script, so its entry carries none and is
+signed with a key of your own. Keep that key: a later change of the entry is signed with it again.
+
 ## For relayers
 
-A mint needs the current tree of all earlier mints. Rebuild it from the transactions that spent the controller's state:
-each names its transfer and its burn. `Minted` in `src/xfn.mjs` keeps it. If a tree is lost, nothing is lost with it.
+A mint needs the current tree of all earlier mints. `Minted` in `src/xfn.mjs` keeps it. If it is lost, nothing is lost
+with it: `rebuildMinted(lucid, controller, kupoUrl)` makes it again from the transactions that spent the controller's
+state, and checks the result against the ledger. Each mint names its transfer and its burn in its redeemer, but Kupo
+does not report redeemers reliably, so every mint this library builds also carries the two as a note in its metadata,
+under the label 5785166, and the note is what is read. Build mints with this library, or add the same note.
+
+Every mint and every burn for the bridge spends the controller's one state, so they happen one after another: about
+one in each block. A relayer whose transaction loses to another builds it again on the new state.
+
+`supply` in the state counts what was minted less what the bridge burned. XFN that holders burn themselves is not
+taken off, so an indexer that wants the supply in circulation subtracts those burns, which carry the redeemer
+`HolderBurn`.

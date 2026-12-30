@@ -6,7 +6,7 @@ use aiken/interval.{Finite}
 use cardano/address.{Address, Credential, Script, VerificationKey}
 use cardano/assets.{AssetName, Assets, PolicyId}
 use cardano/transaction.{InlineDatum, Input, Output, Transaction, ValidityRange}
-use xfn/types.{Pending}
+use xfn/token/types.{Pending}
 
 /// Two days between announcing a sensitive change and being able to make it, and seven days to make it in.
 pub const config_delay = 172_800_000
@@ -28,16 +28,6 @@ pub fn end_of(range: ValidityRange) -> Int {
 pub fn start_of(range: ValidityRange) -> Int {
   expect Finite(start) = range.lower_bound.bound_type
   start
-}
-
-/// `block.timestamp < seconds` on an EVM chain.
-pub fn is_before(range: ValidityRange, seconds: Int) -> Bool {
-  end_of(range) <= seconds * 1000
-}
-
-/// `block.timestamp >= seconds` on an EVM chain.
-pub fn is_from(range: ValidityRange, seconds: Int) -> Bool {
-  start_of(range) >= seconds * 1000
 }
 
 /// A key signs the transaction. A script, such as a native multisig, takes part by spending one of its outputs or
@@ -156,6 +146,21 @@ pub fn cancel(
   let rest = without(pending, kind, kind_of)
   expect list.length(rest) < list.length(pending)
   rest
+}
+
+/// Whether the waiting proposal of a kind can no longer be carried out, because its window is over. Fails if there
+/// is none.
+pub fn is_expired(
+  pending: List<Pending<p>>,
+  kind: Int,
+  kind_of: fn(p) -> Int,
+  range: ValidityRange,
+) -> Bool {
+  expect Some(Pending { ready_at, .. }) = list.find(
+    pending,
+    fn(item) { kind_of(item.proposal) == kind },
+  )
+  start_of(range) > ready_at + proposal_window
 }
 
 /// Takes out the waiting proposal of a kind, if this is within its window.

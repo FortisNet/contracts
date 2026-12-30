@@ -318,6 +318,28 @@ await until(Number(stranded.transfer.burnBefore) + 1);
 await send(stranger, x.refund(stranger, d1, { id: stranded.id }));
 check('what is locked in the old bridge is refunded', await total(addresses.alice) === holding + 100n * XFN && await total(d.bridge.address) === 0n);
 
+// ---------------------------------------------------------------- announcing
+const beforeAnnouncing = (await x.controllerState(admin, d.controller)).state;
+await cosigned('controller', { announce: { say: 'XFN is registered', label: 867, content: { registered: 'XFN', by: 'the administrator' } } });
+check('the administrator announces, and nothing changes', JSON.stringify((await x.controllerState(admin, d.controller)).state, (_, v) => (typeof v === 'bigint' ? String(v) : v))
+  === JSON.stringify(beforeAnnouncing, (_, v) => (typeof v === 'bigint' ? String(v) : v)));
+await refused('nobody else announces', async () => {
+  await send(stranger, x.govern(stranger, d, 'controller', { announce: 'a stranger says so' }, { signer: credential(addresses.stranger) }));
+}, /failed|crashed/i);
+
+// ---------------------------------------------------------------- what cannot go missing
+await refused('not even the administrator takes a published script', async () => {
+  // The bridge's script is kept at the controller's address too.
+  const taking = await x.recover(admin, d, 'controller', d2.refs.bridge, { nativeScript: multisig });
+  await send(admin, taking.addSignerKey(credential(addresses.successor).hash).addSignerKey(credential(addresses.admin).hash), keys.successor);
+}, /failed|crashed/i);
+check('every script is still published', (await run('publish')).includes('Every script is published'));
+const rebuilt = await x.rebuildMinted(admin, d.controller, process.env.KUPO_URL);
+check('the record of mints is rebuilt from the ledger alone', rebuilt.root === minted.root && rebuilt.root === (await x.controllerState(admin, d.controller)).state.minted);
+await cosigned('controller', { paused: true });
+await refused('pausing what is paused changes nothing', () => cosigned('controller', { paused: true }), /failed|crashed/i);
+await cosigned('controller', { paused: false });
+
 // ---------------------------------------------------------------- everything adds up
 const circulating = (await Promise.all([...Object.values(addresses), bob, treasury, d.bridge.address, d2.bridge.address, d.controller.address].map(total)))
   .reduce((a, b) => a + b, 0n);

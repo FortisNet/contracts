@@ -1,11 +1,11 @@
-//// Controls XFN on Cardano.
-////
-//// XFN is a native token: the ledger itself moves it, and no script runs when somebody pays with it. This script is
-//// the token's minting policy and also keeps the state that decides about new XFN. The rules are those of
-//// `FortisNetToken` on EVM chains: one genesis mint, then only the appointed bridge can mint, sensitive changes wait
-//// two days, and one source burn is minted once.
+//// FortisNet Token (XFN) is a multichain digital token designed
+//// for the AI agent economy with a 2 billion supply cap.
 ////
 //// The policy cannot be changed, and nobody can freeze, take or block XFN.
+////
+//// - Website: https://fortisnet.io
+//// - Contact: support@fortisnet.io
+//// - Security contact: security@fortisnet.io
 
 use aiken/collection/list
 use aiken/collection/pairs
@@ -15,17 +15,18 @@ use aiken/merkle_patricia_forestry.{Proof}
 use cardano/address.{Address, Credential, Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{
-  InlineDatum, OutputReference, Transaction, ValidityRange, Withdraw,
+  InlineDatum, Output, OutputReference, Transaction, ValidityRange, Withdraw,
 }
-use xfn/names
-use xfn/protocol.{max_supply}
-use xfn/tx
-use xfn/types.{
-  ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
-  ByController, CancelController, ClearMinter, ControllerAdmin,
-  ControllerProposal, ControllerRedeemer, ControllerState, CreateToken,
-  FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter, Pause,
-  ProposeController, RecoverFromController, SetBridgeFee, SetPauser,
+use xfn/token/names
+use xfn/token/party
+use xfn/token/supply.{max_supply}
+use xfn/token/tx
+use xfn/token/types.{
+  ActivateController, Announce, Authorization, BridgeAction, BridgeBurn,
+  BridgeMint, ByController, CancelController, Cip68Datum, ClearMinter,
+  ControllerAdmin, ControllerProposal, ControllerRedeemer, ControllerState,
+  CreateToken, FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter,
+  Pause, ProposeController, RecoverFromController, SetBridgeFee, SetPauser,
   TokenRedeemer, Unpause,
 }
 
@@ -36,8 +37,9 @@ const max_fee_bps = 200
 const default_max_bridge_mint = 1_000_000_000_000
 
 /// `seed` is an output that the creating transaction spends, which makes the policy unique and creation possible
-/// only once.
-validator controller(seed: OutputReference) {
+/// only once. `nonce` does nothing. Any other one gives the policy another ID, so one can be looked for that gives
+/// an ID of a wanted form; `deploy/vanity.mjs` does that.
+validator controller(seed: OutputReference, _nonce: ByteArray) {
   mint(redeemer: TokenRedeemer, policy: PolicyId, self: Transaction) {
     when redeemer is {
       CreateToken -> is_created(self, seed, policy)
@@ -79,6 +81,8 @@ validator controller(seed: OutputReference) {
           // The metadata can never leave, so it can never change.
           assets.quantity_of(input.output.value, policy, names.metadata) == 0,
           assets.quantity_of(input.output.value, policy, names.controller) == 0,
+          // Nor can a published script: transactions refer to it, and a mint for the bridge is too large without.
+          input.output.reference_script == None,
         }
       }
       _ -> {
@@ -114,6 +118,7 @@ fn is_created(
   let here = address.from_script(policy)
   let output = tx.output_with(self.outputs, policy, names.controller)
   let metadata = tx.output_with(self.outputs, policy, names.metadata)
+  let only_metadata: Data = assets.from_asset(policy, names.metadata, 1)
   expect InlineDatum(datum) = output.datum
   expect state: ControllerState = datum
   let initial = ControllerState {
@@ -130,7 +135,7 @@ fn is_created(
   }
   and {
     list.any(self.inputs, fn(input) { input.output_reference == seed }),
-    protocol.is_valid_credential(state.admin),
+    party.is_valid_credential(state.admin),
     state.admin != Script(policy),
     state.supply > 0,
     state.supply <= max_supply,
@@ -146,6 +151,21 @@ fn is_created(
     ),
     metadata.address == here,
     metadata.reference_script == None,
+    // It stays for good, so it holds nothing but its token, and a datum that wallets can read.
+    assets.match(metadata.value, only_metadata, fn(have, want) { have >= want }),
+    is_metadata(metadata),
+  }
+}
+
+/// Whether an output carries metadata in the form of CIP-68, version 1. What the metadata says is up to whoever
+/// creates the token, and can never be corrected.
+fn is_metadata(output: Output) -> Bool {
+  when output.datum is {
+    InlineDatum(datum) -> {
+      expect Cip68Datum { version, .. }: Cip68Datum = datum
+      version == 1
+    }
+    _ -> False
   }
 }
 
@@ -201,7 +221,7 @@ fn from_bridge(
         }
       // Inserting fails for a key that is already there.
       expect [transfer_proof, burn_proof] = proofs
-      let burn = protocol.source_burn_id(
+      let burn = supply.source_burn_id(
         source_chain_id,
         burn_reference,
         burn_index,
@@ -232,10 +252,12 @@ fn from_bridge(
 
 // ---------------------------------------------------------------- governance
 
+const minter_kind = 1
+
 fn kind_of(proposal: ControllerProposal) -> Int {
   when proposal is {
     ControllerAdmin(_) -> 0
-    Minter(_) -> 1
+    Minter(_) -> minter_kind
     MaxBridgeMint(_) -> 2
   }
 }
@@ -266,8 +288,15 @@ fn govern(
       }
     }
     // Cancelling only takes away something that was never granted.
+    // Anyone may clear away a proposal whose window is over.
     CancelController(kind) -> {
-      expect by_admin_or_pauser()
+      expect
+        by_admin_or_pauser() || tx.is_expired(
+          state.pending,
+          kind,
+          kind_of,
+          self.validity_range,
+        )
       ControllerState {
         ..state,
         pending: tx.cancel(state.pending, kind, kind_of),
@@ -279,30 +308,53 @@ fn govern(
       expect limit > 0 && limit < state.max_bridge_mint
       ControllerState { ..state, max_bridge_mint: limit }
     }
-    // Stop the bridge from minting and burning at once.
+    // Stop the bridge from minting and burning at once. A bridge that waits to be appointed is dropped with it, or
+    // anyone could undo the stop by carrying out that proposal.
     ClearMinter -> {
       expect by_admin()
       expect state.minter != None
-      ControllerState { ..state, minter: None }
+      ControllerState {
+        ..state,
+        minter: None,
+        pending: list.filter(
+          state.pending,
+          fn(item) { kind_of(item.proposal) != minter_kind },
+        ),
+      }
     }
     SetBridgeFee { fee_bps, treasury } -> {
       expect by_admin()
       expect fee_bps >= 0 && fee_bps <= max_fee_bps
       expect is_treasury(policy, treasury, fee_bps)
+      // A change that changes nothing only takes the state from whoever was about to use it.
+      expect fee_bps != state.bridge_fee_bps || treasury != state.treasury
       ControllerState { ..state, bridge_fee_bps: fee_bps, treasury }
     }
     SetPauser(pauser) -> {
       expect by_admin()
-      expect protocol.is_valid_credential(pauser)
+      expect party.is_valid_credential(pauser)
+      expect pauser != state.pauser
+      // Whoever spends the state takes part as this script, and the bridge takes part in every mint and burn: as
+      // pauser, either would let anyone pause.
+      expect pauser != Script(policy) && !is_minter(state, pauser)
       ControllerState { ..state, pauser }
     }
     Pause -> {
       expect by_admin_or_pauser()
+      expect !state.paused
       ControllerState { ..state, paused: True }
     }
     Unpause -> {
       expect by_admin()
+      expect state.paused
       ControllerState { ..state, paused: False }
+    }
+    // The state stays as it is. A script cannot see a transaction's metadata, so what is announced there is not
+    // checked here: that the administrator took part is all this says. Nobody else can, or they could keep the
+    // state from whoever was about to use it.
+    Announce -> {
+      expect by_admin()
+      state
     }
     FromBridge { .. } | RecoverFromController -> fail
   }
@@ -315,15 +367,16 @@ fn is_sensible(
 ) -> Bool {
   when proposal is {
     ControllerAdmin(admin) -> and {
-        protocol.is_valid_credential(admin),
+        party.is_valid_credential(admin),
         admin != state.admin,
         admin != Script(policy),
         !is_minter(state, admin),
       }
     Minter(minter) -> and {
-        protocol.is_valid_credential(Script(minter)),
+        party.is_valid_credential(Script(minter)),
         minter != policy,
         Script(minter) != state.admin,
+        Script(minter) != state.pauser,
         !is_minter(state, Script(minter)),
       }
     MaxBridgeMint(limit) -> limit > state.max_bridge_mint && limit <= max_supply
@@ -346,7 +399,7 @@ fn is_treasury(
     None -> fee_bps == 0
     Some(treasury) -> {
       // Computing the party rejects an address that the ledger would.
-      let party = protocol.party_of(treasury, protocol.cardano_mainnet)
+      let party = party.party_of(treasury, party.cardano_mainnet)
       party != "" && treasury.payment_credential != Script(policy)
     }
   }
@@ -374,6 +427,7 @@ fn activate(
     }
     Minter(minter) -> {
       expect Script(minter) != state.admin
+      expect Script(minter) != state.pauser
       ControllerState { ..state, minter: Some(minter), pending }
     }
     MaxBridgeMint(limit) ->

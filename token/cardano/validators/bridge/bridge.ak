@@ -23,22 +23,29 @@ use cardano/certificate.{Certificate, RegisterCredential}
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Spend, Transaction, Withdraw,
 }
-use xfn/names
-use xfn/protocol.{
+use xfn/bridge/deadline
+use xfn/bridge/names as bridge_names
+use xfn/bridge/protocol.{
   AuthorizeBurn, BurnFinalized, LockFinalized, RefundFinalized,
-  RegistryFinalized, Stage, Transfer, max_supply,
+  RegistryFinalized, Stage, Transfer,
 }
-use xfn/tx
-use xfn/types.{
-  ActivateBridge, Arriving, Authorization, BridgeAction, BridgeAdmin, BridgeBurn,
-  BridgeDatum, BridgeMint, BridgeProposal, BridgeRedeemer, BridgeState,
-  BridgeTokenRedeemer, BurnWitness, ByWithdrawal, CancelBridge,
-  CancelRegistration, Close, CloseBridge, ControllerRedeemer, Counterpart,
-  CreateBridge, Deposit, FromBridge, InheritedMintWitness, Leaving, Lock,
-  MarkProcessing, MintWitness, NewCounterpart, NewValidators, Predecessor,
-  ProposeBridge, RecoverFromBridge, Refund, Register, Registration, ReopenBridge,
-  SetGuardian, State, Witness,
+use xfn/bridge/types.{
+  ActivateBridge, Arriving, BridgeAdmin, BridgeDatum, BridgeProposal,
+  BridgeRedeemer, BridgeState, BridgeTokenRedeemer, BurnWitness, ByWithdrawal,
+  CancelBridge, CancelRegistration, Close, CloseBridge, Counterpart,
+  CreateBridge, Deposit, InheritedMintWitness, Leaving, Lock, MarkProcessing,
+  MintWitness, NewCounterpart, NewValidators, Predecessor, ProposeBridge,
+  RecoverFromBridge, Refund, Register, Registration, ReopenBridge, SetGuardian,
+  State, Witness,
 }
+use xfn/token/names
+use xfn/token/party
+use xfn/token/supply.{max_supply}
+use xfn/token/tx
+use xfn/token/types.{
+  Authorization, BridgeAction, BridgeBurn, BridgeMint, ControllerRedeemer,
+  FromBridge,
+} as token_types
 
 /// `seed` makes the script unique. `controller` is the XFN policy. Both chain IDs are permanent, and so is the
 /// bridge that this one replaces, if any: a bridge to the same chain.
@@ -68,14 +75,14 @@ validator bridge(
           t.destination_chain_id == counterpart_chain_id,
           t.destination_bridge == counterpart.bridge,
           t.destination_token == counterpart.token,
-          t.depositor == protocol.party_of(depositor, local_chain_id),
+          t.depositor == party.party_of(depositor, local_chain_id),
           // A refund to one of the scripts would be lost.
           is_outside(depositor.payment_credential, policy, controller),
           protocol.is_valid_party(t.recipient, counterpart.chain_type),
           t.recipient != counterpart.bridge,
           t.recipient != counterpart.token,
           has_sound_terms(t),
-          tx.is_before(self.validity_range, t.refund_after),
+          deadline.is_before(self.validity_range, t.refund_after),
           registry_receipt_hash == None,
           tx.is_kept(
             output,
@@ -102,13 +109,13 @@ validator bridge(
           t.destination_bridge == protocol.script_party(policy, local_chain_id),
           t.destination_token == protocol.token_party(controller, names.xfn),
           protocol.is_valid_party(t.depositor, counterpart.chain_type),
-          t.recipient == protocol.party_of(recipient, local_chain_id),
+          t.recipient == party.party_of(recipient, local_chain_id),
           is_outside(recipient.payment_credential, policy, controller),
           // Checked now, so that the ada can always be returned.
-          protocol.party_of(registered_by, local_chain_id) != "",
+          party.party_of(registered_by, local_chain_id) != "",
           is_outside(registered_by.payment_credential, policy, controller),
           has_sound_terms(t),
-          tx.is_before(self.validity_range, t.refund_after),
+          deadline.is_before(self.validity_range, t.refund_after),
           tx.is_kept(
             output,
             address.from_script(policy),
@@ -161,7 +168,7 @@ validator bridge(
         )
         and {
           deposit.registry_receipt_hash == None,
-          tx.is_before(self.validity_range, deposit.transfer.refund_after),
+          deadline.is_before(self.validity_range, deposit.transfer.refund_after),
           tx.mints_exactly(self, policy, []),
           tx.is_kept(
             tx.output_with(self.outputs, policy, id),
@@ -190,7 +197,7 @@ validator bridge(
           Some(_) -> deposit.transfer.burn_before
         }
         and {
-          tx.is_from(self.validity_range, deadline),
+          deadline.is_from(self.validity_range, deadline),
           tx.mints_exactly(self, policy, [Pair(id, -1)]),
           tx.is_paid(
             self.outputs,
@@ -205,7 +212,10 @@ validator bridge(
         expect (id, Arriving(registration)) = held(input, policy)
         and {
           // The source can burn until then, so before it a refund cannot be the final word.
-          tx.is_from(self.validity_range, registration.transfer.burn_before),
+          deadline.is_from(
+            self.validity_range,
+            registration.transfer.burn_before,
+          ),
           tx.mints_exactly(self, policy, [Pair(id, -1)]),
           tx.is_paid(
             self.outputs,
@@ -226,14 +236,15 @@ validator bridge(
         }
       }
       _ -> {
-        expect assets.quantity_of(input.output.value, policy, names.bridge) == 1
+        expect
+          assets.quantity_of(input.output.value, policy, bridge_names.bridge) == 1
         expect InlineDatum(datum) = input.output.datum
         expect State(state): BridgeDatum = datum
         let next = govern(self, state, redeemer, counterpart_chain_id)
         and {
           tx.mints_exactly(self, policy, []),
           tx.is_kept(
-            tx.output_with(self.outputs, policy, names.bridge),
+            tx.output_with(self.outputs, policy, bridge_names.bridge),
             input.output.address,
             input.output.value,
             State(next),
@@ -278,7 +289,7 @@ validator bridge(
           t.destination_chain_id == local_chain_id,
           t.destination_bridge == replaced,
           t.destination_token == protocol.token_party(controller, names.xfn),
-          t.recipient == protocol.party_of(recipient, local_chain_id),
+          t.recipient == party.party_of(recipient, local_chain_id),
           is_outside(recipient.payment_credential, policy, controller),
           has_sound_terms(t),
           // The controller mints a transfer once, whichever bridge asks, and checks that the recipient is paid.
@@ -319,7 +330,7 @@ validator bridge(
                 destination_chain_id: t.destination_chain_id,
                 amount: t.amount,
               },
-              tx.is_before(self.validity_range, t.burn_before),
+              deadline.is_before(self.validity_range, t.burn_before),
               is_preimage(preimage, t.hashlock),
               tx.is_paid(self.outputs, deposit.depositor, id, ada_of(input)),
               is_attested(
@@ -401,12 +412,12 @@ fn is_created(
   seed: OutputReference,
   policy: PolicyId,
 ) -> Bool {
-  let output = tx.output_with(self.outputs, policy, names.bridge)
+  let output = tx.output_with(self.outputs, policy, bridge_names.bridge)
   expect InlineDatum(datum) = output.datum
   expect State(state): BridgeDatum = datum
   and {
     list.any(self.inputs, fn(input) { input.output_reference == seed }),
-    protocol.is_valid_credential(state.admin),
+    party.is_valid_credential(state.admin),
     protocol.valid_validators(state.validators),
     state == BridgeState {
       admin: state.admin,
@@ -417,11 +428,11 @@ fn is_created(
       closed: False,
       pending: [],
     },
-    tx.mints_exactly(self, policy, [Pair(names.bridge, 1)]),
+    tx.mints_exactly(self, policy, [Pair(bridge_names.bridge, 1)]),
     tx.is_kept(
       output,
       address.from_script(policy),
-      assets.from_asset(policy, names.bridge, 1),
+      assets.from_asset(policy, bridge_names.bridge, 1),
       datum,
     ),
   }
@@ -453,7 +464,7 @@ fn held(input: Input, policy: PolicyId) -> (ByteArray, BridgeDatum) {
 
 /// The bridge's state, which transfers only read.
 fn state_of(self: Transaction, policy: PolicyId) -> BridgeState {
-  let holder = tx.input_with(self.reference_inputs, policy, names.bridge)
+  let holder = tx.input_with(self.reference_inputs, policy, bridge_names.bridge)
   expect InlineDatum(datum) = holder.output.datum
   expect State(state): BridgeDatum = datum
   state
@@ -540,7 +551,7 @@ fn is_attested(
   )
   and {
     certificate.epoch == state.epoch,
-    tx.is_before(self.validity_range, certificate.valid_until),
+    deadline.is_before(self.validity_range, certificate.valid_until),
     protocol.is_signed(state.validators, stage, digest, certificate),
   }
 }
@@ -604,7 +615,7 @@ fn govern(
     }
     SetGuardian(guardian) -> {
       expect tx.is_authorized(self, state.admin)
-      expect protocol.is_valid_credential(guardian)
+      expect party.is_valid_credential(guardian)
       BridgeState { ..state, guardian }
     }
     // Closing only takes away, so the guardian may do it too.
@@ -633,7 +644,7 @@ fn is_sensible(
 ) -> Bool {
   when proposal is {
     BridgeAdmin(admin) ->
-      protocol.is_valid_credential(admin) && admin != state.admin
+      party.is_valid_credential(admin) && admin != state.admin
     NewValidators(validators) -> protocol.valid_validators(validators)
     // Addresses on the other chain cannot be checked from here, only their form.
     NewCounterpart(Counterpart { bridge, token, chain_type }) -> and {
