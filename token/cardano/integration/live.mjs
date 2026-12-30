@@ -125,11 +125,11 @@ const party = x.partyOf(d.bridge.address);
 const everyone = { groupA: keysOf(groups.a), groupB: keysOf(groups.b), quorumA: 16, quorumB: 16 };
 let epoch = 1;
 const NEEDS = { LOCK_FINALIZED: 'a', REGISTRY_FINALIZED: 'a', AUTHORIZE_BURN: 'b', BURN_FINALIZED: 'ab', REFUND_FINALIZED: 'ab' };
-const attest = (stage, id, evidence, { needs = NEEDS[stage], signers = groups, validators = everyone } = {}) => {
+const attest = (stage, id, evidence, { needs = NEEDS[stage], signers = groups, validators = everyone, by = { party, epoch } } = {}) => {
   const validUntil = now() + 3600;
-  const digest = p.attestationDigest({ chainId, bridge: party, stage, transferId: id, evidence, epoch, validUntil });
+  const digest = p.attestationDigest({ chainId, bridge: by.party, stage, transferId: id, evidence, epoch: by.epoch, validUntil });
   const signatures = Object.fromEntries([...needs].flatMap((g) => signers[g]).map((w) => [w.signingKey.compressedPublicKey, w.signingKey.sign(digest).serialized]));
-  return { validUntil, certificate: x.certificate({ validators, needs, epoch, validUntil, signatures }) };
+  return { validUntil, certificate: x.certificate({ validators, needs, epoch: by.epoch, validUntil, signatures }) };
 };
 const receipt = () => ({ transactionReference: hexlify(randomBytes(32)), index: 2, blockNumber: 77, blockHash: hexlify(randomBytes(32)) });
 
@@ -161,10 +161,10 @@ const arriving = (nonce, extra) => ({
   destinationToken: x.tokenParty(d.controller.hash), nonce, depositor: p.evmParty(`0x${'aa'.repeat(20)}`), recipient: x.partyOf(bob), amount: 200n * XFN,
   minimumRecipientAmount: 198n * XFN, hashlock: p.hashlockOf(secret), refundAfter: BigInt(now() + 1800), burnBefore: BigInt(now() + 3600), ...extra,
 });
-const register = async (transfer, recipient = bob) => {
+const register = async (transfer, recipient = bob, options = {}) => {
   const id = p.transferId(transfer);
   const lockReceipt = receipt();
-  await send(relayer, x.register(relayer, d, { transfer, recipient, lockReceipt, ...attest('LOCK_FINALIZED', id, p.receiptHash(lockReceipt)) }));
+  await send(relayer, x.register(relayer, d, { transfer, recipient, lockReceipt, ...attest('LOCK_FINALIZED', id, p.receiptHash(lockReceipt), options) }));
   return id;
 };
 await refused('the recipient has to be the one in the transfer', () => register(arriving(1n), addresses.stranger), /recipient/);
@@ -263,8 +263,64 @@ const recovering = await x.recover(admin, d, 'controller', stuck, { nativeScript
 await send(admin, recovering.addSignerKey(credential(addresses.successor).hash).addSignerKey(credential(addresses.admin).hash), keys.successor);
 check('the administrator can', !(await admin.utxosAt(d.controller.address)).some(({ txHash }) => txHash === lost));
 
+// ---------------------------------------------------------------- a new bridge takes over
+const current = { signers: rotated, validators: newValidators, by: { party, epoch } };
+// Under way when the bridge is replaced: one transfer that is burned on the other chain, and one that is locked here.
+const underWay = arriving(4n);
+const underWayId = await register(underWay, bob, current);
+const stranded = await lock({ refundAfter: now() + 120, burnBefore: now() + 121 });
+const registryThere = receipt();
+await send(relayer, x.markProcessing(relayer, d, { id: stranded.id, receipt: registryThere, ...attest('REGISTRY_FINALIZED', stranded.id, p.receiptHash(registryThere), current) }));
+// Nothing new sets out for a bridge that is about to be replaced.
+await change(admin, 'bridge', { closed: true });
+check('the bridge closes', (await x.bridgeState(admin, d.bridge)).state.closed === true);
+await refused('a closed bridge locks nothing', () => lock(), /closed to new transfers/);
+await refused('a closed bridge registers nothing', () => register(arriving(6n), bob, current), /closed to new transfers/);
+const recorded = JSON.parse(fs.readFileSync(records, 'utf8'));
+const { bridge: previousBridge, ...kept } = recorded.local;
+fs.writeFileSync(records, JSON.stringify({ ...recorded, local: { ...kept, previousBridge } }));
+const replacing = await run('bridge', ...bridgeOptions);
+check('creates a second bridge', replacing.includes('Commit'), replacing.includes('Commit') ? '' : replacing);
+const d2 = await load(admin, JSON.parse(fs.readFileSync(records, 'utf8')).local);
+check('the new bridge knows the one it replaces', d2.previous.bridge.hash === d.bridge.hash && d2.bridge.hash !== d.bridge.hash
+  && d2.bridge.predecessor.bridge === party && d2.bridge.predecessor.counterpart === counterpart.bridge);
+const d1 = d2.previous;
+const counterpart2 = { ...counterpart, bridge: p.evmParty(`0x${'b2'.repeat(20)}`) };
+await cosigned('controller', { propose: { kind: 'minter', value: d2.bridge.hash } });
+await send(admin, x.govern(admin, d2, 'bridge', { propose: { kind: 'counterpart', value: counterpart2 } }));
+const { state: { pending: [pairing] } } = await x.bridgeState(admin, d2.bridge);
+await until(Number(pairing.readyAt) / 1000);
+await change(stranger, 'controller', { activate: 'minter' });
+await send(stranger, x.govern(stranger, d2, 'bridge', { activate: 'counterpart' }));
+check('the new bridge is appointed', (await x.controllerState(admin, d.controller)).state.minter === d2.bridge.hash);
+
+// The burn on the other chain is final only now. The old bridge has the registration but no right to mint.
+const burnedThere = receipt();
+await refused('the old bridge mints nothing', () => send(relayer, mint(underWayId, current, burnedThere)), /failed|crashed/i);
+await minted.remove(underWayId, x.burnIdOf(1n, burnedThere));
+// The new bridge has its own validators, all 32 of them, in its first epoch.
+const heir = { by: { party: x.partyOf(d2.bridge.address), epoch: 1 } };
+const inherit = (transfer, burned, recipient = bob) => x.mintInherited(relayer, d2, {
+  transfer, recipient, receipt: burned, supplyAfterBurn: 5n, minted,
+  ...attest('BURN_FINALIZED', p.transferId(transfer), p.evidenceHash(burned, 5n), heir),
+});
+await refused('the new bridge takes nothing that was not for the old one', () => inherit(arriving(7n, { destinationBridge: heir.by.party }), receipt()), /Not a transfer for the bridge/);
+const before = await total(bob);
+await send(relayer, inherit(underWay, burnedThere));
+check('the new bridge mints what was burned for the old one', await total(bob) === before + 198n * XFN);
+check('the record of mints follows', (await x.controllerState(admin, d.controller)).state.minted === minted.root);
+await refused('and only once', () => inherit(underWay, receipt()), /already|exists|present|insert/i);
+await refused('the old bridge burns nothing', () => send(relayer, x.burn(relayer, d1, {
+  id: stranded.id, preimage: secret, ...attest('AUTHORIZE_BURN', stranded.id, p.receiptHash(registryThere), current),
+})), /failed|crashed/i);
+const holding = await total(addresses.alice);
+await until(Number(stranded.transfer.burnBefore) + 1);
+await send(stranger, x.refund(stranger, d1, { id: stranded.id }));
+check('what is locked in the old bridge is refunded', await total(addresses.alice) === holding + 100n * XFN && await total(d.bridge.address) === 0n);
+
 // ---------------------------------------------------------------- everything adds up
-const circulating = (await Promise.all([...Object.values(addresses), bob, treasury, d.bridge.address, d.controller.address].map(total))).reduce((a, b) => a + b, 0n);
+const circulating = (await Promise.all([...Object.values(addresses), bob, treasury, d.bridge.address, d2.bridge.address, d.controller.address].map(total)))
+  .reduce((a, b) => a + b, 0n);
 check('all XFN is accounted for', circulating === await supply() - 10n * XFN, `${circulating / XFN} XFN`);
 assert.equal(failures, 0, `${failures} checks failed`);
 console.log('\nall checks passed');

@@ -5,6 +5,11 @@
 //// transfers do not wait for one another. Two groups of validators attest what happened on the other chain. A mint
 //// needs both, so one honest group is enough to stop an unbacked mint.
 ////
+//// A bridge can replace another one. The one it replaces can no longer mint, so this one mints what was burned on
+//// the other chain for it: the same transfer, attested by this bridge's validators. See `InheritedMintWitness`.
+////
+//// The administrator or the guardian can close the bridge to new transfers; those under way still finish.
+////
 //// Leaving Cardano:  `Lock`, `MarkProcessing`, then a withdrawal with `BridgeBurn`; or `Refund` after the deadline.
 //// Arriving:         `Register`, then a withdrawal with `BridgeMint`; or `CancelRegistration` after a refund there.
 
@@ -28,18 +33,21 @@ use xfn/types.{
   ActivateBridge, Arriving, Authorization, BridgeAction, BridgeAdmin, BridgeBurn,
   BridgeDatum, BridgeMint, BridgeProposal, BridgeRedeemer, BridgeState,
   BridgeTokenRedeemer, BurnWitness, ByWithdrawal, CancelBridge,
-  CancelRegistration, Close, ControllerRedeemer, Counterpart, CreateBridge,
-  Deposit, FromBridge, Leaving, Lock, MarkProcessing, MintWitness,
-  NewCounterpart, NewValidators, ProposeBridge, RecoverFromBridge, Refund,
-  Register, Registration, SetGuardian, State, Witness,
+  CancelRegistration, Close, CloseBridge, ControllerRedeemer, Counterpart,
+  CreateBridge, Deposit, FromBridge, InheritedMintWitness, Leaving, Lock,
+  MarkProcessing, MintWitness, NewCounterpart, NewValidators, Predecessor,
+  ProposeBridge, RecoverFromBridge, Refund, Register, Registration, ReopenBridge,
+  SetGuardian, State, Witness,
 }
 
-/// `seed` makes the script unique. `controller` is the XFN policy. Both chain IDs are permanent.
+/// `seed` makes the script unique. `controller` is the XFN policy. Both chain IDs are permanent, and so is the
+/// bridge that this one replaces, if any: a bridge to the same chain.
 validator bridge(
   seed: OutputReference,
   controller: ScriptHash,
   local_chain_id: Int,
   counterpart_chain_id: Int,
+  predecessor: Option<Predecessor>,
 ) {
   mint(redeemer: BridgeTokenRedeemer, policy: PolicyId, self: Transaction) {
     when redeemer is {
@@ -51,6 +59,7 @@ validator bridge(
         let state = state_of(self, policy)
         expect Some(counterpart) = state.counterpart
         and {
+          !state.closed,
           list.any(self.inputs, fn(input) { input.output_reference == spent }),
           t.nonce == protocol.nonce_of(spent),
           t.source_chain_id == local_chain_id,
@@ -85,6 +94,7 @@ validator bridge(
         let state = state_of(self, policy)
         expect Some(counterpart) = state.counterpart
         and {
+          !state.closed,
           t.source_chain_id == counterpart_chain_id,
           t.source_bridge == counterpart.bridge,
           t.source_token == counterpart.token,
@@ -240,71 +250,47 @@ validator bridge(
     self: Transaction,
   ) {
     expect Script(policy) = account
-    expect [input] = list.filter(
+    let own_inputs = list.filter(
       self.inputs,
       fn(input) { input.output.address.payment_credential == account },
     )
-    let (id, datum) = held(input, policy)
     let state = state_of(self, policy)
     let Authorization { action, witness } = redeemer
     expect is_controller_given(self, controller, action)
-    expect tx.mints_exactly(self, policy, [Pair(id, -1)])
     when witness is {
-      // By anyone who has the sender's secret and group B's authorization.
-      BurnWitness { preimage, certificate } -> {
-        expect Leaving(deposit) = datum
-        let t = deposit.transfer
-        expect Some(evidence) = deposit.registry_receipt_hash
+      InheritedMintWitness {
+        transfer: t,
+        recipient,
+        receipt,
+        supply_after_burn,
+        certificate,
+      } -> {
+        expect Some(Predecessor { bridge: replaced, counterpart: source }) = predecessor
+        expect Some(counterpart) = state.counterpart
+        let id = protocol.transfer_id(t)
         and {
-          action == BridgeBurn {
-            transfer_id: id,
-            destination_chain_id: t.destination_chain_id,
-            amount: t.amount,
-          },
-          tx.is_before(self.validity_range, t.burn_before),
-          is_preimage(preimage, t.hashlock),
-          tx.is_paid(self.outputs, deposit.depositor, id, ada_of(input)),
-          is_attested(
-            self,
-            state,
-            AuthorizeBurn,
-            local_chain_id,
-            policy,
-            id,
-            evidence,
-            certificate,
-          ),
-        }
-      }
-      // By anyone, once both groups attest the burn on the other chain. There is no deadline: if it fails, for
-      // example because bridge mints are paused, it can be repeated.
-      MintWitness { receipt, supply_after_burn, certificate } -> {
-        expect Arriving(registration) = datum
-        let t = registration.transfer
-        and {
+          // This path looks at no output of the bridge, so it must not let one be spent.
+          own_inputs == [],
+          tx.mints_exactly(self, policy, []),
+          t.source_chain_id == counterpart_chain_id,
+          t.source_bridge == source,
+          t.source_token == counterpart.token,
+          t.destination_chain_id == local_chain_id,
+          t.destination_bridge == replaced,
+          t.destination_token == protocol.token_party(controller, names.xfn),
+          t.recipient == protocol.party_of(recipient, local_chain_id),
+          is_outside(recipient.payment_credential, policy, controller),
+          has_sound_terms(t),
+          // The controller mints a transfer once, whichever bridge asks, and checks that the recipient is paid.
           action == BridgeMint {
             transfer_id: id,
             source_chain_id: t.source_chain_id,
             burn_reference: receipt.transaction_reference,
             burn_index: receipt.index,
-            recipient: registration.recipient,
+            recipient,
             amount: t.amount,
             minimum_recipient_amount: t.minimum_recipient_amount,
           },
-          // The controller checks that this output also holds the XFN.
-          list.any(
-            self.outputs,
-            fn(output) {
-              let mark: Data = id
-              and {
-                output.address == registration.recipient,
-                output.datum == InlineDatum(mark),
-                assets.lovelace_of(output.value) >= assets.lovelace_of(
-                  input.output.value,
-                ),
-              }
-            },
-          ),
           is_attested(
             self,
             state,
@@ -315,6 +301,81 @@ validator bridge(
             protocol.evidence_hash(receipt, supply_after_burn),
             certificate,
           ),
+        }
+      }
+      _ -> {
+        expect [input] = own_inputs
+        let (id, datum) = held(input, policy)
+        expect tx.mints_exactly(self, policy, [Pair(id, -1)])
+        when witness is {
+          // By anyone who has the sender's secret and group B's authorization.
+          BurnWitness { preimage, certificate } -> {
+            expect Leaving(deposit) = datum
+            let t = deposit.transfer
+            expect Some(evidence) = deposit.registry_receipt_hash
+            and {
+              action == BridgeBurn {
+                transfer_id: id,
+                destination_chain_id: t.destination_chain_id,
+                amount: t.amount,
+              },
+              tx.is_before(self.validity_range, t.burn_before),
+              is_preimage(preimage, t.hashlock),
+              tx.is_paid(self.outputs, deposit.depositor, id, ada_of(input)),
+              is_attested(
+                self,
+                state,
+                AuthorizeBurn,
+                local_chain_id,
+                policy,
+                id,
+                evidence,
+                certificate,
+              ),
+            }
+          }
+          // By anyone, once both groups attest the burn on the other chain. There is no deadline: if it fails, for
+          // example because bridge mints are paused, it can be repeated.
+          MintWitness { receipt, supply_after_burn, certificate } -> {
+            expect Arriving(registration) = datum
+            let t = registration.transfer
+            and {
+              action == BridgeMint {
+                transfer_id: id,
+                source_chain_id: t.source_chain_id,
+                burn_reference: receipt.transaction_reference,
+                burn_index: receipt.index,
+                recipient: registration.recipient,
+                amount: t.amount,
+                minimum_recipient_amount: t.minimum_recipient_amount,
+              },
+              // The controller checks that this output also holds the XFN.
+              list.any(
+                self.outputs,
+                fn(output) {
+                  let mark: Data = id
+                  and {
+                    output.address == registration.recipient,
+                    output.datum == InlineDatum(mark),
+                    assets.lovelace_of(output.value) >= assets.lovelace_of(
+                      input.output.value,
+                    ),
+                  }
+                },
+              ),
+              is_attested(
+                self,
+                state,
+                BurnFinalized,
+                local_chain_id,
+                policy,
+                id,
+                protocol.evidence_hash(receipt, supply_after_burn),
+                certificate,
+              ),
+            }
+          }
+          InheritedMintWitness { .. } -> False
         }
       }
     }
@@ -353,6 +414,7 @@ fn is_created(
       validators: state.validators,
       epoch: 1,
       counterpart: None,
+      closed: False,
       pending: [],
     },
     tx.mints_exactly(self, policy, [Pair(names.bridge, 1)]),
@@ -544,6 +606,21 @@ fn govern(
       expect tx.is_authorized(self, state.admin)
       expect protocol.is_valid_credential(guardian)
       BridgeState { ..state, guardian }
+    }
+    // Closing only takes away, so the guardian may do it too.
+    CloseBridge -> {
+      expect
+        tx.is_authorized(self, state.admin) || tx.is_authorized(
+          self,
+          state.guardian,
+        )
+      expect !state.closed
+      BridgeState { ..state, closed: True }
+    }
+    ReopenBridge -> {
+      expect tx.is_authorized(self, state.admin)
+      expect state.closed
+      BridgeState { ..state, closed: False }
     }
     _ -> fail
   }

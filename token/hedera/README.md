@@ -161,6 +161,32 @@ that is the alias and not the long-zero form of its account ID.
 JSON-RPC returns, and `index` is the `logIndex` of the same log. Never use the native 48-byte transaction hash.
 Two references for one burn would defeat the check that each burn is minted once.
 
+## Replacing the bridge
+
+A bridge is paired for good, so a new bridge on Hedera comes with a new bridge on the other chain. The controller
+has one bridge minter, as the EVM token does: when the new bridge is appointed, the old one and its validators lose
+all power at once.
+
+1. Deploy the new bridge with two more options, both as 32-byte values: `--predecessor`, the old bridge on Hedera
+   (its EVM address left-padded), and `--predecessor-counterpart`, the bridge on the other chain that the old one
+   was paired with. Add `--replace`. They are permanent and can be read back as `predecessor()` and
+   `predecessorCounterpart()`.
+2. Deploy the new bridge on the other chain in the same way, pair the two with `setCounterpart`, and have the
+   validators stop signing `LOCK_FINALIZED` for the old pair, so that nothing new sets out for it.
+3. Call `proposeBridgeMinter` with the new bridge and, two days later, `activateBridgeMinter`.
+
+After that:
+
+- A transfer that was burned on the other chain for the old bridge is minted by the new one with
+  `mintInherited(transfer, evidence, certificate)`. Both validator groups of the **new** bridge sign `BURN_FINALIZED`
+  for the transfer's unchanged ID. They must check the burn on the old source bridge, and that the old bridge here
+  has not minted it.
+- The controller mints a transfer ID once and a source burn once, whichever bridge asks, so nothing is minted twice.
+- What is locked in the old bridge can no longer be burned. It is refunded after its deadline, less the transfer
+  fee if one is set.
+- A bridge inherits from one bridge only. Let everything on its way to the old bridge arrive before replacing a
+  bridge a second time.
+
 ## Known limits
 
 - These contracts have had an internal review, Slither, and tests on a local Hedera node. They have not had an

@@ -25,11 +25,11 @@ abstract contract BridgeTestFixture is Test {
         ethToken = new FortisNetToken(address(this), 1000 * UNIT);
         ethToken.transfer(alice, 1000 * UNIT);
         ethToken.registerChainAfterDelay(8453, ChainTypes.EVM);
-        ethBridge = new Bridge(address(this), address(ethToken), 8453, _config());
+        ethBridge = new Bridge(address(this), address(ethToken), 8453, _config(), bytes32(0), bytes32(0));
         vm.chainId(8453);
         baseToken = new FortisNetToken(address(this), 0);
         baseToken.registerChainAfterDelay(1, ChainTypes.EVM);
-        baseBridge = new Bridge(address(this), address(baseToken), 1, _config());
+        baseBridge = new Bridge(address(this), address(baseToken), 1, _config(), bytes32(0), bytes32(0));
         baseBridge.setCounterpart(_party(address(ethBridge)), _party(address(ethToken)));
         baseToken.appointBridgeMinter(address(baseBridge));
         vm.chainId(1);

@@ -5,6 +5,7 @@
 //   node deploy/deploy.mjs controller testnet --admin 0x... --account deployer --broadcast
 //   node deploy/deploy.mjs bridge testnet --admin 0x... --remote-chain 11155111 \
 //     --validators-a 0x...,0x... --quorum-a 2 --validators-b 0x...,0x... --quorum-b 2
+//   For a bridge that replaces another, add --predecessor and --predecessor-counterpart; see "Replacing the bridge".
 //
 // Nothing here can be undone on chain: the token, its keys and the genesis amount are permanent. So the
 // script only plans unless given --broadcast, refuses to deploy a second time by accident, and afterwards
@@ -41,6 +42,7 @@ const CREATION_FEE_CENTS = 120;
 const MAX_VALIDATORS = 32;
 
 export class DeployError extends Error {}
+const NO_PARTY = `0x${'0'.repeat(64)}`;
 const refuse = (message) => { throw new DeployError(message); };
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,6 +57,7 @@ export function readOptions(argv) {
       controller: { type: 'string' }, 'remote-chain': { type: 'string' },
       'validators-a': { type: 'string' }, 'validators-b': { type: 'string' },
       'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
+      predecessor: { type: 'string' }, 'predecessor-counterpart': { type: 'string' },
       account: { type: 'string' }, keystore: { type: 'string' }, 'password-file': { type: 'string' },
       deployer: { type: 'string' }, check: { type: 'string' }, records: { type: 'string', default: RECORDS },
       broadcast: { type: 'boolean', default: false }, verify: { type: 'boolean', default: false },
@@ -100,6 +103,20 @@ export function readOptions(argv) {
   }
   options.quorumA = values['quorum-a'];
   options.quorumB = values['quorum-b'];
+  // The bridge this one replaces and the bridge that one was paired with, as 32-byte parties. Both or neither.
+  for (const name of ['predecessor', 'predecessor-counterpart']) {
+    if (values[name] !== undefined && (!/^0x[0-9a-fA-F]{64}$/.test(values[name]) || same(values[name], NO_PARTY))) {
+      refuse(`--${name} must be a non-zero 32-byte value`);
+    }
+  }
+  if (!values.predecessor !== !values['predecessor-counterpart']) {
+    refuse('--predecessor and --predecessor-counterpart go together');
+  }
+  if (values.predecessor && !/^0x0{24}/.test(values.predecessor)) {
+    refuse('--predecessor is a bridge on Hedera: its EVM address, left-padded to 32 bytes');
+  }
+  options.predecessor = (values.predecessor ?? NO_PARTY).toLowerCase();
+  options.predecessorCounterpart = (values['predecessor-counterpart'] ?? NO_PARTY).toLowerCase();
   return options;
 }
 
@@ -278,7 +295,8 @@ async function preflight(options) {
     // A wrong address here would be permanent, so prove it controls the token before using it.
     await report(await inspectToken(network, plan.controller));
     plan.args = [options.admin, plan.controller, options.remoteChain,
-      `([${options.groupA}],[${options.groupB}],${options.quorumA},${options.quorumB})`];
+      `([${options.groupA}],[${options.groupB}],${options.quorumA},${options.quorumB})`,
+      options.predecessor, options.predecessorCounterpart];
   }
   const gasPrice = BigInt(await rpc(network, 'eth_gasPrice'));
   // JSON-RPC uses 18 decimals for HBAR.
@@ -305,6 +323,9 @@ function printPlan(options, plan) {
     rows.push(['controller', plan.controller], ['remote chain', options.remoteChain],
       ['validators A', `${options.quorumA} of ${options.groupA.join(', ')}`],
       ['validators B', `${options.quorumB} of ${options.groupB.join(', ')}`]);
+    if (!same(options.predecessor, NO_PARTY)) {
+      rows.push(['replaces', `${options.predecessor}, permanent`], ['paired with', options.predecessorCounterpart]);
+    }
   }
   if (!options.check) rows.push(['at most', `${hbar(plan.maximumCost)} HBAR, unused creation fee returned`]);
   for (const [name, value] of rows) console.log(`  ${name.padEnd(15)} ${value}`);
@@ -375,10 +396,18 @@ async function inspect(options, plan, address) {
       list(groupA) === list(options.groupA) && list(groupB) === list(options.groupB)],
     ['signature quorums are the intended ones',
       String(read('quorumA()(uint256)')[0]) === options.quorumA && String(read('quorumB()(uint256)')[0]) === options.quorumB],
+    [same(options.predecessor, NO_PARTY) ? 'bridge replaces no other' : 'bridge replaces the intended one',
+      same(read('predecessor()(bytes32)')[0], options.predecessor)
+        && same(read('predecessorCounterpart()(bytes32)')[0], options.predecessorCounterpart)],
     ['bridge is associated with the token', Boolean(held?.tokens?.length)],
     ['bridge is not paired yet', /^0x0{64}$/.test(read('counterpartBridge()(bytes32)')[0])],
   );
-  return { checks, details: { controller: plan.controller, contractId: contract.contract_id, remoteChainId: options.remoteChain } };
+  const replaced = same(options.predecessor, NO_PARTY) ? {}
+    : { predecessor: options.predecessor, predecessorCounterpart: options.predecessorCounterpart };
+  return {
+    checks,
+    details: { controller: plan.controller, contractId: contract.contract_id, remoteChainId: options.remoteChain, ...replaced },
+  };
 }
 
 // ---------------------------------------------------------------- deployment

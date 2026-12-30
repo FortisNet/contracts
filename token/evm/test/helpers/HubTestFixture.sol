@@ -52,7 +52,7 @@ abstract contract HubTestFixture is Test {
         FortisNetToken token = new FortisNetToken(address(this), genesis);
         if (genesis != 0) token.transfer(alice, genesis);
         token.registerChainAfterDelay(HUB, ChainTypes.EVM);
-        Bridge bridge = new Bridge(address(this), address(token), HUB, _bridgeConfig(chainId));
+        Bridge bridge = new Bridge(address(this), address(token), HUB, _bridgeConfig(chainId), bytes32(0), bytes32(0));
         bridge.setCounterpart(_party(address(hub)), _party(address(hubToken)));
         token.appointBridgeMinter(address(bridge));
         (tokens[chainId], bridges[chainId]) = (token, bridge);

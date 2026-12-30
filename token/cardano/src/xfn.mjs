@@ -145,11 +145,11 @@ const controllerFrom = (network) => ({ fields: [admin, pauser, supply, minter, m
 });
 const bridgeData = (s) => make(0)(make(0)(
   credentialData(s.admin), credentialData(s.guardian), validatorsData(s.validators), BigInt(s.epoch), option(s.counterpart, counterpartData),
-  pendingData(bridgeProposal)(s.pending),
+  bool(s.closed), pendingData(bridgeProposal)(s.pending),
 ));
-const bridgeFrom = ({ fields: [{ fields: [admin, guardian, validators, epoch, counterpart, pending] }] }) => ({
+const bridgeFrom = ({ fields: [{ fields: [admin, guardian, validators, epoch, counterpart, closed, pending] }] }) => ({
   admin: credentialFrom(admin), guardian: credentialFrom(guardian), validators: validatorsFrom(validators), epoch,
-  counterpart: optional(counterpart, counterpartFrom), pending: pendingFrom(bridgeProposalFrom)(pending),
+  counterpart: optional(counterpart, counterpartFrom), closed: closed.index === 1, pending: pendingFrom(bridgeProposalFrom)(pending),
 });
 const depositData = (d) => make(1)(make(0)(transferData(d.transfer), addressData(d.depositor), option(d.registryReceiptHash, hex)));
 const depositFrom = (network) => ({ fields: [{ fields: [transfer, depositor, evidence] }] }) => ({
@@ -174,16 +174,21 @@ export function controllerScript(lucid, seed) {
   const hash = validatorToScriptHash(script);
   return { script, hash, address: credentialToAddress(network(lucid), { type: 'Script', hash }) };
 }
-export function bridgeScript(lucid, { seed, controller, localChainId, counterpartChainId }) {
+/**
+ * `predecessor` is the bridge that this one replaces, if any: `{ bridge, counterpart }`, the parties of that bridge and
+ * of the bridge on the other chain it was paired with.
+ */
+export function bridgeScript(lucid, { seed, controller, localChainId, counterpartChainId, predecessor = null }) {
+  const replaced = option(predecessor, ({ bridge, counterpart }) => make(0)(hex(bridge), hex(counterpart)));
   const script = {
     type: 'PlutusV3',
-    script: applyParamsToScript(compiled('bridge'), [outRef(seed), controller, BigInt(localChainId), BigInt(counterpartChainId)]),
+    script: applyParamsToScript(compiled('bridge'), [outRef(seed), controller, BigInt(localChainId), BigInt(counterpartChainId), replaced]),
   };
   const hash = validatorToScriptHash(script);
   const credential = { type: 'Script', hash };
   return {
     script, hash, address: credentialToAddress(network(lucid), credential), rewardAddress: credentialToRewardAddress(network(lucid), credential),
-    localChainId: BigInt(localChainId), counterpartChainId: BigInt(counterpartChainId),
+    localChainId: BigInt(localChainId), counterpartChainId: BigInt(counterpartChainId), predecessor,
   };
 }
 
@@ -216,7 +221,7 @@ export function createToken(lucid, { seed, admin, genesis, recipient }) {
 
 /** Creates a bridge and registers the reward account through which it works with the controller. */
 export function createBridge(lucid, { bridge, seed, admin, validators }) {
-  const state = { admin, guardian: admin, validators, epoch: 1n, counterpart: null, pending: [] };
+  const state = { admin, guardian: admin, validators, epoch: 1n, counterpart: null, closed: false, pending: [] };
   return lucid.newTx().collectFrom([seed]).attach.MintingPolicy(bridge.script)
     .mintAssets({ [unit(bridge, NAMES.bridge)]: 1n }, cbor(make(0)()))
     .pay.ToContract(bridge.address, inline(bridgeData(state)), { lovelace: STATE_ADA, [unit(bridge, NAMES.bridge)]: 1n })
@@ -285,6 +290,7 @@ function checkTerms(t) {
 export async function lock(lucid, { controller, bridge, refs }, terms) {
   const { utxo: stateUtxo, state } = await bridgeState(lucid, bridge);
   if (!state.counterpart) throw new Error('The bridge is not paired yet');
+  if (state.closed) throw new Error(CLOSED);
   const { counterpart } = state;
   if (!isValidParty(terms.recipient, counterpart.chainType) || [counterpart.bridge, counterpart.token].includes(terms.recipient.toLowerCase())) {
     throw new Error('Not a recipient on the other chain');
@@ -361,6 +367,7 @@ export async function refund(lucid, { bridge, refs }, { id }) {
  */
 export async function register(lucid, { controller, bridge, refs }, { transfer, recipient, lockReceipt, certificate: signed, validUntil }) {
   const { utxo: stateUtxo, state } = await bridgeState(lucid, bridge);
+  if (state.closed) throw new Error(CLOSED);
   checkTerms(transfer);
   const wanted = {
     sourceChainId: bridge.counterpartChainId, sourceBridge: state.counterpart?.bridge, sourceToken: state.counterpart?.token,
@@ -403,6 +410,8 @@ export class Minted {
   }
 }
 
+const CLOSED = 'The bridge is closed to new transfers';
+
 export const feeOf = (state, recipient, amount) => (
   state.treasury && state.treasury !== recipient ? (BigInt(amount) * state.bridgeFeeBps) / 10_000n : 0n);
 
@@ -429,6 +438,42 @@ export async function mint(lucid, { controller, bridge, refs }, { id, receipt, s
     .mintAssets({ [xfn]: transfer.amount }, cbor(make(1)()))
     .pay.ToContract(controller.address, inline(controllerData(next)), controllerUtxo.assets)
     .pay.ToAddressWithData(recipient, mark(id), { lovelace: utxo.assets.lovelace, [xfn]: transfer.amount - fee });
+  if (fee > 0n) tx = tx.pay.ToAddressWithData(state.treasury, mark(id), { lovelace: PAYMENT_ADA, [xfn]: fee });
+  return within(lucid, tx, { until: validUntil }).tx;
+}
+
+/**
+ * Mints a transfer that was burned on the other chain for the bridge that this one replaced. That bridge can no longer
+ * mint, so this one does, once both of its own groups attest the burn. `transfer` is the whole transfer, because this
+ * bridge never registered it, and `recipient` the full address whose party it names.
+ */
+export async function mintInherited(lucid, { controller, bridge, refs }, { transfer, recipient, receipt, supplyAfterBurn, certificate: signed, validUntil, minted }) {
+  const [{ utxo: stateUtxo, state: paired }, { utxo: controllerUtxo, state }] = await Promise.all([bridgeState(lucid, bridge), controllerState(lucid, controller)]);
+  const wanted = {
+    sourceChainId: bridge.counterpartChainId, sourceBridge: bridge.predecessor?.counterpart, sourceToken: paired.counterpart?.token,
+    destinationChainId: bridge.localChainId, destinationBridge: bridge.predecessor?.bridge, destinationToken: tokenParty(controller.hash),
+    recipient: partyOf(recipient),
+  };
+  for (const [name, value] of Object.entries(wanted)) {
+    if (String(transfer[name]).toLowerCase() !== String(value).toLowerCase()) throw new Error(`Not a transfer for the bridge that this one replaced: ${name}`);
+  }
+  if (minted.root !== state.minted) throw new Error('The record of earlier mints is not the current one');
+  const id = transferId(transfer);
+  const proofs = await minted.add(id, burnIdOf(transfer.sourceChainId, receipt));
+  const action = make(0)(
+    strip(id), BigInt(transfer.sourceChainId), hex(receipt.transactionReference), BigInt(receipt.index), addressData(recipient), BigInt(transfer.amount),
+    BigInt(transfer.minimumRecipientAmount),
+  );
+  const fee = feeOf(state, recipient, transfer.amount);
+  const xfn = unit(controller, NAMES.xfn);
+  const next = { ...state, supply: state.supply + BigInt(transfer.amount), minted: minted.root };
+  const witness = make(2)(transferData(transfer), addressData(recipient), receiptData(receipt), BigInt(supplyAfterBurn), signed);
+  let tx = lucid.newTx().readFrom([stateUtxo, refs.bridge, refs.controller])
+    .collectFrom([controllerUtxo], cbor(make(0)(action, proofs)))
+    .withdraw(bridge.rewardAddress, 0n, cbor(make(0)(action, witness)))
+    .mintAssets({ [xfn]: BigInt(transfer.amount) }, cbor(make(1)()))
+    .pay.ToContract(controller.address, inline(controllerData(next)), controllerUtxo.assets)
+    .pay.ToAddressWithData(recipient, mark(id), { lovelace: PAYMENT_ADA, [xfn]: BigInt(transfer.amount) - fee });
   if (fee > 0n) tx = tx.pay.ToAddressWithData(state.treasury, mark(id), { lovelace: PAYMENT_ADA, [xfn]: fee });
   return within(lucid, tx, { until: validUntil }).tx;
 }
@@ -472,7 +517,7 @@ const withoutProposal = (pending, kind) => {
  * A change to the controller (`target` 'controller') or the bridge ('bridge'). `change` is one of
  *   { propose: { kind, value } }, { cancel: kind }, { activate: kind }        both
  *   { lowerMaxBridgeMint }, { clearMinter: true }, { bridgeFee: { bps, treasury } }, { pauser }, { paused }   controller
- *   { guardian }                                                              bridge
+ *   { guardian }, { closed }                                                  bridge
  * `signer` is who acts, if that is not the administrator: the pauser or the guardian. `nativeScript` is needed when a
  * multisig script acts.
  */
@@ -520,7 +565,10 @@ export async function govern(lucid, deployment, target, change, { signer, native
       bridgeFee: () => [make(6)(BigInt(value.bps), option(value.treasury, addressData)), { bridgeFeeBps: value.bps, treasury: value.treasury }],
       pauser: () => [make(7)(credentialData(value)), { pauser: value }],
       paused: () => [make(value ? 8 : 9)(), { paused: value }],
-    } : { guardian: () => [make(7)(credentialData(value)), { guardian: value }] })[name]();
+    } : {
+      guardian: () => [make(7)(credentialData(value)), { guardian: value }],
+      closed: () => [make(value ? 9 : 10)(), { closed: value }],
+    })[name]();
     redeemer = data;
     next = () => ({ ...state, ...changed });
   }

@@ -4,6 +4,9 @@
 //! Sending from Solana: `lock`, `mark_processing`, `burn`; or `refund` if it does not complete.
 //! Receiving on Solana: `register`, `mint`; or `cancel_registration` if the source refunded.
 //!
+//! A bridge that replaces another is created knowing it. The controller lets only the appointed bridge mint, so the
+//! replaced one cannot finish what was burned for it on the other chain; the new one does, with `mint_inherited`.
+//!
 //! Two separate validator groups attest what happened on the other chain. Group A alone can move a transfer forward,
 //! but nothing is minted without a quorum of both.
 //!
@@ -122,9 +125,15 @@ pub struct Bridge {
     pub counterpart_type: u8,
     pub counterpart_bridge: [u8; 32],
     pub counterpart_token: [u8; 32],
+    /// The bridge on this chain that this one replaces; zero when it replaces none. Permanent. See `mint_inherited`.
+    pub predecessor: [u8; 32],
+    /// The bridge on the paired chain that `predecessor` was paired with.
+    pub predecessor_counterpart: [u8; 32],
     pub total_locked: u64,
     pub total_burned: u64,
     pub total_minted: u64,
+    /// Minted for transfers that were addressed to `predecessor`; not part of `total_minted`.
+    pub total_inherited: u64,
     pub total_refunded: u64,
     /// Counts sets of validators. Certificates of an earlier set are void.
     pub epoch: u64,
@@ -269,6 +278,16 @@ pub struct TransferMinted {
     pub burn_receipt: Receipt,
 }
 #[event]
+pub struct TransferInherited {
+    pub bridge: Pubkey,
+    pub transfer_id: [u8; 32],
+    pub recipient: Pubkey,
+    pub gross_amount: u64,
+    pub recipient_amount: u64,
+    pub fee_amount: u64,
+    pub burn_receipt: Receipt,
+}
+#[event]
 pub struct TransferRefunded {
     pub bridge: Pubkey,
     pub transfer_id: [u8; 32],
@@ -307,12 +326,17 @@ pub mod xfn_bridge {
     /// Create a bridge, by anyone. The token's administrator becomes the bridge's, and the bridge has no power until that
     /// administrator appoints it on the controller. Both chain IDs are permanent. A program cannot tell which Solana
     /// network it is on, so `local_chain_id` has to be right.
+    ///
+    /// A bridge that replaces another names it in `predecessor`, and in `predecessor_counterpart` the bridge on the
+    /// paired chain that one was paired with. Both are zero otherwise, and permanent.
     pub fn initialize(
         ctx: Context<Initialize>,
         id: u64,
         local_chain_id: u64,
         counterpart_chain_id: u64,
         validators: Validators,
+        predecessor: [u8; 32],
+        predecessor_counterpart: [u8; 32],
     ) -> Result<()> {
         require!([MAINNET_CHAIN_ID, TESTNET_CHAIN_ID].contains(&local_chain_id), BridgeError::InvalidConfiguration);
         require!(
@@ -321,6 +345,13 @@ pub mod xfn_bridge {
         );
         validators.check()?;
         let (bumps, a) = (ctx.bumps, ctx.accounts);
+        // Both or neither. A bridge cannot replace itself or the token.
+        require!(
+            (predecessor == [0; 32]) == (predecessor_counterpart == [0; 32])
+                && predecessor != a.bridge.key().to_bytes()
+                && predecessor != a.mint.key().to_bytes(),
+            BridgeError::InvalidConfiguration
+        );
         a.bridge.set_inner(Bridge {
             creator: a.creator.key(),
             id,
@@ -333,9 +364,12 @@ pub mod xfn_bridge {
             counterpart_type: 0,
             counterpart_bridge: [0; 32],
             counterpart_token: [0; 32],
+            predecessor,
+            predecessor_counterpart,
             total_locked: 0,
             total_burned: 0,
             total_minted: 0,
+            total_inherited: 0,
             total_refunded: 0,
             epoch: 1,
             proposal_epoch: 0,
@@ -655,6 +689,79 @@ pub mod xfn_bridge {
         Ok(())
     }
 
+    /// Mint a transfer that was burned on the other chain for the bridge this one replaced, once both groups of this
+    /// bridge attest that burn. By anyone.
+    ///
+    /// The replaced bridge can no longer mint, so nothing burned for it could arrive otherwise. The transfer keeps its
+    /// ID, which names the replaced bridge, and the controller mints an ID once, whichever bridge asks: neither bridge
+    /// can mint it twice. It was registered at the replaced bridge, which checked its recipient, and never here, so
+    /// there is no registration to read or to close. As in `register`, the route is not asked for but filled in.
+    pub fn mint_inherited(
+        ctx: Context<MintInherited>,
+        transfer: Transfer,
+        burn_receipt: Receipt,
+        supply_after_burn: u64,
+    ) -> Result<()> {
+        let bridge = &mut ctx.accounts.bridge;
+        require!(bridge.counterpart_type != 0, BridgeError::NotPaired);
+        require!(
+            bridge.predecessor != [0; 32]
+                && is_valid_party(&transfer.depositor, bridge.counterpart_type)
+                && transfer.amount > 0
+                && transfer.amount <= MAX_SUPPLY
+                && transfer.minimum_recipient_amount <= transfer.amount
+                && transfer.hashlock != [0; 32]
+                && transfer.refund_after > 0
+                && transfer.burn_before > transfer.refund_after,
+            BridgeError::InvalidTransfer
+        );
+        let recipient = ctx.accounts.recipient.key();
+        require!(
+            recipient != Pubkey::default() && recipient != bridge.key() && recipient != bridge.mint,
+            BridgeError::InvalidRecipient
+        );
+        require!(burn_receipt.is_complete(), BridgeError::InvalidReceipt);
+        let id = transfer_id(&inherited(bridge), &transfer);
+        let evidence = evidence_hash(&burn_receipt, supply_after_burn);
+        authorize(bridge, &ctx.accounts.certificate, Stage::BurnFinalized, &id, &evidence)?;
+        bridge.total_inherited += transfer.amount;
+        let a = &ctx.accounts;
+        let accounts = xfn_controller::cpi::accounts::MintForBridge {
+            payer: a.payer.to_account_info(),
+            bridge: a.bridge.to_account_info(),
+            config: a.config.to_account_info(),
+            mint: a.mint.to_account_info(),
+            chain: a.chain.to_account_info(),
+            mint_record: a.mint_record.to_account_info(),
+            burn_record: a.burn_record.to_account_info(),
+            recipient: a.recipient.to_account_info(),
+            recipient_token: a.recipient_token.to_account_info(),
+            treasury_token: a.treasury_token.as_ref().map(|account| account.to_account_info()),
+            token_program: a.token_program.to_account_info(),
+            system_program: a.system_program.to_account_info(),
+        };
+        let Minted { recipient_amount, fee_amount } = xfn_controller::cpi::mint_for_bridge(
+            CpiContext::new_with_signer(xfn_controller::ID, accounts, &[&seeds(&a.bridge, &a.bridge.id.to_le_bytes())]),
+            id,
+            a.bridge.counterpart_chain_id,
+            burn_receipt.transaction_reference,
+            burn_receipt.index,
+            transfer.amount,
+            transfer.minimum_recipient_amount,
+        )?
+        .get();
+        emit!(TransferInherited {
+            bridge: a.bridge.key(),
+            transfer_id: id,
+            recipient,
+            gross_amount: transfer.amount,
+            recipient_amount,
+            fee_amount,
+            burn_receipt,
+        });
+        Ok(())
+    }
+
     /// Close a transfer that was refunded on the other chain, once both groups attest it. Bookkeeping only.
     pub fn cancel_registration(ctx: Context<CancelRegistration>, refund_receipt: Receipt) -> Result<()> {
         let registration = &mut ctx.accounts.registration;
@@ -764,6 +871,11 @@ fn incoming(b: &Account<Bridge>) -> Route {
         destination_bridge: b.key().to_bytes(),
         destination_token: b.mint.to_bytes(),
     }
+}
+
+/// The route of a transfer that was on its way to the bridge this one replaced.
+fn inherited(b: &Account<Bridge>) -> Route {
+    Route { source_bridge: b.predecessor_counterpart, destination_bridge: b.predecessor, ..incoming(b) }
 }
 
 fn seeds<'a>(bridge: &'a Bridge, id: &'a [u8; 8]) -> [&'a [u8]; 5] {
@@ -997,6 +1109,43 @@ pub struct MintTransfer<'info> {
     #[account(mut)]
     pub burn_record: UncheckedAccount<'info>,
     /// CHECK: the registered recipient.
+    pub recipient: UncheckedAccount<'info>,
+    /// CHECK: checked by the controller.
+    #[account(mut)]
+    pub recipient_token: UncheckedAccount<'info>,
+    /// CHECK: checked by the controller. Needed only while there is a bridge fee.
+    #[account(mut)]
+    pub treasury_token: Option<UncheckedAccount<'info>>,
+    pub controller_program: Program<'info, XfnController>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(transfer: Transfer)]
+pub struct MintInherited<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut, has_one = mint, has_one = config)]
+    pub bridge: Box<Account<'info, Bridge>>,
+    #[account(mut, has_one = bridge, close = certificate_payer)]
+    pub certificate: Box<Account<'info, Certificate>>,
+    /// CHECK: whoever paid for the certificate.
+    #[account(mut, address = certificate.payer)]
+    pub certificate_payer: UncheckedAccount<'info>,
+    pub config: Box<Account<'info, Config>>,
+    #[account(mut)]
+    pub mint: Box<Account<'info, Mint>>,
+    /// CHECK: checked by the controller, like the accounts below.
+    pub chain: UncheckedAccount<'info>,
+    /// CHECK: created by the controller.
+    #[account(mut)]
+    pub mint_record: UncheckedAccount<'info>,
+    /// CHECK: created by the controller.
+    #[account(mut)]
+    pub burn_record: UncheckedAccount<'info>,
+    /// CHECK: the recipient of the transfer.
+    #[account(address = Pubkey::new_from_array(transfer.recipient) @ BridgeError::InvalidRecipient)]
     pub recipient: UncheckedAccount<'info>,
     /// CHECK: checked by the controller.
     #[account(mut)]

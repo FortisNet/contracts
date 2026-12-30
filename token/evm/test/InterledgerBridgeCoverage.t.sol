@@ -13,7 +13,7 @@ contract InterledgerBridgeCoverageTest is BridgeTestFixture {
     /// A bridge deployed but deliberately left unpaired.
     function _unpairedBridge() private returns (Bridge) {
         vm.chainId(1);
-        return new Bridge(address(this), address(ethToken), 8453, _config());
+        return new Bridge(address(this), address(ethToken), 8453, _config(), bytes32(0), bytes32(0));
     }
 
     // ---------------------------------------------------------------
@@ -23,19 +23,19 @@ contract InterledgerBridgeCoverageTest is BridgeTestFixture {
     function testConstructorRejectsATokenWithoutCode() public {
         vm.chainId(1);
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
-        new Bridge(address(this), makeAddr("notAContract"), 8453, _config());
+        new Bridge(address(this), makeAddr("notAContract"), 8453, _config(), bytes32(0), bytes32(0));
     }
 
     function testConstructorRejectsAZeroRemoteChainId() public {
         vm.chainId(1);
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
-        new Bridge(address(this), address(ethToken), 0, _config());
+        new Bridge(address(this), address(ethToken), 0, _config(), bytes32(0), bytes32(0));
     }
 
     function testConstructorRejectsARemoteChainEqualToTheLocalOne() public {
         vm.chainId(1);
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
-        new Bridge(address(this), address(ethToken), 1, _config());
+        new Bridge(address(this), address(ethToken), 1, _config(), bytes32(0), bytes32(0));
     }
 
     /// @dev Audit B4-02. `mintFromBurn` narrows the source chain ID to `uint64` for the token, so a
@@ -45,9 +45,10 @@ contract InterledgerBridgeCoverageTest is BridgeTestFixture {
     function testConstructorRejectsACounterpartChainIdAboveUint64() public {
         vm.chainId(1);
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
-        new Bridge(address(this), address(ethToken), uint256(type(uint64).max) + 1, _config());
+        new Bridge(address(this), address(ethToken), uint256(type(uint64).max) + 1, _config(), bytes32(0), bytes32(0));
 
-        Bridge bridge = new Bridge(address(this), address(ethToken), type(uint64).max, _config());
+        Bridge bridge =
+            new Bridge(address(this), address(ethToken), type(uint64).max, _config(), bytes32(0), bytes32(0));
         assertEq(bridge.counterpartChainId(), type(uint64).max);
     }
 

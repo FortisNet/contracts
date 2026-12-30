@@ -39,7 +39,7 @@ chain registry, a pause, and one mint for each source burn. These parts differ b
 | Transfer fee | **Not possible** for an original SPL token. Token-2022 has one, at the price of less support |
 | `permit` | Not needed: one transaction can hold several instructions |
 | Certificates are part of a call | `certify` first collects the signatures in an account, because a transaction holds only 1,232 bytes. The step uses that account up and returns its rent |
-| One contract for each bridge | One program holds several bridges, each an account with its own validators and escrow. The controller accepts one at a time |
+| One contract for each bridge | One program holds several bridges, each an account with its own validators and escrow. The controller accepts one at a time. See [Replacing the bridge](#replacing-the-bridge) |
 | Any recipient | A wallet's address. The XFN goes to its associated token account, which the relayer can create |
 | Records cost gas | They lock up SOL as rent, paid by whoever opens the transfer. Records are kept for good |
 
@@ -87,3 +87,27 @@ Then the administrator:
    this chain with type 2 and its bridge.
 3. Two days later, activates all four and pairs both bridges with `set_counterpart`. Pairing is permanent; check the
    addresses first.
+
+## Replacing the bridge
+
+A bridge is paired for good, here and on the other chain, so a new bridge here comes with a new bridge there. The
+token's rules are the same as on EVM chains: one bridge can mint, and a bridge that is replaced can no longer mint or
+burn from that moment. What was on its way to it is finished by the new bridge, which is created knowing the one it
+replaces.
+
+1. Have the validators stop signing `LOCK_FINALIZED` for the old bridge, so that nothing new sets out for it.
+2. In `deploy/deployments.json`, rename the entry `bridge` to `previousBridge`. Then create the new bridge with
+   `deploy.mjs bridge`, which shows what it replaces, and pair it as above. The bridge program itself is deployed
+   already; the new bridge is another account of it.
+3. Propose the new bridge as `BridgeMinter` and activate it two days later. The old bridge and its validators have no
+   power left from then on.
+4. A transfer that was burned on the other chain for the old bridge is minted by the new one (`mintInherited` in
+   `src/xfn.mjs`), once both groups of the new bridge's validators attest that burn. Its ID is still the old one, so
+   it cannot be minted twice. Its registration stays in the old bridge, with the SOL of its rent.
+5. What is locked in the old bridge for the other chain can no longer be burned and is refunded after its deadline.
+
+A new bridge inherits only from the one bridge it replaces, so let everything that was on its way to an earlier one
+arrive before replacing a bridge a second time.
+
+Validators of the new bridge must check such a burn on the old bridge of the other chain, and that the old bridge here
+has not minted the transfer.

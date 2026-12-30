@@ -98,7 +98,7 @@ const algorandBalance = async (who) => (await algorand.asset.getAccountInformati
 // ---------------------------------------------------------------- governance on all three
 await xfn.call(xfn.controller, 'propose_chain', at('admin'), [HUB, 1n]);
 await xfn.call(xfn.controller, 'propose_bridge_minter', at('admin'), [xfn.bridge.appId]);
-third.bridge = await third.deploy('InterledgerBridge', await third.admin.getAddress(), await third.token.getAddress(), HUB, configOf(validators.third));
+third.bridge = await third.deploy('InterledgerBridge', await third.admin.getAddress(), await third.token.getAddress(), HUB, configOf(validators.third), ZeroHash, ZeroHash);
 await done(third.token.proposeChain(HUB, 1));
 await done(third.token.proposeBridgeMinter(await third.bridge.getAddress()));
 await done(hubChain.token.proposeChain(ALGO, 2));

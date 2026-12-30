@@ -303,16 +303,29 @@ async function deployToken(options) {
 
 // ---------------------------------------------------------------- bridge
 
+/** What a new bridge has to know of the bridge it replaces: that bridge's party and the party it was paired with. */
+function predecessorOf(options, controller, previous) {
+  if (!previous) return null;
+  if (previous.controller !== controller) refuse('The previous bridge belongs to another controller, so the new one cannot replace it');
+  if (String(previous.remoteChainId) !== options['remote-chain']) refuse('The previous bridge leads to another chain, so the new one cannot replace it');
+  const counterpart = read(options, previous.address, 'counterpart');
+  if (!counterpart) refuse('The previous bridge was never paired, so nothing can be on its way to it. Remove its entry');
+  return { bridge: read(options, previous.address, 'party'), counterpart: counterpart.bridge };
+}
+
 async function deployBridge(options) {
   const source = sourceState(options);
-  const { token: known, bridge: earlier } = recorded(options);
+  const { token: known, bridge: earlier, previousBridge } = recorded(options);
   if (!known?.checkedAt) refuse('Deploy and check the token first');
   const adminKind = await checkAdmin(options);
   const code = build(options, 'bridge');
   if (read(options, known.token, 'admin') !== known.controller) refuse('The recorded controller does not administer XFN');
+  // A bridge that is already deployed keeps what it was deployed with.
+  const predecessor = earlier ? earlier.predecessor ?? null : predecessorOf(options, known.controller, previousBridge);
   console.log('Plan');
   show([
     ['network', `${options.networkName} (chain ${options.network.chainId})`], ['controller', known.controller],
+    ['replaces', predecessor ? `0x${predecessor.bridge}, and mints what was burned for it` : 'no bridge'],
     ['administrator', `${options.admin} (${adminKind})`], ['remote chain', options['remote-chain']],
     ['validators A', `${options.validators.quorum_a} of ${options.validators.group_a.map((v) => `0x${v}`).join(', ')}`],
     ['validators B', `${options.validators.quorum_b} of ${options.validators.group_b.map((v) => `0x${v}`).join(', ')}`],
@@ -320,12 +333,14 @@ async function deployBridge(options) {
   ]);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
 
-  const entry = earlier ?? { controller: known.controller, remoteChainId: options['remote-chain'], admin: options.admin, ...source };
+  const entry = earlier
+    ?? { controller: known.controller, remoteChainId: options['remote-chain'], admin: options.admin, predecessor, ...source };
   if (!entry.address) {
     await confirm(options, 'This deploys to the public network.', 'mainnet');
     entry.address = stellar(options, 'contract', 'deploy', '--wasm', code.file, '--source-account', options.deployer, '--',
       '--admin', options.admin, '--controller', known.controller, '--local_chain_id', String(options.network.chainId),
-      '--counterpart_chain_id', options['remote-chain'], '--validators', JSON.stringify(options.validators));
+      '--counterpart_chain_id', options['remote-chain'], '--validators', JSON.stringify(options.validators),
+      ...(predecessor ? ['--predecessor', JSON.stringify(predecessor)] : []));
     entry.wasmHash = code.hash;
     record(options, 'bridge', entry);
     console.log(`\nBridge deployed at ${entry.address}`);
@@ -333,6 +348,7 @@ async function deployBridge(options) {
   console.log('\nReading it back from the network');
   const config = read(options, entry.address, 'config');
   const party = read(options, entry.address, 'party');
+  const replaces = read(options, entry.address, 'predecessor');
   report([
     ['its code is exactly this build', stellar(options, 'contract', 'info', 'hash', '--contract-id', entry.address) === code.hash],
     ['administrator is the intended one', config.admin === options.admin],
@@ -343,9 +359,17 @@ async function deployBridge(options) {
       [config.validators.group_a, config.validators.group_b, config.validators.quorum_a, config.validators.quorum_b],
       Object.values(options.validators),
     )],
+    ['it replaces the intended bridge, or none', predecessor
+      ? replaces?.bridge === predecessor.bridge && replaces.counterpart === predecessor.counterpart : replaces === null],
     ['it is not paired yet', read(options, entry.address, 'counterpart') === null],
   ]);
   record(options, 'bridge', { ...entry, party, checkedAt: new Date().toISOString() });
+  if (predecessor) {
+    return console.log(`\nDone. Commit ${path.relative(process.cwd(), options.records)}. Next:
+  1. Pair this bridge with the new bridge on the other chain with set_counterpart. For the other side, this bridge is 0x${party}
+  2. On ${known.controller}, propose BridgeMinter ${entry.address}, and activate it two days later
+  3. Mint what was burned for the old bridge with mint_inherited. See "Replacing the bridge" in the README`);
+  }
   console.log(`\nDone. Commit ${path.relative(process.cwd(), options.records)}. Next:
   1. On ${known.controller}, propose Chain [${options['remote-chain']}, <type>] and BridgeMinter ${entry.address}
   2. On the other chain's token, propose chain ${options.network.chainId} with type 2 (RAW32), and its own bridge as minter

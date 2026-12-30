@@ -189,6 +189,10 @@ const castEnv = (config, remote, localChain) => ({
   VALIDATORS_B: config.groupB.join(','),
   QUORUM_A: String(config.quorumA),
   QUORUM_B: String(config.quorumB),
+  // Only for a bridge that replaces another one; see "Replacing a bridge" in docs/bridge.md. Passed
+  // on as given: this tool deploys a first pair, where both are unset.
+  ...(process.env.BRIDGE_PREDECESSOR && { BRIDGE_PREDECESSOR: process.env.BRIDGE_PREDECESSOR }),
+  ...(process.env.BRIDGE_PREDECESSOR_COUNTERPART && { BRIDGE_PREDECESSOR_COUNTERPART: process.env.BRIDGE_PREDECESSOR_COUNTERPART }),
 });
 
 function cast(args, options = {}) {

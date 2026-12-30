@@ -67,8 +67,9 @@ const { token, controller, issuer } = JSON.parse(fs.readFileSync(records, 'utf8'
 const groups = ['a', 'b'].map(() => Array.from({ length: 16 }, () => Wallet.createRandom()));
 const [groupA, groupB] = groups;
 const list = (group) => group.map((w) => w.address).join(',');
-const bridged = await deploy('bridge', 'local', '--admin', address.admin, '--deployer', 'deployer', '--remote-chain', String(REMOTE),
-  '--validators-a', list(groupA), '--quorum-a', '16', '--validators-b', list(groupB), '--quorum-b', '16', '--broadcast');
+const bridgeArgs = ['bridge', 'local', '--admin', address.admin, '--deployer', 'deployer', '--remote-chain', String(REMOTE),
+  '--validators-a', list(groupA), '--quorum-a', '16', '--validators-b', list(groupB), '--quorum-b', '16', '--broadcast'];
+const bridged = await deploy(...bridgeArgs);
 check('the bridge deploys and passes its checks', bridged.ok, bridged.ok ? '' : bridged.output);
 if (!bridged.ok) process.exit(1);
 const { address: bridge, party } = JSON.parse(fs.readFileSync(records, 'utf8')).local.bridge;
@@ -105,9 +106,9 @@ const toStellarTransfer = (t) => ({
   amount: String(t.amount), minimum_recipient_amount: String(t.minimumRecipientAmount), hashlock: bare(t.hashlock),
   refund_after: t.refundAfter, burn_before: t.burnBefore,
 });
-function certificate(stage, id, evidence, a, b) {
+function certificate(stage, id, evidence, a, b, signedFor = party) {
   const [epoch, validUntil] = [1, now() + 600];
-  const digest = p.attestationDigest({ chainId: NETWORK.chainId, bridge: `0x${party}`, stage, transferId: id, evidence, epoch, validUntil });
+  const digest = p.attestationDigest({ chainId: NETWORK.chainId, bridge: `0x${signedFor}`, stage, transferId: id, evidence, epoch, validUntil });
   const sign = (group) => p.signDigest(digest, group).map(bare);
   return { epoch, valid_until: validUntil, signatures_a: sign(a), signatures_b: sign(b) };
 }
@@ -199,7 +200,42 @@ check('the recipient gets it less the 2% fee, the treasury the rest',
   (await balance(address.bob)) === 980n * XFN && (await balance(address.treasury)) === 20n * XFN);
 check('a burn is minted once', (await mint(groupA, groupB)).error === '7');
 
+// ---------------------------------------------------------------- replacing the bridge
+// Registered at the old bridge and burned on the other chain, but not minted when the bridge is replaced.
+const stranded = incoming(address.bob, 7);
+const strandedAt = await register(stranded);
+check('another transfer is on its way to the old bridge', strandedAt.ok, strandedAt.error);
+const all = JSON.parse(fs.readFileSync(records, 'utf8'));
+all.local.previousBridge = all.local.bridge;
+delete all.local.bridge;
+fs.writeFileSync(records, JSON.stringify(all));
+const replaced = await deploy(...bridgeArgs);
+check('a new bridge deploys knowing the one it replaces', replaced.ok, replaced.ok ? '' : replaced.output);
+if (!replaced.ok) process.exit(1);
+const next = JSON.parse(fs.readFileSync(records, 'utf8')).local.bridge;
+const known = await must('relayer', next.address, 'predecessor');
+check('it names the old bridge and the bridge that one was paired with',
+  known?.bridge === party && known.counterpart === bare(remote.bridge) && next.address !== bridge);
+await must('admin', next.address, 'set_counterpart', { bridge: bare(p.evmParty(`0x${'b2'.repeat(20)}`)), token: bare(remote.token) });
+await must('admin', controller, 'propose', { proposal: { BridgeMinter: next.address } });
+await sleep(4000);
+await must('relayer', controller, 'activate', { slot: 'BridgeMinter' });
+
+const strandedBurn = receipt(4);
+const finish = (contract, fn, signedFor) => call('relayer', contract, fn, {
+  transfer: toStellarTransfer(stranded), evidence: { receipt: toStellarReceipt(strandedBurn), supply_after_burn: '5' },
+  certificate: certificate('BURN_FINALIZED', p.transferId(stranded), p.evidenceHash(strandedBurn, 5), groupA, groupB, signedFor),
+});
+const bobBefore = await balance(address.bob);
+check('the old bridge can no longer mint', !(await finish(bridge, 'mint', party)).ok && (await balance(address.bob)) === bobBefore);
+check('what was signed for the old bridge does not move the new one', (await finish(next.address, 'mint_inherited', party)).error === '10');
+const inherited = await finish(next.address, 'mint_inherited', next.party);
+check('the new bridge mints what was burned for the old one',
+  inherited.ok && (await balance(address.bob)) - bobBefore === 980n * XFN, inherited.error ?? '');
+check('and mints it once', !(await finish(next.address, 'mint_inherited', next.party)).ok && (await balance(address.bob)) - bobBefore === 980n * XFN);
+
 // ---------------------------------------------------------------- refund
+// From the old bridge, which was replaced above.
 check('a refund has to wait', (await call('relayer', bridge, 'refund', { transfer_id: shortId })).error === '6' || Date.now() - shortLocked > 28_000);
 await sleep(Math.max(0, 36_000 - (Date.now() - shortLocked)));
 const beforeRefund = await balance(address.alice);

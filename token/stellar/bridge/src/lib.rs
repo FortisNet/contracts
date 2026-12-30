@@ -3,6 +3,7 @@
 //!
 //! Sending from Stellar: `lock` → `mark_processing` → `burn`, or `refund` if it does not complete.
 //! Receiving on Stellar: `register` → `mint`, or `cancel_registration` if the source refunded.
+//! A bridge that replaces another also mints what was burned for that one: `mint_inherited`.
 //!
 //! Two separate validator groups attest what happened on the other chain. Group A alone can move a transfer
 //! forward, but nothing is minted without a quorum of both.
@@ -94,6 +95,16 @@ pub struct Counterpart {
     pub chain_type: u32,
 }
 
+/// The bridge that this one replaces, and the bridge on the paired chain that one was paired with. Permanent. The
+/// controller lets one bridge mint, so this bridge mints what was burned for the one it replaced; see
+/// `mint_inherited`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Predecessor {
+    pub bridge: BytesN<32>,
+    pub counterpart: BytesN<32>,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
@@ -112,6 +123,8 @@ pub struct Config {
     pub total_burned: u128,
     pub total_minted: u128,
     pub total_refunded: u128,
+    /// Minted for transfers that were addressed to the predecessor; not part of `total_minted`.
+    pub total_inherited: u128,
 }
 
 #[contracttype]
@@ -148,6 +161,8 @@ enum Key {
     Config,
     /// Absent until the bridge is paired.
     Counterpart,
+    /// Absent unless the bridge replaces another.
+    Predecessor,
     Pending(Slot),
     Deposit(BytesN<32>),
     Registry(BytesN<32>),
@@ -180,6 +195,17 @@ pub struct Burned {
 }
 #[contractevent]
 pub struct Minted {
+    #[topic]
+    pub transfer_id: BytesN<32>,
+    #[topic]
+    pub recipient: Address,
+    pub gross_amount: u128,
+    pub recipient_amount: u128,
+    pub fee_amount: u128,
+    pub evidence: BurnEvidence,
+}
+#[contractevent]
+pub struct Inherited {
     #[topic]
     pub transfer_id: BytesN<32>,
     #[topic]
@@ -232,7 +258,7 @@ pub struct Bridge;
 #[contractimpl]
 impl Bridge {
     /// `controller` is the XFN controller, not the token. Both chain IDs are permanent, and so is `validators`
-    /// until a proposal changes it.
+    /// until a proposal changes it. `predecessor` is the bridge that this one replaces, if any.
     pub fn __constructor(
         env: Env,
         admin: Address,
@@ -240,6 +266,7 @@ impl Bridge {
         local_chain_id: u64,
         counterpart_chain_id: u64,
         validators: Validators,
+        predecessor: Option<Predecessor>,
     ) {
         // EIP-155 IDs belong to EVM chains.
         if local_chain_id < FIRST_ASSIGNED_CHAIN_ID
@@ -250,6 +277,17 @@ impl Bridge {
         }
         check_validators(&env, &validators);
         let token = ControllerClient::new(&env, &controller).token();
+        // A bridge cannot replace itself or the token.
+        if let Some(replaced) = &predecessor {
+            if !is_valid_party(&replaced.bridge, RAW32)
+                || is_zero(&replaced.counterpart)
+                || replaced.bridge == party(&env.current_contract_address())
+                || replaced.bridge == party(&token)
+            {
+                panic_with_error!(&env, Error::InvalidConfiguration);
+            }
+            env.storage().instance().set(&Key::Predecessor, replaced);
+        }
         save(
             &env,
             &Config {
@@ -266,6 +304,7 @@ impl Bridge {
                 total_burned: 0,
                 total_minted: 0,
                 total_refunded: 0,
+                total_inherited: 0,
             },
         );
     }
@@ -479,6 +518,38 @@ impl Bridge {
             .publish(&env);
     }
 
+    /// By anyone: mint a transfer that was burned on the other chain for the bridge this one replaced, once both
+    /// groups of this bridge attest that burn.
+    ///
+    /// The replaced bridge lost the right to mint when this one was appointed, so nothing burned for it could
+    /// arrive otherwise. The transfer keeps its ID, which names the replaced bridge, and the controller mints an ID
+    /// once, whichever bridge asks: neither bridge can mint it twice. It was never registered here, so there is no
+    /// registration to check or to close.
+    pub fn mint_inherited(env: Env, transfer: Transfer, evidence: BurnEvidence, certificate: Certificate) {
+        let mut config = load(&env);
+        let Some(Predecessor { bridge, counterpart }) = predecessor(&env) else {
+            panic_with_error!(&env, Error::InvalidTransfer);
+        };
+        check_arriving(&env, &config, &transfer, &counterpart, &bridge);
+        check_receipt(&env, &evidence.receipt);
+        let id = transfer_id(&env, &transfer);
+        authorize(&env, &config, Stage::BurnFinalized, &id, &evidence_hash(&env, &evidence), &certificate);
+        config.total_inherited += transfer.amount;
+        save(&env, &config);
+        let recipient = recipient_account(&env, &transfer.recipient);
+        let (recipient_amount, fee_amount) = ControllerClient::new(&env, &config.controller).mint_for_bridge(
+            &id,
+            &transfer.source_chain_id,
+            &evidence.receipt.transaction_reference,
+            &evidence.receipt.index,
+            &recipient,
+            &transfer.amount,
+            &transfer.minimum_recipient_amount,
+        );
+        Inherited { transfer_id: id, recipient, gross_amount: transfer.amount, recipient_amount, fee_amount, evidence }
+            .publish(&env);
+    }
+
     /// Close a transfer that was refunded on the other chain, once both groups attest it. Bookkeeping only.
     pub fn cancel_registration(env: Env, transfer: Transfer, refund_receipt: Receipt, certificate: Certificate) {
         let config = load(&env);
@@ -582,6 +653,9 @@ impl Bridge {
     pub fn counterpart(env: Env) -> Option<Counterpart> {
         counterpart(&env)
     }
+    pub fn predecessor(env: Env) -> Option<Predecessor> {
+        predecessor(&env)
+    }
     pub fn deposit(env: Env, transfer_id: BytesN<32>) -> Option<Deposit> {
         env.storage().persistent().get(&Key::Deposit(transfer_id))
     }
@@ -607,6 +681,10 @@ fn load(env: &Env) -> Config {
 
 fn counterpart(env: &Env) -> Option<Counterpart> {
     env.storage().instance().get(&Key::Counterpart)
+}
+
+fn predecessor(env: &Env) -> Option<Predecessor> {
+    env.storage().instance().get(&Key::Predecessor)
 }
 
 fn save(env: &Env, config: &Config) {
@@ -676,14 +754,25 @@ fn paired(env: &Env) -> Counterpart {
 
 /// `InterledgerBridge._validateIncoming`.
 fn check_incoming(env: &Env, config: &Config, t: &Transfer) {
+    check_arriving(env, config, t, &paired(env).bridge, &party(&env.current_contract_address()));
+}
+
+/// A transfer from `source_bridge` on the paired chain to `destination_bridge` on this one.
+fn check_arriving(
+    env: &Env,
+    config: &Config,
+    t: &Transfer,
+    source_bridge: &BytesN<32>,
+    destination_bridge: &BytesN<32>,
+) {
     let counterpart = paired(env);
     let here = party(&env.current_contract_address());
     let token = party(&config.token);
     if t.source_chain_id != config.counterpart_chain_id
-        || t.source_bridge != counterpart.bridge
+        || t.source_bridge != *source_bridge
         || t.source_token != counterpart.token
         || t.destination_chain_id != config.local_chain_id
-        || t.destination_bridge != here
+        || t.destination_bridge != *destination_bridge
         || t.destination_token != token
         || !is_valid_party(&t.recipient, RAW32)
         || t.recipient == here

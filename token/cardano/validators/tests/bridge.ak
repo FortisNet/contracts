@@ -1,5 +1,6 @@
 //// Runs the bridge on whole transactions: each valid one, and the same with one thing wrong.
 
+use aiken/collection/list
 use aiken/crypto.{ScriptHash}
 use aiken/interval
 use aiken/primitive/bytearray
@@ -19,10 +20,11 @@ use xfn/protocol.{Certificate, Receipt, Transfer, Validators}
 use xfn/types.{
   ActivateBridge, Arriving, Authorization, BridgeAction, BridgeAdmin, BridgeBurn,
   BridgeMint, BridgeProposal, BridgeRedeemer, BridgeState, BurnWitness,
-  ByWithdrawal, CancelBridge, CancelRegistration, Close, Counterpart,
-  CreateBridge, Deposit, FromBridge, Leaving, Lock, MarkProcessing, MintWitness,
-  NewCounterpart, NewValidators, Pending, ProposeBridge, RecoverFromBridge,
-  Refund, Register, Registration, SetGuardian, State, Witness,
+  ByWithdrawal, CancelBridge, CancelRegistration, Close, CloseBridge,
+  Counterpart, CreateBridge, Deposit, FromBridge, InheritedMintWitness, Leaving,
+  Lock, MarkProcessing, MintWitness, NewCounterpart, NewValidators, Pending,
+  Predecessor, ProposeBridge, RecoverFromBridge, Refund, Register, Registration,
+  ReopenBridge, SetGuardian, State, Witness,
 }
 
 const policy: ScriptHash = bytearray.replicate(28, 0xb0)
@@ -95,6 +97,7 @@ const state =
     validators,
     epoch: 1,
     counterpart: Some(counterpart),
+    closed: False,
     pending: [],
   }
 
@@ -114,12 +117,30 @@ fn state_output(state: BridgeState) -> Output {
   )
 }
 
+/// The bridge that the one under test replaced.
+const replaced =
+  Some(
+    Predecessor {
+      bridge: fixtures.predecessor_party,
+      counterpart: fixtures.predecessor_counterpart,
+    },
+  )
+
 fn state_input(state: BridgeState) -> Input {
   Input { output_reference: other_reference, output: state_output(state) }
 }
 
 fn mint(redeemer, tx: Transaction) -> Bool {
-  bridge.bridge.mint(spent, token, local, remote, redeemer, policy, tx)
+  bridge.bridge.mint(
+    spent,
+    token,
+    local,
+    remote,
+    replaced,
+    redeemer,
+    policy,
+    tx,
+  )
 }
 
 fn spend(redeemer: BridgeRedeemer, tx: Transaction) -> Bool {
@@ -128,6 +149,7 @@ fn spend(redeemer: BridgeRedeemer, tx: Transaction) -> Bool {
     token,
     local,
     remote,
+    replaced,
     None,
     redeemer,
     own_reference,
@@ -176,6 +198,7 @@ test creates_only_a_clean_bridge() {
       CreateBridge,
       creation(BridgeState { ..first_state, counterpart: Some(counterpart) }),
     ),
+    !mint(CreateBridge, creation(BridgeState { ..first_state, closed: True })),
     !mint(
       CreateBridge,
       creation(
@@ -569,11 +592,21 @@ test marks_no_registration() fail {
 // ---------------------------------------------------------------- burn
 
 fn withdraws(action: BridgeAction, witness: Witness, tx: Transaction) -> Bool {
+  withdraws_after(replaced, action, witness, tx)
+}
+
+fn withdraws_after(
+  predecessor: Option<Predecessor>,
+  action: BridgeAction,
+  witness: Witness,
+  tx: Transaction,
+) -> Bool {
   bridge.bridge.withdraw(
     spent,
     token,
     local,
     remote,
+    predecessor,
     Authorization { action, witness },
     Script(policy),
     tx,
@@ -887,6 +920,243 @@ test mints() {
   )
 }
 
+// ---------------------------------------------------------------- a transfer for the bridge this one replaced
+
+const inherited_action =
+  BridgeMint {
+    transfer_id: fixtures.inherited_id,
+    source_chain_id: remote,
+    burn_reference: fixtures.receipt.transaction_reference,
+    burn_index: 4,
+    recipient: bob,
+    amount: fixtures.inherited.amount,
+    minimum_recipient_amount: fixtures.inherited.minimum_recipient_amount,
+  }
+
+/// The same with one thing changed.
+fn inherited_mint(
+  source_chain_id: Int,
+  burn_index: Int,
+  recipient: Address,
+  amount: Int,
+  minimum_recipient_amount: Int,
+) -> BridgeAction {
+  BridgeMint {
+    transfer_id: fixtures.inherited_id,
+    source_chain_id,
+    burn_reference: fixtures.receipt.transaction_reference,
+    burn_index,
+    recipient,
+    amount,
+    minimum_recipient_amount,
+  }
+}
+
+fn inherited_witness(transfer: Transfer) -> Witness {
+  InheritedMintWitness {
+    transfer,
+    recipient: bob,
+    receipt: fixtures.receipt,
+    supply_after_burn: 77,
+    certificate: fixtures.inherited_burn_finalized,
+  }
+}
+
+/// Nothing of the bridge is spent: the transfer was never registered here.
+fn inheriting() -> Transaction {
+  Transaction {
+    ..placeholder,
+    reference_inputs: [state_input(state)],
+    outputs: [
+      output(
+        bob,
+        ada(2_000_000)
+          |> assets.add(token, names.xfn, fixtures.inherited.amount),
+        fixtures.inherited_id,
+      ),
+    ],
+    mint: assets.from_asset(token, names.xfn, fixtures.inherited.amount),
+  }
+    |> between(4000, 5000)
+    |> with_controller(inherited_action)
+}
+
+fn inherits(transfer: Transfer, tx: Transaction) -> Bool {
+  withdraws(inherited_action, inherited_witness(transfer), tx)
+}
+
+test mints_what_was_burned_for_the_replaced_bridge() {
+  inherits(fixtures.inherited, inheriting())
+}
+
+test inherits_only_from_the_bridge_it_replaced() {
+  let t = fixtures.inherited
+  let other = bytearray.replicate(32, 9)
+  let min = t.minimum_recipient_amount
+  let tx = inheriting()
+  let with_action = fn(action) {
+    withdraws(
+      action,
+      inherited_witness(t),
+      inheriting() |> with_controller(action),
+    )
+  }
+  and {
+    // Whatever changes in the transfer changes its ID, which the action names.
+    !inherits(Transfer { ..t, destination_bridge: other }, tx),
+    !inherits(Transfer { ..t, destination_bridge: fixtures.bridge_party }, tx),
+    !inherits(Transfer { ..t, source_bridge: other }, tx),
+    !inherits(Transfer { ..t, source_bridge: counterpart.bridge }, tx),
+    !inherits(Transfer { ..t, source_token: other }, tx),
+    !inherits(Transfer { ..t, source_chain_id: 2 }, tx),
+    !inherits(Transfer { ..t, destination_chain_id: 2 }, tx),
+    !inherits(Transfer { ..t, destination_token: other }, tx),
+    !inherits(Transfer { ..t, recipient: other }, tx),
+    !inherits(Transfer { ..t, amount: t.amount + 1 }, tx),
+    with_action(inherited_mint(remote, 4, bob, t.amount, min)),
+    !with_action(inherited_mint(2, 4, bob, t.amount, min)),
+    !with_action(inherited_mint(remote, 5, bob, t.amount, min)),
+    !with_action(inherited_mint(remote, 4, alice, t.amount, min)),
+    !with_action(inherited_mint(remote, 4, bob, t.amount + 1, min)),
+    !with_action(inherited_mint(remote, 4, bob, t.amount, 0)),
+  }
+}
+
+/// Both validator groups attest these too, so only the bridge's own check of the route stands in their way.
+test inherits_nothing_of_another_route() {
+  list.all(
+    fixtures.strays,
+    fn(stray) {
+      let (transfer, id, certificate) = stray
+      let action = BridgeMint {
+        transfer_id: id,
+        source_chain_id: remote,
+        burn_reference: fixtures.receipt.transaction_reference,
+        burn_index: 4,
+        recipient: bob,
+        amount: transfer.amount,
+        minimum_recipient_amount: transfer.minimum_recipient_amount,
+      }
+      !withdraws(
+        action,
+        InheritedMintWitness {
+          transfer,
+          recipient: bob,
+          receipt: fixtures.receipt,
+          supply_after_burn: 77,
+          certificate,
+        },
+        inheriting() |> with_controller(action),
+      )
+    },
+  )
+}
+
+test inheriting_spends_nothing_of_the_bridge() {
+  let tx = inheriting()
+  let with_input = fn(held: Output) {
+    inherits(
+      fixtures.inherited,
+      Transaction { ..tx, inputs: [own_input(held), ..tx.inputs] },
+    )
+  }
+  and {
+    !with_input(registration_output(registration)),
+    !with_input(deposit_output(deposit)),
+    !with_input(state_output(state)),
+  }
+}
+
+test inheriting_mints_no_token_of_the_bridge() {
+  let tx = inheriting()
+  !inherits(
+    fixtures.inherited,
+    Transaction {
+      ..tx,
+      mint: assets.add(tx.mint, policy, fixtures.inherited_id, 1),
+    },
+  )
+}
+
+test a_first_bridge_inherits_nothing() fail {
+  withdraws_after(
+    None,
+    inherited_action,
+    inherited_witness(fixtures.inherited),
+    inheriting(),
+  )
+}
+
+test an_unpaired_bridge_inherits_nothing() fail {
+  let tx = inheriting()
+  inherits(
+    fixtures.inherited,
+    Transaction {
+      ..tx,
+      reference_inputs: [
+        state_input(BridgeState { ..state, counterpart: None }),
+      ],
+    },
+  )
+}
+
+test inherits_only_with_both_groups() fail {
+  let Certificate { epoch, valid_until, signatures_a, .. } = fixtures.inherited_burn_finalized
+  withdraws(
+    inherited_action,
+    InheritedMintWitness {
+      transfer: fixtures.inherited,
+      recipient: bob,
+      receipt: fixtures.receipt,
+      supply_after_burn: 77,
+      certificate: Certificate {
+        epoch,
+        valid_until,
+        signatures_a,
+        signatures_b: ["", "", ""],
+      },
+    },
+    inheriting(),
+  )
+}
+
+test inherits_only_what_was_attested() fail {
+  withdraws(
+    inherited_action,
+    InheritedMintWitness {
+      transfer: fixtures.inherited,
+      recipient: bob,
+      receipt: fixtures.receipt,
+      supply_after_burn: 78,
+      certificate: fixtures.inherited_burn_finalized,
+    },
+    inheriting(),
+  )
+}
+
+test the_controller_has_to_be_asked_the_same() fail {
+  withdraws(
+    inherited_action,
+    inherited_witness(fixtures.inherited),
+    inheriting() |> with_controller(mint_action),
+  )
+}
+
+test an_ordinary_mint_takes_no_inherited_witness() {
+  // With a registration spent, only the registration's own transfer can be minted.
+  !withdraws(
+    mint_action,
+    InheritedMintWitness {
+      transfer: fixtures.incoming,
+      recipient: bob,
+      receipt: fixtures.receipt,
+      supply_after_burn: 77,
+      certificate: fixtures.burn_finalized,
+    },
+    minting() |> with_controller(mint_action),
+  )
+}
+
 fn changed_mint(amount: Int, recipient: Address, index: Int) -> BridgeAction {
   BridgeMint {
     transfer_id: fixtures.incoming_id,
@@ -1186,6 +1456,52 @@ test a_new_administrator_has_to_sign() fail {
   )
 }
 
+const closed = BridgeState { ..state, closed: True }
+
+test the_administrator_and_the_guardian_close() {
+  and {
+    spend(CloseBridge, change(state, closed, [admin_key], now)),
+    spend(CloseBridge, change(state, closed, [guardian_key], now)),
+  }
+}
+
+test a_stranger_does_not_close() fail {
+  spend(CloseBridge, change(state, closed, [new_key], now))
+}
+
+test a_closed_bridge_is_not_closed_again() fail {
+  spend(CloseBridge, change(closed, closed, [admin_key], now))
+}
+
+test a_closed_bridge_locks_nothing() fail {
+  mint(
+    Lock { spent },
+    Transaction { ..locking(deposit), reference_inputs: [state_input(closed)] },
+  )
+}
+
+test a_closed_bridge_registers_nothing() fail {
+  mint(
+    Register { certificate: fixtures.lock_finalized },
+    Transaction {
+      ..registering(registration),
+      reference_inputs: [state_input(closed)],
+    },
+  )
+}
+
+test the_administrator_reopens() {
+  spend(ReopenBridge, change(closed, state, [admin_key], now))
+}
+
+test the_guardian_does_not_reopen() fail {
+  spend(ReopenBridge, change(closed, state, [guardian_key], now))
+}
+
+test an_open_bridge_is_not_reopened() fail {
+  spend(ReopenBridge, change(state, state, [admin_key], now))
+}
+
 test the_guardian_only_cancels() {
   let before = waiting(state, NewValidators(new_validators))
   spend(CancelBridge(1), change(before, state, [guardian_key], now))
@@ -1272,6 +1588,7 @@ test the_account_stays_registered() {
       token,
       local,
       remote,
+      replaced,
       0,
       certificate,
       placeholder,

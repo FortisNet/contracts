@@ -35,7 +35,7 @@ contract InterledgerBridgeChainTypesTest is BridgeTestFixture {
     {
         vm.chainId(1);
         ethToken.registerChainAfterDelay(chainId, chainType);
-        bridge = new Bridge(address(this), address(ethToken), chainId, _config());
+        bridge = new Bridge(address(this), address(ethToken), chainId, _config(), bytes32(0), bytes32(0));
         bridge.setCounterpart(remoteBridge, remoteToken);
     }
 
@@ -45,7 +45,7 @@ contract InterledgerBridgeChainTypesTest is BridgeTestFixture {
 
     function testSetCounterpartRequiresARegisteredChainAndWellFormedParties() public {
         vm.chainId(1);
-        Bridge bridge = new Bridge(address(this), address(ethToken), RAW32_CHAIN, _config());
+        Bridge bridge = new Bridge(address(this), address(ethToken), RAW32_CHAIN, _config(), bytes32(0), bytes32(0));
         // Not registered on the token: the chain has no type, so no party can be valid for it.
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
         bridge.setCounterpart(REMOTE_PROGRAM, REMOTE_MINT);
@@ -66,7 +66,7 @@ contract InterledgerBridgeChainTypesTest is BridgeTestFixture {
 
     function testSetCounterpartRefusesADirtyEvmParty() public {
         vm.chainId(1);
-        Bridge bridge = new Bridge(address(this), address(ethToken), 8453, _config());
+        Bridge bridge = new Bridge(address(this), address(ethToken), 8453, _config(), bytes32(0), bytes32(0));
         bytes32 dirty = _party(address(baseBridge)) | bytes32(uint256(1) << 160);
         vm.expectRevert(Bridge.InvalidConfiguration.selector);
         bridge.setCounterpart(dirty, _party(address(baseToken)));

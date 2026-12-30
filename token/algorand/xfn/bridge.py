@@ -9,6 +9,9 @@ Receiving on Algorand: `register`, `mint`; or `cancel_registration` if the sourc
 Two separate validator groups attest what happened on the other chain. Group A alone can move a transfer forward, but
 nothing is minted without a quorum of both.
 
+A bridge can be created to replace another one, which the controller then no longer lets mint. `mint_inherited` mints
+what was burned on the other chain for that one.
+
 What differs from the EVM bridge:
 
 - Validators sign for this application under an EIP-712 domain with `salt` in place of `verifyingContract`.
@@ -144,9 +147,25 @@ class Bridge(ARC4Contract, avm_version=11):
     # ------------------------------------------------------------ setup
 
     @arc4.abimethod(create="require")
-    def create(self, admin: Account, controller: Application, counterpart_chain_id: UInt64) -> None:
-        """The chain ID is permanent. `start` completes the setup."""
+    def create(
+        self,
+        admin: Account,
+        controller: Application,
+        counterpart_chain_id: UInt64,
+        predecessor: Bytes32,
+        predecessor_counterpart: Bytes32,
+    ) -> None:
+        """The chain ID is permanent, and so is the bridge this one replaces. `start` completes the setup.
+
+        `predecessor` is the bridge on Algorand that this one replaces, and `predecessor_counterpart` the bridge on the
+        other chain that one was paired with. Both are zero for a bridge that replaces none.
+        """
         assert admin != Global.zero_address, "invalid configuration"
+        # Both or neither. A bridge cannot replace itself.
+        assert is_zero(predecessor) == is_zero(predecessor_counterpart), "invalid configuration"
+        assert predecessor != account_party(Global.current_application_address), "invalid configuration"
+        self.predecessor = predecessor
+        self.predecessor_counterpart = predecessor_counterpart
         # The network says which one it is, so signatures for a test network can never count on the main one.
         if Global.genesis_hash == MAINNET_GENESIS_HASH:
             self.local_chain_id = UInt64(MAINNET_CHAIN_ID)
@@ -168,6 +187,8 @@ class Bridge(ARC4Contract, avm_version=11):
         self.total_locked = UInt64(0)
         self.total_burned = UInt64(0)
         self.total_minted = UInt64(0)
+        # Minted for transfers that were addressed to `predecessor`. Not part of `total_minted`.
+        self.total_inherited = UInt64(0)
         self.total_refunded = UInt64(0)
 
     @arc4.abimethod
@@ -324,15 +345,7 @@ class Bridge(ARC4Contract, avm_version=11):
         The chains, bridges and tokens of the transfer are not asked for but filled in here. A transfer between any
         others has another ID, which the certificate does not cover.
         """
-        assert self.counterpart_type, "not paired"
-        recipient = Account(transfer.recipient.bytes)
-        assert recipient != Global.zero_address, "invalid transfer"
-        assert recipient != Global.current_application_address, "invalid transfer"
-        assert is_valid_party(transfer.depositor, self.counterpart_type), "invalid transfer"
-        assert 0 < transfer.amount <= MAX_SUPPLY, "invalid transfer"
-        assert transfer.minimum_recipient_amount <= transfer.amount, "invalid transfer"
-        assert not is_zero(transfer.hashlock), "invalid transfer"
-        assert 0 < transfer.refund_after < transfer.burn_before, "invalid transfer"
+        recipient = self._check_arriving(transfer)
         assert Global.latest_timestamp < transfer.refund_after, "invalid deadline"
         self._check_receipt(lock_receipt)
         id = transfer_id(self._incoming(), transfer)
@@ -379,20 +392,53 @@ class Bridge(ARC4Contract, avm_version=11):
         )
         self.registrations[id] = registration._replace(status=UInt64(MINTED))
         self.total_minted += registration.amount
-        assert storage_payment.receiver == Global.current_application_address, "invalid payment"
-        minted, _txn = arc4.abi_call(
-            Controller.mint_for_bridge,
-            itxn.Payment(receiver=self.controller.address, amount=storage_payment.amount, fee=0),
+        minted = self._mint(
+            storage_payment,
             id,
-            self.counterpart_chain_id,
-            burn_receipt.transaction_reference,
-            burn_receipt.index,
+            burn_receipt,
             registration.recipient,
             registration.amount,
             registration.minimum_recipient_amount,
-            app_id=self.controller,
         )
         arc4.emit("TransferMinted", id, registration.recipient, registration.amount, minted, burn_receipt)
+        return minted
+
+    @arc4.abimethod
+    def mint_inherited(
+        self,
+        storage_payment: gtxn.PaymentTransaction,
+        transfer: Transfer,
+        burn_receipt: Receipt,
+        supply_after_burn: UInt64,
+        certificate: Certificate,
+    ) -> Minted:
+        """By anyone: mint a transfer that was burned on the other chain for the bridge this one replaced.
+
+        Both groups of this bridge attest that burn, for the transfer's unchanged ID. The replaced bridge can no longer
+        mint, so nothing burned for it could arrive otherwise. The ID names the replaced bridge, and the controller
+        mints an ID once, whichever bridge asks: neither bridge can mint it twice. The transfer was never registered
+        here, so there is no record to check or to close.
+
+        As in `register`, the chains, bridges and tokens are filled in here: from the replaced bridge's counterpart to
+        the replaced bridge. A transfer between any others has another ID, which the certificate does not cover.
+        """
+        assert not is_zero(self.predecessor), "no predecessor"
+        recipient = self._check_arriving(transfer)
+        self._check_receipt(burn_receipt)
+        id = transfer_id(self._inherited(), transfer)
+        self._authorize(
+            Bytes(BURN_FINALIZED),
+            id,
+            evidence_hash(burn_receipt, supply_after_burn),
+            certificate,
+            needs_a=True,
+            needs_b=True,
+        )
+        self.total_inherited += transfer.amount
+        minted = self._mint(
+            storage_payment, id, burn_receipt, recipient, transfer.amount, transfer.minimum_recipient_amount
+        )
+        arc4.emit("TransferInherited", id, recipient, transfer.amount, minted, burn_receipt)
         return minted
 
     @arc4.abimethod
@@ -512,6 +558,58 @@ class Bridge(ARC4Contract, avm_version=11):
             destination_bridge=account_party(Global.current_application_address),
             destination_token=asset_party(self.xfn),
         )
+
+    @subroutine
+    def _inherited(self) -> Route:
+        """Of a transfer to the bridge this one replaced. The chains and tokens are those of this bridge."""
+        return Route(
+            source_chain_id=self.counterpart_chain_id,
+            source_bridge=self.predecessor_counterpart,
+            source_token=self.counterpart_token,
+            destination_chain_id=self.local_chain_id,
+            destination_bridge=self.predecessor,
+            destination_token=asset_party(self.xfn),
+        )
+
+    @subroutine
+    def _check_arriving(self, transfer: Transfer) -> Account:
+        """What holds for every transfer to Algorand, whichever bridges it names. Returns its recipient."""
+        assert self.counterpart_type, "not paired"
+        recipient = Account(transfer.recipient.bytes)
+        assert recipient != Global.zero_address, "invalid transfer"
+        assert recipient != Global.current_application_address, "invalid transfer"
+        assert is_valid_party(transfer.depositor, self.counterpart_type), "invalid transfer"
+        assert 0 < transfer.amount <= MAX_SUPPLY, "invalid transfer"
+        assert transfer.minimum_recipient_amount <= transfer.amount, "invalid transfer"
+        assert not is_zero(transfer.hashlock), "invalid transfer"
+        assert 0 < transfer.refund_after < transfer.burn_before, "invalid transfer"
+        return recipient
+
+    @subroutine
+    def _mint(
+        self,
+        storage_payment: gtxn.PaymentTransaction,
+        id: Bytes32,
+        burn_receipt: Receipt,
+        recipient: Account,
+        amount: UInt64,
+        minimum_recipient_amount: UInt64,
+    ) -> Minted:
+        """Ask the controller, which mints one transfer and one source burn once. The payment is for its records."""
+        assert storage_payment.receiver == Global.current_application_address, "invalid payment"
+        minted, _txn = arc4.abi_call(
+            Controller.mint_for_bridge,
+            itxn.Payment(receiver=self.controller.address, amount=storage_payment.amount, fee=0),
+            id,
+            self.counterpart_chain_id,
+            burn_receipt.transaction_reference,
+            burn_receipt.index,
+            recipient,
+            amount,
+            minimum_recipient_amount,
+            app_id=self.controller,
+        )
+        return minted
 
     @subroutine
     def _deposit(self, id: Bytes32, status: UInt64) -> Deposit:

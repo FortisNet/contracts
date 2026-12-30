@@ -31,7 +31,7 @@ contract VectorsTest is Test {
         config.groupA = new address[](1);
         config.groupB = new address[](1);
         (config.groupA[0], config.groupB[0], config.quorumA, config.quorumB) = (address(0xA1), address(0xB1), 1, 1);
-        bridge = new InterledgerBridge(address(this), address(token), STELLAR, config);
+        bridge = new InterledgerBridge(address(this), address(token), STELLAR, config, bytes32(0), bytes32(0));
     }
 
     function testVectorsMatchTheEvmBridge() public {
