@@ -11,7 +11,7 @@ validators/bridge/         The bridge: bridge.ak, which moves XFN between Cardan
 lib/xfn/token/             What the token is made of: its state, its names, the cap, and reading of transactions
 lib/xfn/bridge/            What only the bridge needs: the bridge protocol, its state and its test fixtures
 registry/                  The logo for the Cardano Token Registry
-.../tests/                 Whole transactions, each valid one and the same with one thing wrong
+..._test.ak                Tests next to what they test: whole transactions, each valid one and the same with one thing wrong
 plutus.json                The compiled scripts, which deployment uses
 src/xfn.mjs                Builds every transaction the scripts accept
 deploy/                    Deployment, and the administrator's transactions
@@ -117,7 +117,8 @@ node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file ~/deploye
 **An ID of a wanted form.** The policy's ID follows from the controller's code, the output its creation spends and a
 nonce that the script ignores. `node deploy/vanity.mjs --seed <transaction>#<index> --prefix d608f --suffix bc464`
 looks for the nonce that gives an ID beginning and ending so, and `--estimate` says how long that takes on the
-machine: every digit wanted is 16 times the work. Deploy with the `--seed` and `--nonce` it prints. Whatever is found
+machine: every digit wanted is 16 times the work. The trying is done by `deploy/vanity.c`, which the script compiles
+itself and which needs a C compiler. Deploy with the `--seed` and `--nonce` it prints. Whatever is found
 holds only for the code as it is then.
 
 Each shows its plan; add `--broadcast` to send. The token's plan lists its metadata, which is in `METADATA` in `src/xfn.mjs` and

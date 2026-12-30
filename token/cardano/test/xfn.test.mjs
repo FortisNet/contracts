@@ -6,7 +6,7 @@ import { Wallet } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
 import { isIntendedMetadata, readOptions } from '../deploy/deploy.mjs';
 import * as x from '../src/xfn.mjs';
-import { nonceOf, search, template } from '../deploy/vanity.mjs';
+import { PLACEHOLDER, engine, find, idOf, nonceOf, rateOf } from '../deploy/vanity.mjs';
 
 const fixtures = fs.readFileSync(new URL('../lib/xfn/bridge/fixtures.ak', import.meta.url), 'utf8');
 const key = (hash) => ({ type: 'Key', hash: hash.repeat(28) });
@@ -103,18 +103,25 @@ test('names the asset as explorers do, and tells the registry what the metadata 
   assert.deepEqual([entry.name, entry.ticker, entry.decimals, entry.url, entry.description], [x.METADATA.name, 'XFN', 6, x.METADATA.url, x.METADATA.description]);
 });
 
-test('a nonce is found that gives the policy an ID of a wanted form', () => {
+test('a nonce is found that gives the policy an ID of a wanted form', async (t) => {
+  // The trying is done in C. Where there is no compiler the deployment does not need it either.
+  try { engine(); } catch (error) { return t.skip(error.message.split(':')[0]); }
   const seed = { txHash: 'ab'.repeat(32), outputIndex: 3 };
   const policyOf = (nonce) => x.controllerScript({ config: () => ({ network: 'Mainnet' }) }, seed, nonce).hash;
-  const shape = template(x.controllerApplied(seed, 'a55a0ff0c33c9669'));
+  const applied = x.controllerApplied(seed, PLACEHOLDER);
   // The short way of hashing gives what the library gives, also for a nonce beyond 32 bits.
-  for (const number of [0, 77, 2 ** 40 + 7]) assert.equal(search(shape, { from: number, tries: 1 }).policy, policyOf(nonceOf(number)));
-  const found = search(shape, { prefix: 'd6', suffix: '4', tries: 200_000 });
-  assert.ok(found.policy.startsWith('d6') && found.policy.endsWith('4') && found.policy.length === 56);
+  for (const number of [0, 77, 2 ** 40 + 7]) assert.equal(await idOf(applied, number), policyOf(nonceOf(number)));
+  assert.equal(nonceOf(2 ** 40 + 7), '0000010000000007');
+  const found = await find(applied, { prefix: 'd60', suffix: '4a', threads: 2 });
+  assert.ok(found.policy.startsWith('d60') && found.policy.endsWith('4a') && found.policy.length === 56);
   assert.equal(policyOf(found.nonce), found.policy);
-  // Every second number from 1, as one of two threads would, and nothing where nothing is.
-  assert.equal(search(shape, { prefix: found.policy, from: found.number % 2, step: 2, tries: found.number }).number, found.number);
-  assert.equal(search(shape, { prefix: found.policy, from: 0, tries: found.number }), null);
+  assert.equal(nonceOf(found.number), found.nonce);
+  // From the number that was found, one thread finds it again at once, and from the next one another.
+  assert.equal((await find(applied, { prefix: 'd60', suffix: '4a', from: found.number })).number, found.number);
+  assert.notEqual((await find(applied, { prefix: 'd60', suffix: '4a', from: BigInt(found.number) + 1n })).number, found.number);
+  assert.ok(await rateOf(applied, 1, 1) > 1000);
+  await assert.rejects(find(applied, { prefix: 'xyz' }), /hexadecimal/);
+  await assert.rejects(find('00', { prefix: 'd6' }), /Not a script/);
   // The nonce changes the ID and nothing else, and no nonce is a nonce too.
   assert.notEqual(policyOf(''), policyOf('00'));
   assert.equal(x.controllerScript({ config: () => ({ network: 'Mainnet' }) }, seed).hash, policyOf(''));
