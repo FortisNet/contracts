@@ -236,10 +236,14 @@ check('and mints it once', !(await finish(next.address, 'mint_inherited', next.p
 
 // ---------------------------------------------------------------- refund
 // From the old bridge, which was replaced above.
-check('a refund has to wait', (await call('relayer', bridge, 'refund', { transfer_id: shortId })).error === '6' || Date.now() - shortLocked > 28_000);
-await sleep(Math.max(0, 36_000 - (Date.now() - shortLocked)));
 const beforeRefund = await balance(address.alice);
-await must('relayer', bridge, 'refund', { transfer_id: shortId });
+// Replacing the bridge can take longer than the deadline; then this first attempt is already the refund.
+const early = await call('relayer', bridge, 'refund', { transfer_id: shortId });
+check('a refund has to wait', early.error === '6' || (early.ok && Date.now() - shortLocked > 28_000), early.error ?? '');
+if (!early.ok) {
+  await sleep(Math.max(0, 36_000 - (Date.now() - shortLocked)));
+  await must('relayer', bridge, 'refund', { transfer_id: shortId });
+}
 check('an unused transfer is refunded in full', (await balance(address.alice)) - beforeRefund === 500n * XFN);
 check('nothing is left in escrow', (await balance(bridge)) === 0n);
 
