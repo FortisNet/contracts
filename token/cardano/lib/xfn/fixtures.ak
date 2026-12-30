@@ -241,6 +241,296 @@ pub const strays =
         ],
       },
     ),
+    (
+      Transfer {
+        source_chain_id: 2,
+        source_bridge: #"0000000000000000000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        source_token: #"0000000000000000000000007070707070707070707070707070707070707070",
+        destination_chain_id: 4294969111,
+        destination_bridge: #"8a2dec7380b06b50dd8b96e55a71e59b2e4094c292ba188861a4d33effda4608",
+        destination_token: #"4d2ab8e62f0605afbe30efe91fb5b2f1e0fb38b8aca210cd290db032f338a164",
+        nonce: 9,
+        depositor: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        recipient: #"cdff8bf0920637ea5c6426ffedd730a72556871033595bf7bb98ec77b1789891",
+        amount: 5000000,
+        minimum_recipient_amount: 4900000,
+        hashlock: #"9985b2e4b9b71b28ce59ea5ce77f0b110637b625c6d7f41e982c9510940a2056",
+        refund_after: 2000,
+        burn_before: 3000,
+      },
+      #"62d9cc83f8d6de899f346e07bc6c967e54cdec2ed68eb60089190a112b832a1a",
+      Certificate {
+        epoch: 1,
+        valid_until: 5000,
+        signatures_a: [
+          #"5a88cc7802fe63d44615c2574b7490b89d041f3249a0bcbaa20435af80656aed5df723f60ba979a823e71defd0cec1a30bf417ada49b85b34028a78913d8b10a",
+          "",
+          #"6fd571f78927b6ec80d0376798825d9f6e0f74fe627be38fb530a3b300e303dc0ba9c6e0d3c841ecaebda76a45404cee48f1c01e476120bb52203f9f30600229",
+        ],
+        signatures_b: [
+          #"24308101eb53b795863561e1dd882be732516595d1d5f2b2e3e48c226e57d9b927ea8ac50d0c2a55b8bb8df9316b34d405fc7191ee4158046d7735cef87e3eaa",
+          "",
+          #"aadd69fe847ba2e59a5a8c4a7d00c7136b13cf6f5eb135582a2377d5ac34f39026ba888a6f6fe4749813cbc395219c00c7c5b436c3c6347db7b009f72f1d8793",
+        ],
+      },
+    ),
+    (
+      Transfer {
+        source_chain_id: 1,
+        source_bridge: #"0000000000000000000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        source_token: #"0000000000000000000000007171717171717171717171717171717171717171",
+        destination_chain_id: 4294969111,
+        destination_bridge: #"8a2dec7380b06b50dd8b96e55a71e59b2e4094c292ba188861a4d33effda4608",
+        destination_token: #"4d2ab8e62f0605afbe30efe91fb5b2f1e0fb38b8aca210cd290db032f338a164",
+        nonce: 9,
+        depositor: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        recipient: #"cdff8bf0920637ea5c6426ffedd730a72556871033595bf7bb98ec77b1789891",
+        amount: 5000000,
+        minimum_recipient_amount: 4900000,
+        hashlock: #"9985b2e4b9b71b28ce59ea5ce77f0b110637b625c6d7f41e982c9510940a2056",
+        refund_after: 2000,
+        burn_before: 3000,
+      },
+      #"0d71900cbfa6095ac7e06b6ef05c60c0cb3fe259575b4d4a18182ab5aebc2953",
+      Certificate {
+        epoch: 1,
+        valid_until: 5000,
+        signatures_a: [
+          #"ac2144cb96e06bcc1a475571e8ced35db926b503dde9193e954c8e6efbbe34327bfa9845ce99d37419ab10f2e8416139b76455c088e39375ffb672434318c19f",
+          "",
+          #"9dd3fd5dc8045d13c96e8f08e98f7bc58a9e6394e5cf1ccb8d357d3782db4aa440b463f3401ea022a3c0b0fee0301c1194d222ac888c405f9c3bc86643c04dd6",
+        ],
+        signatures_b: [
+          #"fb1fd1d9a3dc3307ef74823a287b8ae4ea83a49f590282860511b81a80b1db7a5e142bd41dcff93ed6f5f9d4d7ef09da873e21d92365eab3701e7b088c0034a5",
+          "",
+          #"43c617a8d64c94860310bfedbe377b7024e02e01ab1e040306bf908d16f5f46766c73e39f315360db69d5fe345dbb370177a256f5487d7e1dac64b41c8a83dd2",
+        ],
+      },
+    ),
+    (
+      Transfer {
+        source_chain_id: 1,
+        source_bridge: #"0000000000000000000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        source_token: #"0000000000000000000000007070707070707070707070707070707070707070",
+        destination_chain_id: 1103806596887,
+        destination_bridge: #"8a2dec7380b06b50dd8b96e55a71e59b2e4094c292ba188861a4d33effda4608",
+        destination_token: #"4d2ab8e62f0605afbe30efe91fb5b2f1e0fb38b8aca210cd290db032f338a164",
+        nonce: 9,
+        depositor: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        recipient: #"cdff8bf0920637ea5c6426ffedd730a72556871033595bf7bb98ec77b1789891",
+        amount: 5000000,
+        minimum_recipient_amount: 4900000,
+        hashlock: #"9985b2e4b9b71b28ce59ea5ce77f0b110637b625c6d7f41e982c9510940a2056",
+        refund_after: 2000,
+        burn_before: 3000,
+      },
+      #"84c63c35889fe7ccacc7786efee3cb4b9ed653f1690622bee29f35fa7fd7647b",
+      Certificate {
+        epoch: 1,
+        valid_until: 5000,
+        signatures_a: [
+          #"25ca66dd660ede1501bf2855945ebd92d01f06bdbb635a26de37640b4e24e39231b826cfe949292bba7fc6b17ab6728b7f5ae88d31e12a1ebb0a70f04d2be78c",
+          "",
+          #"ba3118c336072136437e40ec014f4ef4d9925a20a729d696b993bd22d0a915416d8bd09a6d8370e622c0b2e32becb2c1b61982af77c7849c2d0b3e5e0f69a5f5",
+        ],
+        signatures_b: [
+          #"1deb5cf53d04c4d0daa5ae7c813c2e67533a34b9fccb067aa5818a24a639ec3c6a32d5bc55937c05d2835abc1a9956eb91159374b536187e5414f481c68d78ce",
+          "",
+          #"405453ebd57709768a164957019c96c05f8e3403b1c57f527294c51f3c36707e6e94e97d2c77a1881958ec912c46a76676f03e24a8bead82f6ece4f425631ae5",
+        ],
+      },
+    ),
+    (
+      Transfer {
+        source_chain_id: 1,
+        source_bridge: #"0000000000000000000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        source_token: #"0000000000000000000000007070707070707070707070707070707070707070",
+        destination_chain_id: 4294969111,
+        destination_bridge: #"8a2dec7380b06b50dd8b96e55a71e59b2e4094c292ba188861a4d33effda4608",
+        destination_token: #"e14f35ac61ad4c9305ae57c3f57cd2065e668700229b2ca0483c4994c29ad6fc",
+        nonce: 9,
+        depositor: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        recipient: #"cdff8bf0920637ea5c6426ffedd730a72556871033595bf7bb98ec77b1789891",
+        amount: 5000000,
+        minimum_recipient_amount: 4900000,
+        hashlock: #"9985b2e4b9b71b28ce59ea5ce77f0b110637b625c6d7f41e982c9510940a2056",
+        refund_after: 2000,
+        burn_before: 3000,
+      },
+      #"7e9c1b37d96bc4f973e3ce74ff2a6a5b9870c25d35b76f34c4a2f520a70c6294",
+      Certificate {
+        epoch: 1,
+        valid_until: 5000,
+        signatures_a: [
+          #"22106e6d431f0387f01dd7591b285cbb46df47b0430532479cab0ebfd3d0d851261f7a1f6aac294b59c445fbc64d4721dba2f0b1b0cd51135b1945cfacc0311b",
+          "",
+          #"be91579238ad588bb6592c4b605a76b97b293a93ff68def0963d4ddf009f485a4b72f8ed5ced5fedfd45eef76cfb5323a6154340a2cd7db1f82790cfa1aaab81",
+        ],
+        signatures_b: [
+          #"b6369615db8571c338ab16947f8418977fd4fc458639dce59ead9deea718686d71eb8ddb3651f4b572e8a394ef3e48dddb4f0fdced8b05c79eeafe7702740f76",
+          "",
+          #"2edf428dc7a7b96a20a5a2a9633341fd12d4b72338223857c470477f572c97ea21411b5364a20bd6467317af89e10a4c947226e7d60433e7f4ac0198e6b36198",
+        ],
+      },
+    ),
+    (
+      Transfer {
+        source_chain_id: 1,
+        source_bridge: #"0000000000000000000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        source_token: #"0000000000000000000000007070707070707070707070707070707070707070",
+        destination_chain_id: 4294969111,
+        destination_bridge: #"8a2dec7380b06b50dd8b96e55a71e59b2e4094c292ba188861a4d33effda4608",
+        destination_token: #"4d2ab8e62f0605afbe30efe91fb5b2f1e0fb38b8aca210cd290db032f338a164",
+        nonce: 9,
+        depositor: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        recipient: #"306be80e3a259b30ffaae2e6198b3956fd23de8a04a2c9fcb2065b43a8efcc8b",
+        amount: 5000000,
+        minimum_recipient_amount: 4900000,
+        hashlock: #"9985b2e4b9b71b28ce59ea5ce77f0b110637b625c6d7f41e982c9510940a2056",
+        refund_after: 2000,
+        burn_before: 3000,
+      },
+      #"fc856ba6d3ccf088979e338c63b1a29be42ad86556229f1c29f30401b7380a0e",
+      Certificate {
+        epoch: 1,
+        valid_until: 5000,
+        signatures_a: [
+          #"290a6bb54f58f59bdb946eab6772ae8ee1f519217f6fd9fd9f893715862129de382fbb1f91cda69adf849de1982d95e1c5fab422b17dfe9b2f73d17c9f7d5a1d",
+          "",
+          #"824b69339f5aed8ffb865a6dee52df57f5dcbe9a058094e72c054fe296009f9a320832551b068313103c947f3534e9a1576ce717630e1b9124063f4134cc6c5a",
+        ],
+        signatures_b: [
+          #"ca77971ef4228d9a63b2903414181e8a07809d2e80f6c4162d7838396d0a17065e16c12f27ef04b17099938e97431d225257ea83dbe2503fe37dfbb77b44c824",
+          "",
+          #"82a3a0b505e4dc88730315a5a53c71e371c8cfca05d0cb8dcfac5d3169efe5771b9547ee3ef5ed8a19ba39e02336a4166347b9853ec5044d269bac3926e36682",
+        ],
+      },
+    ),
+    (
+      Transfer {
+        source_chain_id: 1,
+        source_bridge: #"0000000000000000000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        source_token: #"0000000000000000000000007070707070707070707070707070707070707070",
+        destination_chain_id: 4294969111,
+        destination_bridge: #"8a2dec7380b06b50dd8b96e55a71e59b2e4094c292ba188861a4d33effda4608",
+        destination_token: #"4d2ab8e62f0605afbe30efe91fb5b2f1e0fb38b8aca210cd290db032f338a164",
+        nonce: 9,
+        depositor: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        recipient: #"cdff8bf0920637ea5c6426ffedd730a72556871033595bf7bb98ec77b1789891",
+        amount: 5000000,
+        minimum_recipient_amount: 5000001,
+        hashlock: #"9985b2e4b9b71b28ce59ea5ce77f0b110637b625c6d7f41e982c9510940a2056",
+        refund_after: 2000,
+        burn_before: 3000,
+      },
+      #"aba44a2a11f0576b79bc16eef43d32af2c79a7775a5f3f0470bb1d7e3c031e81",
+      Certificate {
+        epoch: 1,
+        valid_until: 5000,
+        signatures_a: [
+          #"a9ff80a635c6214921a19214f3de3f675fdb4c3f5133b2e47bd4b592ec5c26876df8c9e657f34a4b2b1126999eb54d34b7c4002fe907ed7ea3fbf507e52ec4ca",
+          "",
+          #"1036870afabe9d224c6d43efd2bb10440488ee77c1365797a082d131fe564ff80d4954df65566316d1a1558f7addcc97e72259a029b2da11f906f218d92fc247",
+        ],
+        signatures_b: [
+          #"bced46f9e3241d0c57c15b57703a98ee1b93f448c39f4b90f403113adaaf86af0ceeafaa4265bfba04670101ccf5ebd427ddb83554a22230538671ec97a86cce",
+          "",
+          #"49fdcf310f0c3518ec28cce4c836d711dbb5b0eb535d4e6edd3eb6dc2e6707766a78f62f2c678cb12248b5014095db396c73d7e7a7a46aa1985894650485c944",
+        ],
+      },
+    ),
+  ]
+
+pub const stray_to_the_bridge =
+  (
+    Transfer {
+      source_chain_id: 1,
+      source_bridge: #"0000000000000000000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      source_token: #"0000000000000000000000007070707070707070707070707070707070707070",
+      destination_chain_id: 4294969111,
+      destination_bridge: #"8a2dec7380b06b50dd8b96e55a71e59b2e4094c292ba188861a4d33effda4608",
+      destination_token: #"4d2ab8e62f0605afbe30efe91fb5b2f1e0fb38b8aca210cd290db032f338a164",
+      nonce: 9,
+      depositor: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      recipient: #"4aef87004342594c30a2a2fad8792870a268c1b4443385fb19ec23865c9237af",
+      amount: 5000000,
+      minimum_recipient_amount: 4900000,
+      hashlock: #"9985b2e4b9b71b28ce59ea5ce77f0b110637b625c6d7f41e982c9510940a2056",
+      refund_after: 2000,
+      burn_before: 3000,
+    },
+    #"c39d0586c93d176f365657fcaf4daefd8c7e96849be57be3e5f918154d64e78f",
+    Certificate {
+      epoch: 1,
+      valid_until: 5000,
+      signatures_a: [
+        #"ad5fce7a94dd1afad15f91b9a8ed2cf67df317dd815c231bf22bde4af319288d595c2587aa7a0e605e0662c7ddb92325f077b16e6de703c177e26aa36fd55002",
+        "",
+        #"647abff93a8d623167b9a4c1f1dc33c8ea29a448df9146000f36249f84ffab60612f2703f226ee4a6e205b585db192896c78804db5c16835b62340e18f276391",
+      ],
+      signatures_b: [
+        #"890fae0f53c9d86b04d2b7b9c2e87a5bdf96e332d175ffc1c571dae8f65b7fec49017945a94943de37a93aedfd877afdc1899801eaee10471ce2576c674b4af0",
+        "",
+        #"de78b326485187438d391801a6e78e3b7b4b8374f3d31aa756850551804b431d6c5c5514f584bfd70e090429e89dfa31e41945511dc156e9b98e9f1ae3d6a3cd",
+      ],
+    },
+  )
+
+pub const short_preimage =
+  #"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+
+pub const outgoing_short =
+  Transfer {
+    source_chain_id: 4294969111,
+    source_bridge: #"4aef87004342594c30a2a2fad8792870a268c1b4443385fb19ec23865c9237af",
+    source_token: #"4d2ab8e62f0605afbe30efe91fb5b2f1e0fb38b8aca210cd290db032f338a164",
+    destination_chain_id: 1,
+    destination_bridge: #"0000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+    destination_token: #"0000000000000000000000007070707070707070707070707070707070707070",
+    nonce: 76280233071162803739787993431531803987840896104569635861484429804406541413945,
+    depositor: #"306be80e3a259b30ffaae2e6198b3956fd23de8a04a2c9fcb2065b43a8efcc8b",
+    recipient: #"000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    amount: 5000000,
+    minimum_recipient_amount: 4900000,
+    hashlock: #"4e3a9d31eb112c7ed475d5dbfa6ad39b91a1b5d7f2255c6511fea485eab80c7f",
+    refund_after: 2000,
+    burn_before: 3000,
+  }
+
+pub const outgoing_short_id =
+  #"25bc49802e26d0a703780366cd58e30b89bfaea6326c428d37f0fcaa04d59d92"
+
+pub const authorize_burn_short =
+  Certificate {
+    epoch: 1,
+    valid_until: 5000,
+    signatures_a: [],
+    signatures_b: [
+      #"6dc47036f5f519bd8901ffef789370b07b0bb5cff4b3dc2ee92e7fa6612696c40acf52660953fb1d67c95dbfdf409d19c66a10a1cad93d5c22da05296497ec3d",
+      "",
+      #"af3925805c8144942eccc439d28245812241be0e188cee7523d9ea227162967125640b886aba2708cdf7e07e840440b049f94e5c80dc45938be314234b9d5a4f",
+    ],
+  }
+
+pub const many_keys =
+  [
+    #"0290a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23",
+    #"02545f13c023715040ea7d7701363c4285552b572eda6a27a20f458aaa1bbf1433",
+    #"02c2c80f844b70599812d625460f60340e3e6f36054a14546e6dc25d47376bea9b",
+    #"03f27cddeea945ef4047108936b531bb68957e1dc74ca938084632645c569f8346",
+    #"039cf606744cf4b5f3fdf989d3f19fb2652d00cfe1d5fcd692a323ce11a28e7553",
+    #"02b54d9afb4f81394d6604467edd323c314fb004d707db9cc0623833d9037c07df",
+    #"0257488fa28742c6b25a493fd6060d936ea6280b0c742005abce98f5855ad82208",
+    #"024a5f2b9f56c13dc77430ee6e589c05e56b71482e30faaf96c3af58d3e8e65bc6",
+    #"03f1133cbe6be8bbc8dc8df2b8d75963c2d40ed616c758cdc84edbc5eb4899447d",
+    #"03a83d1893ba454e96c9c91effca154cde3ff705cf3d8eb91010758152439f943f",
+    #"0264e1b1969f9102977691a40431b0b672055dcf31163897d996434420e6c95dc9",
+    #"022290006b8d17b03cfe370eeb9075043ec818a14cee53f767d44a3a5d1fb1dfa8",
+    #"03033b2e76687744ed6c521bad3333dd37c602f8a7549e9ce7808fb7ea07ce08de",
+    #"020bbba8d764098dc402ca9a53d9d22580a5a4f8a80adcdb140225a6e483cf4b80",
+    #"0220f18f4c866d8a1cc2a3103317b4ac3189fbf30ff294a75c951473be45e4f294",
+    #"02aa336dda311186a2a8dfaa5328fffedffca6476eed1fd8d69fbf74b955b3edc6",
+    #"024d1623c944c9c716a0eb4c685e2a8b9d2df3465354643befd1444176d7b69a8b",
   ]
 
 pub const refund_finalized =
