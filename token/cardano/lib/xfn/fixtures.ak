@@ -169,6 +169,25 @@ pub const evm_transfers =
     ),
     (
       Transfer {
+        source_chain_id: 4294969111,
+        source_bridge: #"218d429842507faa3f502524d5db90248bffcf4a1ca03c00dcbe290fcd3c09df",
+        source_token: #"d0b1cfec72da8099df99c6be4a98bd52740d99b12d3b0c988e4446426a035073",
+        destination_chain_id: 4294967444,
+        destination_bridge: #"858a5bbac7aa6bdee77034976a36613aada2e502fb8dc1ad59d4e8747586bc78",
+        destination_token: #"fefbc125f43d7e10878abec852b313333fc378a19c217ddc54d72b20d9eba485",
+        nonce: 115792089237316195423570985008687907853269984665640564039457584007913129639894,
+        depositor: #"69df0b1e8e91789dca363d2524c193fccb63364fd7246c66de3d0964583df4b9",
+        recipient: #"69df0b1e8e91789dca363d2524c193fccb63364fd7246c66de3d0964583df4b9",
+        amount: 1234567890,
+        minimum_recipient_amount: 1200000000,
+        hashlock: #"5681d3603fbeed110a0221a6eabd854fd6b84195c05b9b437e31c1d9ec536e97",
+        refund_after: 1800000000,
+        burn_before: 1800003600,
+      },
+      #"d3609509d274074315bda8e1e8818c5d337a55719fd4e1b8ab824219ac50a0d8",
+    ),
+    (
+      Transfer {
         source_chain_id: 1,
         source_bridge: #"218d429842507faa3f502524d5db90248bffcf4a1ca03c00dcbe290fcd3c09df",
         source_token: #"d0b1cfec72da8099df99c6be4a98bd52740d99b12d3b0c988e4446426a035073",
@@ -261,6 +280,25 @@ pub const evm_transfers =
         burn_before: 1800003600,
       },
       #"b3e44b8b89af73c68e8422b30fe5443407063055466ced70189f1672922cb258",
+    ),
+    (
+      Transfer {
+        source_chain_id: 4294967440,
+        source_bridge: #"218d429842507faa3f502524d5db90248bffcf4a1ca03c00dcbe290fcd3c09df",
+        source_token: #"d0b1cfec72da8099df99c6be4a98bd52740d99b12d3b0c988e4446426a035073",
+        destination_chain_id: 4294967444,
+        destination_bridge: #"858a5bbac7aa6bdee77034976a36613aada2e502fb8dc1ad59d4e8747586bc78",
+        destination_token: #"fefbc125f43d7e10878abec852b313333fc378a19c217ddc54d72b20d9eba485",
+        nonce: 6277101735386680763835789423207666416102355444459739545607,
+        depositor: #"0100000007000000000000003333333333333333333333333333333333333333",
+        recipient: #"69df0b1e8e91789dca363d2524c193fccb63364fd7246c66de3d0964583df4b9",
+        amount: 1234567890,
+        minimum_recipient_amount: 1200000000,
+        hashlock: #"5681d3603fbeed110a0221a6eabd854fd6b84195c05b9b437e31c1d9ec536e97",
+        refund_after: 1800000000,
+        burn_before: 1800003600,
+      },
+      #"db8787afd88cd8fde55db8fa3dc2262b27fd1524fb3416de1d10fd39399adbed",
     ),
   ]
 
