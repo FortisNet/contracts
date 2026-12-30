@@ -129,7 +129,8 @@ contract InterledgerHub is EIP712, ReentrancyGuard {
     /// @dev What governance decides about a chain, when it opens or replaces a route and later.
     struct ChainLimits {
         /// @dev XFN on that chain that did not come from the hub, such as its genesis supply. Added to what the chain
-        ///      may send back, so it must be declared exactly once.
+        ///      may send back, so it must be declared exactly once. Where chains are also connected directly, it is
+        ///      a credit instead: how much more may arrive from the chain than was sent there.
         uint256 addedSupply;
         /// @dev Most XFN that may arrive from the chain within a day, beyond what leaves for it.
         uint256 dailyLimit;
@@ -263,6 +264,7 @@ contract InterledgerHub is EIP712, ReentrancyGuard {
         uint256 quorumB
     );
     event LimitsUpdated(uint64 indexed chainId, uint256 addedSupply, uint256 dailyLimit);
+    event SupplyLowered(uint64 indexed chainId, uint256 amount, uint256 supply);
     event ProposalCancelled(bytes32 indexed slot);
     /// @dev Every proposal of the previous administrator is void.
     event AdminChanged(address indexed previous, address indexed admin);
@@ -594,6 +596,19 @@ contract InterledgerHub is EIP712, ReentrancyGuard {
         if (dailyLimit == 0 || dailyLimit >= _accounts[chainId].dailyLimit) revert InvalidConfiguration();
         delete proposals[limitsSlot(chainId)];
         _setLimits(chainId, ChainLimits(0, dailyLimit));
+    }
+
+    /// @notice Lower what a chain may send back by `amount`, at once. A proposal to raise it is dropped.
+    /// @dev Corrects a declaration that was too high, or takes back credit. Only `proposeLimits` can raise it again. XFN
+    ///      that is burned there but not minted here yet waits if it no longer fits.
+    function lowerSupply(uint64 chainId, uint128 amount) external onlyAdmin {
+        ChainAccount storage account = _accounts[chainId];
+        if (amount == 0) revert InvalidAmount();
+        if (amount > account.supply) revert SupplyExceeded(chainId, amount, account.supply);
+        delete proposals[limitsSlot(chainId)];
+        account.supply -= amount;
+        remoteSupply -= amount;
+        emit SupplyLowered(chainId, amount, account.supply);
     }
 
     /// @notice Stop a route at once, without touching any other. Refunds to senders on this chain still work, and what was

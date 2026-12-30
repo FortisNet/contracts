@@ -10,10 +10,11 @@ import { promisify } from 'node:util';
 // From the projects that have them, so this one needs no packages.
 import { Config, algo } from '../../algorand/node_modules/@algorandfoundation/algokit-utils/index.mjs';
 import algosdk from '../../algorand/node_modules/algosdk/dist/esm/index.js';
-import { Contract, ContractFactory, HDNodeWallet, JsonRpcProvider, NonceManager, Wallet, ZeroHash, hexlify, randomBytes } from '../../protocol/node_modules/ethers/lib.esm/index.js';
+import { Contract, Wallet, ZeroHash, hexlify, randomBytes } from '../../protocol/node_modules/ethers/lib.esm/index.js';
 import * as p from '../../protocol/protocol.mjs';
 import { FORWARDER_ABI, forwardingAddress, orderId } from '../../protocol/hub.mjs';
 import { AlgorandClient, Xfn, partyOf } from '../../algorand/src/xfn.mjs';
+import { Evm, done, evidenceOf, evmReceipt } from './evm.mjs';
 
 const ALGORAND = path.resolve(import.meta.dirname, '../../algorand');
 const algodToken = process.env.TOKEN;
@@ -32,38 +33,8 @@ const check = (label, ok, detail = '') => {
 };
 
 // ---------------------------------------------------------------- the two EVM chains
-const artifact = (file, name = file) => JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, `../out/${file}.sol/${name}.json`), 'utf8'));
-class Evm {
-  constructor(port, chainId) {
-    this.chainId = chainId;
-    this.provider = new JsonRpcProvider(`http://127.0.0.1:${port}`, Number(chainId), { staticNetwork: true, cacheTimeout: -1 });
-    this.provider.pollingInterval = 50;
-    // The development accounts every anvil node starts with.
-    const phrase = 'test test test test test test test test test test test junk';
-    const account = (i) => new NonceManager(HDNodeWallet.fromPhrase(phrase, undefined, `m/44'/60'/0'/0/${i}`).connect(this.provider));
-    [this.admin, this.user, this.relayer] = [0, 1, 2].map(account);
-  }
-  async deploy(name, ...args) {
-    const { abi, bytecode } = artifact(name);
-    const contract = await new ContractFactory(abi, bytecode.object, this.admin).deploy(...args);
-    await contract.waitForDeployment();
-    return contract;
-  }
-  async wait(seconds) {
-    await this.provider.send('evm_increaseTime', [seconds]);
-    await this.provider.send('evm_mine', []);
-  }
-  now = async () => (await this.provider.getBlock('latest')).timestamp;
-}
-const done = async (sent) => (await sent).wait();
 const hubChain = new Evm(8545, HUB);
 const third = new Evm(8546, THIRD);
-/** The receipt of an event as the protocol defines it for an EVM chain, read from the chain by its transfer ID. */
-async function evmReceipt(contract, event, id) {
-  const [log] = await contract.queryFilter(contract.filters[event](id));
-  return { transactionReference: log.transactionHash, index: log.index, blockNumber: log.blockNumber, blockHash: log.blockHash, args: log.args };
-}
-const evidenceOf = (r) => ({ receipt: r, supplyAfterBurn: r.args.supplyAfterBurn });
 
 for (const chain of [hubChain, third]) {
   chain.token = await chain.deploy('FortisNetToken', await chain.admin.getAddress(), GENESIS * UNIT);

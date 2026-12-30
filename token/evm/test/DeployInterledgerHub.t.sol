@@ -16,15 +16,18 @@ contract DeployInterledgerHubTest is Test {
         // Forge provides the canonical factory in tests, as the live chains have it.
         FortisNetToken token = new FortisNetToken(address(this), 0);
         DeployInterledgerHub script = new DeployInterledgerHub();
+        // Tests run side by side and share their settings. `DeployFortisNetToken.t.sol` sets `XFN_ADMIN` too, so
+        // both set the same address, or one would change the administrator between two steps of the other.
+        address admin = makeAddr("adminSafe");
         vm.setEnv("HUB_SALT", "test hub");
-        vm.setEnv("XFN_ADMIN", vm.toString(address(this)));
+        vm.setEnv("XFN_ADMIN", vm.toString(admin));
         vm.setEnv("XFN_TOKEN", vm.toString(address(token)));
         (address hubAt, address forwarderAt) = script.predict();
         assertEq(hubAt.code.length, 0);
         (InterledgerHub hub, HubForwarder forwarder) = script.run();
         assertEq(address(hub), hubAt);
         assertEq(address(forwarder), forwarderAt);
-        assertEq(hub.admin(), address(this));
+        assertEq(hub.admin(), admin);
         script.run(); // Changes nothing.
 
         token.registerChainAfterDelay(10, ChainTypes.EVM);
@@ -38,6 +41,7 @@ contract DeployInterledgerHubTest is Test {
         vm.setEnv("QUORUM_A", "2");
         vm.setEnv("QUORUM_B", "1");
         (bytes memory proposal, bytes memory activation) = script.route();
+        vm.prank(admin);
         (bool proposed,) = hubAt.call(proposal);
         assertTrue(proposed);
         vm.warp(block.timestamp + 2 days);
