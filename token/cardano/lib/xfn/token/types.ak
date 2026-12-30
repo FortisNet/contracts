@@ -74,6 +74,9 @@ pub type ControllerRedeemer {
   Unpause
   /// Take out something that was sent to the script by mistake.
   RecoverFromController
+  /// Change nothing. The transaction shows that the administrator made it, and what it carries besides, such as a
+  /// registration of the token in its metadata, is the administrator's word.
+  Announce
 }
 
 /// The datum that holds a token's metadata under CIP-68: what wallets show, the version of that form, and a place

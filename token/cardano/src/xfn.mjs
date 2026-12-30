@@ -12,6 +12,7 @@ import {
   Constr, Data, applyParamsToScript, credentialToAddress, credentialToRewardAddress, getAddressDetails, validatorToScriptHash,
 } from '@lucid-evolution/lucid';
 import { blake2b } from '@noble/hashes/blake2.js';
+import { bech32 } from '@scure/base';
 import { sha256 } from 'ethers';
 import {
   MAX_SUPPLY, RAW32, evidenceHash, isValidParty, receiptHash, transferId,
@@ -198,7 +199,7 @@ export function bridgeScript(lucid, { seed, controller, localChainId, counterpar
 /** CIP-68 metadata, which wallets read from the ledger itself. */
 export const METADATA = {
   name: 'XFN',
-  description: 'FortisNet Token (XFN) is a digital token available across multiple blockchains, designed for the AI agent economy.',
+  description: 'FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy.',
   ticker: 'XFN', url: 'https://token.fortisnet.io', decimals: 6n,
   logo: 'https://fortisnet.io/assets/logos/fortis-favicon.svg',
   // Not one of the standard's own properties. It allows more, and wallets that do not know one leave it out.
@@ -211,6 +212,31 @@ export const metadataData = () => make(0)(
 );
 
 const unit = (script, name) => script.hash + strip(name);
+
+/** The fingerprint of an asset (CIP-14), by which explorers and wallets name it: `asset1...`. */
+export const fingerprint = (policy, name = '') => bech32.encode('asset', bech32.toWords(blake2b(bytes(`${strip(policy)}${strip(name)}`), { dkLen: 20 })));
+
+/**
+ * A message for whoever reads the transaction (CIP-20): what was done, in words. Nothing checks it; what counts is the
+ * transaction itself. Each line is at most 64 bytes, as metadata has to be.
+ */
+const MESSAGE = 674;
+const said = (tx, ...lines) => tx.attachMetadata(MESSAGE, { msg: lines.flatMap((line) => String(line).match(/.{1,64}/g) ?? []) });
+const inWords = (value) => (typeof value === 'object' && value !== null
+  ? JSON.stringify(value, (_, v) => (typeof v === 'bigint' ? String(v) : v)) : String(value));
+
+/**
+ * What the Cardano Token Registry (CIP-26) is told about XFN, which is what its own metadata says. The registry takes
+ * a name of up to 50 characters, a description of up to 500, a ticker of 2 to 9 and at most 19 decimals.
+ */
+export function registryEntry(controller) {
+  const { name, description, ticker, url, decimals } = METADATA;
+  if (name.length > 50 || description.length > 500 || !/^.{2,9}$/.test(ticker) || url.length > 250 || decimals > 19n || !url.startsWith('https://')) {
+    throw new Error('The metadata does not fit the registry');
+  }
+  const subject = `${strip(controller.hash)}${NAMES.xfn}`.toLowerCase();
+  return { subject, fingerprint: fingerprint(controller.hash, NAMES.xfn), name, description, ticker, url, decimals: Number(decimals) };
+}
 const EMPTY_TRIE = '0'.repeat(64);
 
 /** Issues XFN. Works once: the script's name depends on `seed`, which this spends. */
@@ -224,7 +250,8 @@ export function createToken(lucid, { seed, admin, genesis, recipient }) {
     .mintAssets({ [unit(controller, NAMES.xfn)]: genesis, [unit(controller, NAMES.metadata)]: 1n, [unit(controller, NAMES.controller)]: 1n }, cbor(make(0)()))
     .pay.ToContract(controller.address, inline(controllerData(state)), { lovelace: STATE_ADA, [unit(controller, NAMES.controller)]: 1n })
     .pay.ToContract(controller.address, inline(metadataData()), { lovelace: TRANSFER_ADA, [unit(controller, NAMES.metadata)]: 1n })
-    .pay.ToAddress(recipient, { lovelace: PAYMENT_ADA, [unit(controller, NAMES.xfn)]: genesis });
+    .pay.ToAddress(recipient, { lovelace: PAYMENT_ADA, [unit(controller, NAMES.xfn)]: genesis })
+    .attachMetadata(MESSAGE, { msg: ['XFN is created', `policy ${controller.hash}`, `genesis supply ${genesis} units of XFN`] });
 }
 
 /** Creates a bridge and registers the reward account through which it works with the controller. */
@@ -594,6 +621,7 @@ const withoutProposal = (pending, kind) => {
  * A change to the controller (`target` 'controller') or the bridge ('bridge'). `change` is one of
  *   { propose: { kind, value } }, { cancel: kind }, { activate: kind }        both
  *   { lowerMaxBridgeMint }, { clearMinter: true }, { bridgeFee: { bps, treasury } }, { pauser }, { paused }   controller
+ *   { announce: text }, or { announce: { say: text, label, content } } to carry other metadata as well      controller
  *   { guardian }, { closed }                                                  bridge
  * `signer` is who acts, if that is not the administrator: the pauser or the guardian. `nativeScript` is needed when a
  * multisig script acts. `expired` cancels a proposal of the controller whose window is over, which anyone may do.
@@ -650,6 +678,8 @@ export async function govern(lucid, deployment, target, change, { signer, native
       bridgeFee: () => [make(6)(BigInt(value.bps), option(value.treasury, addressData)), { bridgeFeeBps: value.bps, treasury: value.treasury }],
       pauser: () => [make(7)(credentialData(value)), { pauser: value }],
       paused: () => [make(value ? 8 : 9)(), { paused: value }],
+      // Changes nothing: the transaction is the administrator's word for what its metadata says.
+      announce: () => [make(11)(), {}],
     } : {
       guardian: () => [make(7)(credentialData(value)), { guardian: value }],
       closed: () => [make(value ? 9 : 10)(), { closed: value }],
@@ -658,8 +688,14 @@ export async function govern(lucid, deployment, target, change, { signer, native
     next = () => ({ ...state, ...changed });
   }
   const { tx, end } = within(lucid, started, window);
-  const changed = tx.collectFrom([utxo], cbor(redeemer))
-    .pay.ToContract(script.address, inline((isController ? controllerData : bridgeData)(next(end))), utxo.assets);
+  const carried = name === 'announce' && typeof value === 'object' ? value : null;
+  let changed = said(tx.collectFrom([utxo], cbor(redeemer))
+    .pay.ToContract(script.address, inline((isController ? controllerData : bridgeData)(next(end))), utxo.assets),
+  `XFN ${target}: ${name}${expired ? ' (its time is over)' : ''}`, inWords(carried ? carried.say ?? '' : value));
+  if (carried?.label !== undefined) {
+    if (Number(carried.label) === MESSAGE) throw new Error('That label holds the message. Say it with `say`');
+    changed = changed.attachMetadata(Number(carried.label), carried.content);
+  }
   return who ? authorize(lucid, changed, who, nativeScript) : changed;
 }
 
@@ -667,6 +703,9 @@ export async function govern(lucid, deployment, target, change, { signer, native
 export async function recover(lucid, deployment, target, utxo, { nativeScript } = {}) {
   const isController = target === 'controller';
   const { utxo: stateUtxo, state } = await (isController ? controllerState : bridgeState)(lucid, deployment[target]);
-  const tx = lucid.newTx().readFrom([stateUtxo, deployment.refs[target]]).collectFrom([utxo], cbor(make(isController ? 10 : 8)()));
+  const tx = said(
+    lucid.newTx().readFrom([stateUtxo, deployment.refs[target]]).collectFrom([utxo], cbor(make(isController ? 10 : 8)())),
+    `XFN ${target}: recover what was sent by mistake`, `${utxo.txHash}#${utxo.outputIndex}`,
+  );
   return authorize(lucid, tx, state.admin, nativeScript);
 }

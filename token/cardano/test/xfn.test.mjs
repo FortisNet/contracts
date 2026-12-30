@@ -92,6 +92,16 @@ test('the record of mints is rebuilt from what spent the state', async () => {
   await assert.rejects(x.Minted.from([minting(first, burn('d1', 4)), minting(first, burn('d3', 0))]));
 });
 
+test('names the asset as explorers do, and tells the registry what the metadata says', () => {
+  // The test vectors of CIP-14.
+  assert.equal(x.fingerprint('7eae28af2208be856f7a119668ae52a49b73725e326dc16579dcc373'), 'asset1rjklcrnsdzqp65wjgrg55sy9723kw09mlgvlc3');
+  assert.equal(x.fingerprint('7eae28af2208be856f7a119668ae52a49b73725e326dc16579dcc373', '504154415445'), 'asset13n25uv0yaf5kus35fm2k86cqy60z58d9xmde92');
+  const entry = x.registryEntry({ hash: 'C0'.repeat(28) });
+  assert.equal(entry.subject, `${'c0'.repeat(28)}0014df1058464e`);
+  assert.equal(entry.fingerprint, x.fingerprint('c0'.repeat(28), x.NAMES.xfn));
+  assert.deepEqual([entry.name, entry.ticker, entry.decimals, entry.url, entry.description], [x.METADATA.name, 'XFN', 6, x.METADATA.url, x.METADATA.description]);
+});
+
 test('the metadata follows CIP-68', () => {
   const { index, fields: [metadata, version, extra] } = Data.from(Data.to(x.metadataData()));
   // Nothing of our own: the standard wants an empty constructor there, not nothing at all.
@@ -99,7 +109,7 @@ test('the metadata follows CIP-68', () => {
   const text = (name) => Buffer.from(metadata.get(Buffer.from(name).toString('hex')), 'hex').toString();
   assert.deepEqual([index, version, text('name'), text('ticker'), metadata.get(Buffer.from('decimals').toString('hex'))], [0, 1n, 'XFN', 'XFN', 6n]);
   assert.deepEqual([text('url'), text('github')], ['https://token.fortisnet.io', 'https://github.com/FortisNet']);
-  assert.ok(text('description').startsWith('FortisNet Token (XFN) is a digital token') && !/\s$/.test(text('description')));
+  assert.equal(text('description'), 'FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy.');
   // The registry of CIP-26 takes a name of up to 50 characters, a description of up to 500 and a ticker of 2 to 9.
   assert.ok(x.METADATA.name.length <= 50 && x.METADATA.description.length <= 500 && /^.{2,9}$/.test(x.METADATA.ticker));
   assert.ok(text('logo').startsWith('https://') && x.METADATA.logo.length <= 64);
@@ -133,6 +143,7 @@ test('the deployment refuses unclear input', () => {
   const change = ['change', 'testnet', 'controller', '{"paused":true}', '--from', testAddress];
   assert.equal(readOptions(['publish', 'testnet', '--key-file', 'k']).command, 'publish');
   assert.throws(() => readOptions(['publish', 'testnet']), /key-file/);
+  assert.equal(readOptions(['registry', 'mainnet']).logo, 'registry/xfn.png');
   assert.equal(readOptions(token).genesisUnits, 10_000_000_000_000n);
   assert.equal(readOptions(bridge).validators.groupA.length, 3);
   assert.deepEqual(readOptions(change).change, { paused: true });

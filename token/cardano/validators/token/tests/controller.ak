@@ -14,12 +14,12 @@ use token/controller
 use xfn/token/fixtures
 use xfn/token/names
 use xfn/token/types.{
-  ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
-  ByController, CancelController, Cip68Datum, ClearMinter, ControllerAdmin,
-  ControllerProposal, ControllerRedeemer, ControllerState, CreateToken,
-  FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter, Pause,
-  Pending, ProposeController, RecoverFromController, SetBridgeFee, SetPauser,
-  Unpause,
+  ActivateController, Announce, Authorization, BridgeAction, BridgeBurn,
+  BridgeMint, ByController, CancelController, Cip68Datum, ClearMinter,
+  ControllerAdmin, ControllerProposal, ControllerRedeemer, ControllerState,
+  CreateToken, FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter,
+  Pause, Pending, ProposeController, RecoverFromController, SetBridgeFee,
+  SetPauser, Unpause,
 }
 
 const policy: ScriptHash = bytearray.replicate(28, 0xc0)
@@ -1615,4 +1615,37 @@ test nobody_else_cancels_a_proposal_that_can_still_be_carried_out() fail {
 test a_stranger_clears_away_only_what_is_there() fail {
   let before = waiting(Minter(new_key))
   spend(CancelController(2), change(before, before, [], ready + week + 1))
+}
+
+// ---------------------------------------------------------------- announcing
+
+test the_administrator_announces_and_nothing_changes() {
+  let tx = change(state, state, [admin_key], now)
+  let leaving = fn(next: ControllerState) {
+    spend(Announce, Transaction { ..tx, outputs: [state_output(next)] })
+  }
+  and {
+    spend(Announce, tx),
+    !leaving(paused),
+    !leaving(ControllerState { ..state, admin: VerificationKey(new_key) }),
+    !leaving(ControllerState { ..state, minter: None }),
+    !leaving(ControllerState { ..state, supply: state.supply + 1 }),
+    !spend(Announce, Transaction { ..tx, mint: xfn(1) }),
+    !spend(Announce, Transaction { ..tx, mint: xfn(-1) }),
+  }
+}
+
+test a_script_announces_by_taking_part() {
+  let multisig: Credential = Script(bytearray.replicate(28, 0x33))
+  let own = ControllerState { ..state, admin: multisig }
+  let tx = change(own, own, [], now)
+  spend(Announce, Transaction { ..tx, withdrawals: [Pair(multisig, 0)] })
+}
+
+test the_pauser_announces_nothing() fail {
+  spend(Announce, change(state, state, [pauser_key], now))
+}
+
+test a_stranger_announces_nothing() fail {
+  spend(Announce, change(state, state, [new_key], now))
 }

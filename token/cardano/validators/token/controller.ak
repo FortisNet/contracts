@@ -1,10 +1,5 @@
-//// FortisNet Token (XFN): its controller on Cardano.
-////
-//// A cross-chain token with a 2 billion supply cap.
-////
-//// XFN is a native token: the ledger itself moves it, and no script runs when
-//// somebody pays with it. This script is the token's minting policy and also
-//// keeps the state that decides about new XFN.
+//// FortisNet Token (XFN) is a multichain digital token designed
+//// for the AI agent economy with a 2 billion supply cap.
 ////
 //// The policy cannot be changed, and nobody can freeze, take or block XFN.
 ////
@@ -27,11 +22,11 @@ use xfn/token/party
 use xfn/token/supply.{max_supply}
 use xfn/token/tx
 use xfn/token/types.{
-  ActivateController, Authorization, BridgeAction, BridgeBurn, BridgeMint,
-  ByController, CancelController, Cip68Datum, ClearMinter, ControllerAdmin,
-  ControllerProposal, ControllerRedeemer, ControllerState, CreateToken,
-  FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter, Pause,
-  ProposeController, RecoverFromController, SetBridgeFee, SetPauser,
+  ActivateController, Announce, Authorization, BridgeAction, BridgeBurn,
+  BridgeMint, ByController, CancelController, Cip68Datum, ClearMinter,
+  ControllerAdmin, ControllerProposal, ControllerRedeemer, ControllerState,
+  CreateToken, FromBridge, HolderBurn, LowerMaxBridgeMint, MaxBridgeMint, Minter,
+  Pause, ProposeController, RecoverFromController, SetBridgeFee, SetPauser,
   TokenRedeemer, Unpause,
 }
 
@@ -352,6 +347,13 @@ fn govern(
       expect by_admin()
       expect state.paused
       ControllerState { ..state, paused: False }
+    }
+    // The state stays as it is. A script cannot see a transaction's metadata, so what is announced there is not
+    // checked here: that the administrator took part is all this says. Nobody else can, or they could keep the
+    // state from whoever was about to use it.
+    Announce -> {
+      expect by_admin()
+      state
     }
     FromBridge { .. } | RecoverFromController -> fail
   }

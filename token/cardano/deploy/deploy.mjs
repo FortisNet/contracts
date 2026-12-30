@@ -6,6 +6,7 @@
 //     --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2 [--broadcast]
 //   node deploy/deploy.mjs change testnet controller '{"propose":{"kind":"minter","value":"<bridge>"}}' --from addr_test1...
 //   node deploy/deploy.mjs publish testnet --key-file deployer.sk
+//   node deploy/deploy.mjs registry mainnet [--logo registry/xfn.png]
 //
 // `token` and `bridge` show the plan and send nothing unless given --broadcast. With it, each step looks at the ledger
 // first and is skipped if it is done, so a run that was interrupted is finished by running it again.
@@ -15,6 +16,9 @@
 //
 // `publish` looks whether the scripts are still published where the records say, and publishes again what is not.
 // Anyone can do it; it costs the ada that stays with each script.
+//
+// `registry` prints what the Cardano Token Registry (CIP-26) needs for XFN, and the commands that make its entry.
+// It sends nothing and needs no key.
 //
 // `change` prints an unsigned transaction for the administrator's wallet; --from is the address that pays for it. The
 // changes are listed at `govern` in ../src/xfn.mjs. With --key-file and --broadcast it signs and sends instead.
@@ -49,7 +53,7 @@ const json = (value) => JSON.stringify(value, (_, v) => (typeof v === 'bigint' ?
 const OPTIONS = {
   admin: { type: 'string' }, genesis: { type: 'string', default: '10000000' }, 'key-file': { type: 'string' }, 'remote-chain': { type: 'string' },
   'validators-a': { type: 'string' }, 'validators-b': { type: 'string' }, 'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
-  from: { type: 'string' }, 'native-script': { type: 'string' }, signer: { type: 'string' },
+  from: { type: 'string' }, 'native-script': { type: 'string' }, signer: { type: 'string' }, logo: { type: 'string', default: 'registry/xfn.png' },
   records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
   broadcast: { type: 'boolean', default: false }, help: { type: 'boolean', default: false }, expired: { type: 'boolean', default: false },
 };
@@ -85,8 +89,8 @@ export function readOptions(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: OPTIONS });
   if (values.help) return { help: true };
   const [command, networkName, ...rest] = positionals;
-  if (!['token', 'bridge', 'change', 'publish'].includes(command) || !Object.hasOwn(NETWORKS, networkName ?? '')) {
-    refuse('Usage: deploy.mjs <token|bridge|change|publish> <testnet|mainnet> [options]; --help tells more');
+  if (!['token', 'bridge', 'change', 'publish', 'registry'].includes(command) || !Object.hasOwn(NETWORKS, networkName ?? '')) {
+    refuse('Usage: deploy.mjs <token|bridge|change|publish|registry> <testnet|mainnet> [options]; --help tells more');
   }
   const network = NETWORKS[networkName];
   const options = { ...values, command, networkName, network };
@@ -103,6 +107,7 @@ export function readOptions(argv) {
     return { ...options, target, change: parsed, signer };
   }
   if (rest.length) refuse(`Unexpected: ${rest.join(' ')}`);
+  if (command === 'registry') return options;
   if (!values['key-file']) refuse('--key-file is required: the private key that pays for the deployment');
   if (command === 'publish') return options;
   options.adminCredential = readAddress(values.admin, network, '--admin');
@@ -262,6 +267,35 @@ async function publishAgain(options, lucid) {
   return console.log(sent ? `Published ${sent}. Commit ${path.relative(process.cwd(), options.records)}.` : 'Every script is published where the records say.');
 }
 
+/** What the Cardano Token Registry needs for XFN, and how its entry is made. Sends nothing. */
+export function registry(options) {
+  const { controller } = readRecords(options)[options.networkName] ?? {};
+  if (!controller?.checkedAt) refuse('Deploy the token first: its policy is part of what the registry is told');
+  const entry = xfn.registryEntry(controller);
+  const logo = path.resolve(import.meta.dirname, '..', options.logo);
+  const size = fs.existsSync(logo) ? fs.statSync(logo).size : 0;
+  const isPng = size > 8 && fs.readFileSync(logo).subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+  report([
+    ['the logo is a PNG image', isPng],
+    ['the logo is at most 64 KB, which is all the registry takes', isPng && size <= 65_536],
+  ]);
+  const quoted = (text) => `"${String(text).replaceAll('"', '\\"')}"`;
+  return console.log(`
+Subject      ${entry.subject}
+Fingerprint  ${entry.fingerprint}
+
+The registry is for the main network. The policy is a Plutus script, so the entry names no policy and is signed with
+a key of your own, kept for later changes. With token-metadata-creator (github.com/input-output-hk/offchain-metadata-tools):
+
+  token-metadata-creator entry --init ${entry.subject}
+  token-metadata-creator entry ${entry.subject} --name ${quoted(entry.name)} --description ${quoted(entry.description)}
+  token-metadata-creator entry ${entry.subject} --ticker ${quoted(entry.ticker)} --url ${quoted(entry.url)} --logo ${quoted(logo)} --decimals ${entry.decimals}
+  token-metadata-creator entry ${entry.subject} -a owner.skey
+  token-metadata-creator entry ${entry.subject} --finalize
+
+Then one pull request to github.com/cardano-foundation/cardano-token-registry that adds mappings/${entry.subject}.json in a single commit.`);
+}
+
 const same = (a, b) => json(a) === json(b);
 const sorted = (values) => Object.entries(values ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
 /** The script checks where the metadata is kept, not what it says, and it can never be corrected. */
@@ -297,7 +331,8 @@ async function deployToken(options, lucid) {
     ['the script is published', isPublished],
   ]);
   record(options, { controller: { ...readRecords(options)[options.networkName].controller, admin: options.admin, genesisSupply: String(genesis), checkedAt: new Date().toISOString() } });
-  return console.log(`\nXFN is ${script.hash}.${xfn.NAMES.xfn}\nCommit ${path.relative(process.cwd(), options.records)}. Next, create the bridge.`);
+  return console.log(`\nXFN is ${script.hash}.${xfn.NAMES.xfn}\n       ${xfn.fingerprint(script.hash, xfn.NAMES.xfn)}
+Commit ${path.relative(process.cwd(), options.records)}. Next, create the bridge.`);
 }
 
 /** What a new bridge has to know of the bridge it replaces: that bridge's party and the party it was paired with. */
@@ -391,6 +426,7 @@ export async function main(argv, settings = {}) {
     const text = fs.readFileSync(import.meta.filename, 'utf8').split('\n').slice(1);
     return console.log(text.slice(0, text.findIndex((line) => !line.startsWith('//'))).map((line) => line.slice(3)).join('\n'));
   }
+  if (options.command === 'registry') return registry(options);
   const key = options['key-file'] && readKey(options);
   const lucid = await connect(options);
   if (key) lucid.selectWallet.fromPrivateKey(key);

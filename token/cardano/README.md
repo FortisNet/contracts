@@ -10,6 +10,7 @@ validators/token/          The token: controller.ak, its minting policy with gen
 validators/bridge/         The bridge: bridge.ak, which moves XFN between Cardano and one other chain
 lib/xfn/token/             What the token is made of: its state, its names, the cap, and reading of transactions
 lib/xfn/bridge/            What only the bridge needs: the bridge protocol, its state and its test fixtures
+registry/                  The logo for the Cardano Token Registry
 .../tests/                 Whole transactions, each valid one and the same with one thing wrong
 plutus.json                The compiled scripts, which deployment uses
 src/xfn.mjs                Builds every transaction the scripts accept
@@ -68,6 +69,10 @@ mint for the bridge does not fit in a transaction that carries both scripts, so 
 **Proposals.** A sensitive change waits two days and can then be carried out for seven. The administrator and the
 pauser can cancel it. Once its seven days are over, anyone can clear it away (`change ... '{"cancel":"minter"}'
 --expired`). Clearing the minter also drops a bridge that waits to be appointed, so that nobody can undo the stop.
+
+**Announcing.** The administrator can make a transaction that changes nothing (`change ... '{"announce":"..."}'`). It
+shows that whoever controls the token made it, so what it carries in its metadata is the administrator's word: a
+message, or a registration of the token. The controller cannot see metadata and checks none of it.
 
 **Changes that change nothing** are refused: pausing what is paused, setting the pauser or the fee that is already set.
 Each would only take the state from whoever was about to use it. The pauser can be neither the controller itself nor
@@ -141,6 +146,25 @@ replaces.
 
 A new bridge inherits only from the one bridge it replaces, so let everything that was on its way to an earlier one
 arrive before replacing a bridge a second time. The old bridge and its validators have no power left after step 3.
+
+## Standards
+
+| Standard | Here |
+| --- | --- |
+| [CIP-14](https://cips.cardano.org/cip/CIP-14), fingerprint | Derived from the policy and the name. The deployment prints it |
+| [CIP-20](https://cips.cardano.org/cip/CIP-20), messages | Every transaction of the administrator says in words what it does. Nothing checks the words |
+| [CIP-26](https://cips.cardano.org/cip/CIP-26), token registry | Not on the ledger: an entry to submit once XFN exists on the main network, see below |
+| [CIP-31](https://cips.cardano.org/cip/CIP-31), [CIP-32](https://cips.cardano.org/cip/CIP-32), [CIP-33](https://cips.cardano.org/cip/CIP-33) | The state is read by reference, datums are inline, and the scripts are published once |
+| [CIP-57](https://cips.cardano.org/cip/CIP-57), blueprint | `plutus.json`, which the build writes and the tests compare with the source |
+| [CIP-67](https://cips.cardano.org/cip/CIP-67), [CIP-68](https://cips.cardano.org/cip/CIP-68) | XFN has the label 333, its metadata the label 100, in version 1 of the datum, which the controller demands |
+| [CIP-88](https://cips.cardano.org/cip/CIP-88), policy registration | Not possible yet: version 1 knows only native scripts, and XFN's policy is a Plutus script. An announcement by the administrator can carry a registration once the standard takes one from such a policy |
+
+**The token registry.** Many wallets and explorers take a token's name, decimals and logo from the
+[Cardano Token Registry](https://github.com/cardano-foundation/cardano-token-registry) and not from the ledger.
+`node deploy/deploy.mjs registry mainnet` prints the subject, the fingerprint and the commands that make the entry
+from the same values as the metadata, with the logo in `registry/xfn.png`. The registry asks for no source code. A
+native token's entry carries its policy script; XFN's policy is a Plutus script, so its entry carries none and is
+signed with a key of your own. Keep that key: a later change of the entry is signed with it again.
 
 ## For relayers
 
