@@ -173,10 +173,13 @@ const mark = (id) => inline(strip(id));
 
 const network = (lucid) => lucid.config().network;
 
-export function controllerScript(lucid, seed) {
-  const script = { type: 'PlutusV3', script: applyParamsToScript(compiled('controller'), [outRef(seed)]) };
+/** The controller as it goes on the ledger, with its seed and nonce put in. The ID of the policy is the hash of this. */
+export const controllerApplied = (seed, nonce = '') => applyParamsToScript(compiled('controller'), [outRef(seed), strip(nonce ?? '')]);
+/** `nonce` is a byte string in hexadecimal that the script ignores. It only gives the policy another ID. */
+export function controllerScript(lucid, seed, nonce = '') {
+  const script = { type: 'PlutusV3', script: controllerApplied(seed, nonce) };
   const hash = validatorToScriptHash(script);
-  return { script, hash, address: credentialToAddress(network(lucid), { type: 'Script', hash }) };
+  return { script, hash, address: credentialToAddress(network(lucid), { type: 'Script', hash }), nonce: strip(nonce ?? '') };
 }
 /**
  * `predecessor` is the bridge that this one replaces, if any: `{ bridge, counterpart }`, the parties of that bridge and
@@ -240,8 +243,8 @@ export function registryEntry(controller) {
 const EMPTY_TRIE = '0'.repeat(64);
 
 /** Issues XFN. Works once: the script's name depends on `seed`, which this spends. */
-export function createToken(lucid, { seed, admin, genesis, recipient }) {
-  const controller = controllerScript(lucid, seed);
+export function createToken(lucid, { seed, admin, genesis, recipient, nonce = '' }) {
+  const controller = controllerScript(lucid, seed, nonce);
   const state = {
     admin, pauser: admin, supply: genesis, minter: null, maxBridgeMint: 1_000_000n * 1_000_000n, bridgeFeeBps: 0n, treasury: null, paused: false,
     minted: EMPTY_TRIE, pending: [],

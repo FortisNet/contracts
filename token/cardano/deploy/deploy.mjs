@@ -54,6 +54,7 @@ const OPTIONS = {
   admin: { type: 'string' }, genesis: { type: 'string', default: '10000000' }, 'key-file': { type: 'string' }, 'remote-chain': { type: 'string' },
   'validators-a': { type: 'string' }, 'validators-b': { type: 'string' }, 'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
   from: { type: 'string' }, 'native-script': { type: 'string' }, signer: { type: 'string' }, logo: { type: 'string', default: 'registry/xfn.png' },
+  seed: { type: 'string' }, nonce: { type: 'string', default: '' },
   records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
   broadcast: { type: 'boolean', default: false }, help: { type: 'boolean', default: false }, expired: { type: 'boolean', default: false },
 };
@@ -112,6 +113,9 @@ export function readOptions(argv) {
   if (command === 'publish') return options;
   options.adminCredential = readAddress(values.admin, network, '--admin');
   if (command === 'token') {
+    // Both come from deploy/vanity.mjs, which looks for a nonce that gives the policy an ID of a wanted form.
+    if (values.seed !== undefined && !/^[0-9a-f]{64}#\d+$/.test(values.seed)) refuse('--seed is an output of the deployer: <transaction>#<index>');
+    if (!/^([0-9a-f]{2}){0,32}$/.test(values.nonce)) refuse('--nonce is up to 32 bytes in hexadecimal');
     if (!/^\d+$/.test(values.genesis) || BigInt(values.genesis) > MAX_SUPPLY || BigInt(values.genesis) === 0n) refuse(`--genesis is in whole XFN, from 1 to ${MAX_SUPPLY}`);
     return { ...options, genesisUnits: BigInt(values.genesis) * UNIT };
   }
@@ -165,7 +169,7 @@ const isScript = (utxo, script) => Boolean(utxo?.scriptRef) && validatorToScript
 /** The scripts of a recorded deployment and the outputs they are published in, as ../src/xfn.mjs takes them. */
 export async function load(lucid, entry) {
   if (!entry?.controller) refuse('No deployment is recorded for this network');
-  const controller = xfn.controllerScript(lucid, entry.controller.seed);
+  const controller = xfn.controllerScript(lucid, entry.controller.seed, entry.controller.nonce);
   if (controller.hash !== entry.controller.hash) refuse('The recorded controller was made from other code than plutus.json');
   const deployment = { controller, refs: {} };
   const bridgeOf = (recorded) => {
@@ -218,8 +222,10 @@ async function create(options, lucid, name, { scriptFor, build, extra }) {
   let entry = readRecords(options)[options.networkName]?.[name];
   if (!entry) {
     // An output that holds only ada and enough of it; spending it is what makes the script unique.
-    const seed = (await lucid.wallet().getUtxos()).find(({ assets }) => Object.keys(assets).length === 1 && assets.lovelace >= 20_000_000n);
-    if (!seed) refuse('The deployer needs an output with at least 20 ada and no tokens');
+    const [wantedHash, wantedIndex] = (name === 'controller' && options.seed ? options.seed : '#').split('#');
+    const seed = (await lucid.wallet().getUtxos()).find(({ txHash, outputIndex, assets }) => Object.keys(assets).length === 1 && assets.lovelace >= 20_000_000n
+      && (!wantedHash || (txHash === wantedHash && outputIndex === Number(wantedIndex))));
+    if (!seed) refuse(wantedHash ? '--seed has to be an output of the deployer with at least 20 ada and no tokens' : 'The deployer needs an output with at least 20 ada and no tokens');
     entry = { seed: { txHash: seed.txHash, outputIndex: seed.outputIndex }, hash: scriptFor(seed).hash, ...extra };
     // Written before anything is sent, so that an interrupted run finds the same script again.
     record(options, { [name]: entry });
@@ -232,7 +238,8 @@ async function create(options, lucid, name, { scriptFor, build, extra }) {
     if (!seed) refuse(`The output that ${name} was to be made from is already spent. Remove its entry from ${options.records} to start over`);
     step(`create ${name}`, await send(lucid, build(script, seed)));
   }
-  const controller = name === 'controller' ? script : xfn.controllerScript(lucid, readRecords(options)[options.networkName].controller.seed);
+  const recorded = readRecords(options)[options.networkName].controller;
+  const controller = name === 'controller' ? script : xfn.controllerScript(lucid, recorded.seed, recorded.nonce);
   entry = await publish(options, lucid, name, entry, controller, script, step);
   const [reference] = await lucid.utxosByOutRef([entry.reference]);
   return { script, ...await read(), isPublished: isScript(reference, script) };
@@ -253,7 +260,7 @@ async function publish(options, lucid, name, entry, controller, script, step) {
 async function publishAgain(options, lucid) {
   const entry = readRecords(options)[options.networkName];
   if (!entry?.controller) refuse('No deployment is recorded for this network');
-  const controller = xfn.controllerScript(lucid, entry.controller.seed);
+  const controller = xfn.controllerScript(lucid, entry.controller.seed, entry.controller.nonce);
   const bridgeOf = (recorded) => xfn.bridgeScript(lucid, {
     seed: recorded.seed, controller: controller.hash, localChainId: entry.chainId, counterpartChainId: recorded.remoteChain, predecessor: recorded.predecessor,
   });
@@ -306,8 +313,12 @@ async function deployToken(options, lucid) {
   const { controller } = readRecords(options)[options.networkName] ?? {};
   if (controller?.checkedAt) refuse(`XFN is already issued on ${options.networkName}: ${controller.hash}`);
   const { adminCredential: admin, genesisUnits: genesis } = options;
+  // An interrupted run goes on with the nonce it began with.
+  const nonce = controller?.nonce ?? options.nonce;
+  if (controller && options.nonce && options.nonce !== controller.nonce) refuse('This deployment was begun with another nonce');
   plan([
     ['network', `${options.networkName} (chain ${options.network.chainId})`],
+    ...(options.seed || nonce ? [['policy', `from ${options.seed ?? 'any output'} with nonce ${nonce || 'none'}`]] : []),
     ['administrator', `${options.admin} (${admin.type === 'Key' ? 'controlled by one key' : 'script'})`],
     ['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN, permanent, to the administrator`],
     ...Object.entries(xfn.METADATA).map(([name, value], i) => [i ? '' : 'metadata', `${name}: ${value}${i ? '' : '   (all of it permanent)'}`]),
@@ -317,8 +328,9 @@ async function deployToken(options, lucid) {
   await confirm(options, 'This issues XFN on the public network.');
   console.log('');
   const { script, state, utxo, isPublished } = await create(options, lucid, 'controller', {
-    scriptFor: (seed) => xfn.controllerScript(lucid, seed),
-    build: (_, seed) => xfn.createToken(lucid, { seed, admin, genesis, recipient: options.admin }),
+    scriptFor: (seed) => xfn.controllerScript(lucid, seed, nonce),
+    build: (_, seed) => xfn.createToken(lucid, { seed, admin, genesis, recipient: options.admin, nonce }),
+    extra: nonce ? { nonce } : {},
   });
   console.log('\nReading it back from the ledger');
   report([

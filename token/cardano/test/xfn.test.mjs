@@ -6,6 +6,7 @@ import { Wallet } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
 import { isIntendedMetadata, readOptions } from '../deploy/deploy.mjs';
 import * as x from '../src/xfn.mjs';
+import { nonceOf, search, template } from '../deploy/vanity.mjs';
 
 const fixtures = fs.readFileSync(new URL('../lib/xfn/bridge/fixtures.ak', import.meta.url), 'utf8');
 const key = (hash) => ({ type: 'Key', hash: hash.repeat(28) });
@@ -102,6 +103,23 @@ test('names the asset as explorers do, and tells the registry what the metadata 
   assert.deepEqual([entry.name, entry.ticker, entry.decimals, entry.url, entry.description], [x.METADATA.name, 'XFN', 6, x.METADATA.url, x.METADATA.description]);
 });
 
+test('a nonce is found that gives the policy an ID of a wanted form', () => {
+  const seed = { txHash: 'ab'.repeat(32), outputIndex: 3 };
+  const policyOf = (nonce) => x.controllerScript({ config: () => ({ network: 'Mainnet' }) }, seed, nonce).hash;
+  const shape = template(x.controllerApplied(seed, 'a55a0ff0c33c9669'));
+  // The short way of hashing gives what the library gives, also for a nonce beyond 32 bits.
+  for (const number of [0, 77, 2 ** 40 + 7]) assert.equal(search(shape, { from: number, tries: 1 }).policy, policyOf(nonceOf(number)));
+  const found = search(shape, { prefix: 'd6', suffix: '4', tries: 200_000 });
+  assert.ok(found.policy.startsWith('d6') && found.policy.endsWith('4') && found.policy.length === 56);
+  assert.equal(policyOf(found.nonce), found.policy);
+  // Every second number from 1, as one of two threads would, and nothing where nothing is.
+  assert.equal(search(shape, { prefix: found.policy, from: found.number % 2, step: 2, tries: found.number }).number, found.number);
+  assert.equal(search(shape, { prefix: found.policy, from: 0, tries: found.number }), null);
+  // The nonce changes the ID and nothing else, and no nonce is a nonce too.
+  assert.notEqual(policyOf(''), policyOf('00'));
+  assert.equal(x.controllerScript({ config: () => ({ network: 'Mainnet' }) }, seed).hash, policyOf(''));
+});
+
 test('the metadata follows CIP-68', () => {
   const { index, fields: [metadata, version, extra] } = Data.from(Data.to(x.metadataData()));
   // Nothing of our own: the standard wants an empty constructor there, not nothing at all.
@@ -145,13 +163,15 @@ test('the deployment refuses unclear input', () => {
   assert.throws(() => readOptions(['publish', 'testnet']), /key-file/);
   assert.equal(readOptions(['registry', 'mainnet']).logo, 'registry/xfn.png');
   assert.equal(readOptions(token).genesisUnits, 10_000_000_000_000n);
+  assert.deepEqual([readOptions(token).seed, readOptions(token).nonce], [undefined, '']);
+  assert.equal(readOptions([...token, '--seed', `${'ab'.repeat(32)}#3`, '--nonce', '00ff']).nonce, '00ff');
   assert.equal(readOptions(bridge).validators.groupA.length, 3);
   assert.deepEqual(readOptions(change).change, { paused: true });
   const without = (argv, name) => argv.filter((v, i) => v !== name && argv[i - 1] !== name);
   const uncompressed = Wallet.createRandom().signingKey.publicKey;
   for (const argv of [
     [], ['token'], ['token', 'toString'], without(token, '--admin'), without(token, '--key-file'), [...token, '--genesis', '0'], [...token, '--genesis', '2000000001'],
-    [...token, '--admin', alice], [...token, 'extra'], [...token, '--seed', 's'], without(bridge, '--remote-chain'), without(bridge, '--quorum-a'),
+    [...token, '--admin', alice], [...token, 'extra'], [...token, '--seed', 's'], [...token, '--nonce', 'xyz'], [...token, '--nonce', '0'], [...token, '--nonce', 'ab'.repeat(33)], without(bridge, '--remote-chain'), without(bridge, '--quorum-a'),
     [...bridge, '--quorum-a', '4'], [...bridge, '--quorum-b', '0'], [...bridge, '--validators-a', uncompressed], [...bridge, '--validators-a', keys(17)],
     [...bridge, '--validators-a', bridge[bridge.indexOf('--validators-b') + 1]], [...bridge, '--remote-chain', String(p.CHAIN_IDS.cardano.testnet)],
     without(change, '--from'), [...change, '--broadcast'], ['change', 'testnet', 'token', '{}', '--from', testAddress],

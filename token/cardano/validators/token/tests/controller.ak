@@ -92,7 +92,7 @@ fn xfn(quantity: Int) -> Assets {
 }
 
 fn spend(redeemer: ControllerRedeemer, tx: Transaction) -> Bool {
-  controller.controller.spend(seed, None, redeemer, state_reference, tx)
+  controller.controller.spend(seed, "", None, redeemer, state_reference, tx)
 }
 
 // ---------------------------------------------------------------- creation
@@ -138,7 +138,7 @@ fn metadata_datum(version: Int) -> Cip68Datum {
 }
 
 fn create(tx: Transaction) -> Bool {
-  controller.controller.mint(seed, CreateToken, policy, tx)
+  controller.controller.mint(seed, "", CreateToken, policy, tx)
 }
 
 test creates_the_token() {
@@ -205,13 +205,14 @@ test creates_the_state_only_at_the_script() {
 
 test holders_can_burn() {
   let tx = Transaction { ..placeholder, mint: xfn(-5) }
-  controller.controller.mint(seed, HolderBurn, policy, tx)
+  controller.controller.mint(seed, "", HolderBurn, policy, tx)
 }
 
 test holders_cannot_mint() {
   let mint = fn(value) {
     controller.controller.mint(
       seed,
+      "",
       HolderBurn,
       policy,
       Transaction { ..placeholder, mint: value },
@@ -230,10 +231,11 @@ test nothing_is_minted_without_the_state() {
   // Showing the state without spending it runs no check of the amounts.
   let shown = Transaction { ..tx, reference_inputs: [state_input(state)] }
   and {
-    !controller.controller.mint(seed, ByController, policy, tx),
-    !controller.controller.mint(seed, ByController, policy, shown),
+    !controller.controller.mint(seed, "", ByController, policy, tx),
+    !controller.controller.mint(seed, "", ByController, policy, shown),
     controller.controller.mint(
       seed,
+      "",
       ByController,
       policy,
       Transaction { ..tx, inputs: [state_input(state)] },
@@ -829,7 +831,7 @@ fn recovers(value: Assets, signer: ByteArray) -> Bool {
     reference_inputs: [state_input(state)],
     extra_signatories: [signer],
   }
-  controller.controller.spend(seed, None, RecoverFromController, seed, tx)
+  controller.controller.spend(seed, "", None, RecoverFromController, seed, tx)
 }
 
 test recovers_what_was_sent_by_mistake() {
@@ -877,7 +879,7 @@ fn pausing_from(spent: Output) -> Transaction {
 }
 
 test the_state_is_among_the_inputs() fail {
-  controller.controller.spend(seed, None, Pause, seed, pausing())
+  controller.controller.spend(seed, "", None, Pause, seed, pausing())
 }
 
 test the_state_is_at_a_script() fail {
@@ -930,7 +932,7 @@ fn recovers_with(holder: Output) -> Bool {
     ],
     extra_signatories: [admin_key],
   }
-  controller.controller.spend(seed, None, RecoverFromController, seed, tx)
+  controller.controller.spend(seed, "", None, RecoverFromController, seed, tx)
 }
 
 test recovering_reads_the_state() {
@@ -1331,6 +1333,7 @@ test holders_burn_only_xfn() {
   let burn = fn(name: ByteArray) {
     controller.controller.mint(
       seed,
+      "",
       HolderBurn,
       policy,
       Transaction { ..placeholder, mint: assets.from_asset(policy, name, -1) },
@@ -1430,7 +1433,7 @@ test recovering_needs_the_real_state() fail {
     ],
     extra_signatories: [new_key],
   }
-  controller.controller.spend(seed, None, RecoverFromController, seed, tx)
+  controller.controller.spend(seed, "", None, RecoverFromController, seed, tx)
 }
 
 // ---------------------------------------------------------------- what stays, and what changes nothing
@@ -1450,7 +1453,7 @@ test a_published_script_stays() {
     extra_signatories: [admin_key],
   }
   let recover = fn(tx: Transaction) {
-    controller.controller.spend(seed, None, RecoverFromController, seed, tx)
+    controller.controller.spend(seed, "", None, RecoverFromController, seed, tx)
   }
   let plain = Output { ..published, reference_script: None }
   and {

@@ -37,8 +37,9 @@ const max_fee_bps = 200
 const default_max_bridge_mint = 1_000_000_000_000
 
 /// `seed` is an output that the creating transaction spends, which makes the policy unique and creation possible
-/// only once.
-validator controller(seed: OutputReference) {
+/// only once. `nonce` does nothing. Any other one gives the policy another ID, so one can be looked for that gives
+/// an ID of a wanted form; `deploy/vanity.mjs` does that.
+validator controller(seed: OutputReference, _nonce: ByteArray) {
   mint(redeemer: TokenRedeemer, policy: PolicyId, self: Transaction) {
     when redeemer is {
       CreateToken -> is_created(self, seed, policy)

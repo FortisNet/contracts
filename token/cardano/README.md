@@ -114,6 +114,12 @@ node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file ~/deploye
   --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2
 ```
 
+**An ID of a wanted form.** The policy's ID follows from the controller's code, the output its creation spends and a
+nonce that the script ignores. `node deploy/vanity.mjs --seed <transaction>#<index> --prefix d608f --suffix bc464`
+looks for the nonce that gives an ID beginning and ending so, and `--estimate` says how long that takes on the
+machine: every digit wanted is 16 times the work. Deploy with the `--seed` and `--nonce` it prints. Whatever is found
+holds only for the code as it is then.
+
 Each shows its plan; add `--broadcast` to send. The token's plan lists its metadata, which is in `METADATA` in `src/xfn.mjs` and
 can never be corrected afterwards: read it before you send. The script reads it back from the ledger and checks it. A run that was interrupted is finished by running it again. The
 genesis supply (`--genesis`, default 10,000,000) goes to the administrator, which should be a multisig.
