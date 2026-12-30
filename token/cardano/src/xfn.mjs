@@ -30,6 +30,8 @@ export const NAMES = {
   bridge: Buffer.from('XFN_BRIDGE').toString('hex'),
 };
 export const CONFIG_DELAY = Number(process.env.XFN_TEST_DELAY || 172_800_000);
+/** How long a proposal can be carried out once it is ready, in milliseconds. */
+export const PROPOSAL_WINDOW = 604_800_000;
 /** Ada kept in outputs of the scripts. The ledger asks for less, also when 32 new validators wait beside 32 current ones. */
 const STATE_ADA = 15_000_000n;
 const TRANSFER_ADA = 5_000_000n;
@@ -407,6 +409,12 @@ export async function register(lucid, { controller, bridge, refs }, { transfer, 
  */
 export class Minted {
   constructor(trie = new Trie()) { this.trie = trie; }
+  /** The record after the given redeemers of the controller's state, oldest first. Only mints for the bridge add to it. */
+  static async from(redeemers) {
+    const minted = new Minted();
+    for (const { id, burnId } of redeemers.map(mintIn).filter(Boolean)) await minted.add(id, burnId);
+    return minted;
+  }
   get root() { return (this.trie.hash ?? Buffer.alloc(32)).toString('hex'); }
   /** Adds a mint and returns the proofs, in the script's order, that it was new. */
   async add(id, burnId) {
@@ -426,6 +434,55 @@ export class Minted {
 }
 
 const CLOSED = 'The bridge is closed to new transfers';
+
+/** The transfer and the burn that a redeemer of the controller's state mints, or null if it mints nothing. */
+export function mintIn(redeemer) {
+  const data = typeof redeemer === 'string' ? Data.from(redeemer) : redeemer;
+  const action = data?.index === 0 ? data.fields[0] : null;
+  if (action?.index !== 0) return null;
+  const [id, sourceChainId, transactionReference, index] = action.fields;
+  return { id: `0x${id}`, burnId: burnIdOf(sourceChainId, { transactionReference: `0x${transactionReference}`, index }) };
+}
+
+/**
+ * Every mint for the bridge carries this note in its transaction's metadata: the transfer and the burn, as two texts.
+ * The label is "XFN" as a number. Nothing on the ledger checks the note; `rebuildMinted` checks what it makes of them.
+ */
+export const MINT_NOTE = 5785166;
+const noted = (tx, id, burnId) => tx.attachMetadata(MINT_NOTE, [strip(id), strip(burnId)]);
+
+/**
+ * The record of mints, rebuilt from the ledger alone: Kupo lists every transaction that spent the controller's state,
+ * in order, and what each minted is read from the note it carries. The redeemer says the same, but Kupo (2.12) gives
+ * the redeemers of a transaction to the wrong inputs, so they are not used. The result is checked against the state as
+ * it is now, so a wrong or incomplete history is refused.
+ */
+export async function rebuildMinted(lucid, controller, kupoUrl) {
+  const kupo = async (path) => {
+    const answer = await fetch(`${kupoUrl.replace(/\/$/, '')}${path}`);
+    if (!answer.ok) throw new Error(`Kupo answered ${answer.status}`);
+    return answer.json();
+  };
+  const noteOf = async ({ slot_no: slot, transaction_id: id }) => {
+    const note = (await kupo(`/metadata/${slot}?transaction_id=${id}`))[0]?.schema?.[MINT_NOTE]?.list?.map((item) => item.string);
+    return note?.length === 2 && note.every((text) => /^[0-9a-f]{64}$/.test(text ?? '')) ? { id: `0x${note[0]}`, burnId: `0x${note[1]}` } : null;
+  };
+  const matches = await kupo(`/matches/${controller.hash}.${NAMES.controller}?order=oldest_first`);
+  const made = new Map(matches.map((match) => [match.transaction_id, match]));
+  const spending = new Set(matches.map((match) => match.spent_at?.transaction_id).filter(Boolean));
+  const first = matches.filter((match) => !spending.has(match.transaction_id));
+  if (first.length !== 1) throw new Error('The history of the state does not start in one place');
+  const minted = new Minted();
+  for (let at = first[0]; at?.spent_at; at = made.get(at.spent_at.transaction_id)) {
+    const mint = await noteOf(at.spent_at);
+    if (mint) await minted.add(mint.id, mint.burnId);
+  }
+  const { state } = await controllerState(lucid, controller);
+  if (minted.root !== state.minted) {
+    throw new Error('The history does not lead to the record on the ledger: a mint was made without its note, or with a wrong one');
+  }
+  return minted;
+}
 
 export const feeOf = (state, recipient, amount) => (
   state.treasury && state.treasury !== recipient ? (BigInt(amount) * state.bridgeFeeBps) / 10_000n : 0n);
@@ -454,7 +511,7 @@ export async function mint(lucid, { controller, bridge, refs }, { id, receipt, s
     .pay.ToContract(controller.address, inline(controllerData(next)), controllerUtxo.assets)
     .pay.ToAddressWithData(recipient, mark(id), { lovelace: utxo.assets.lovelace, [xfn]: transfer.amount - fee });
   if (fee > 0n) tx = tx.pay.ToAddressWithData(state.treasury, mark(id), { lovelace: PAYMENT_ADA, [xfn]: fee });
-  return within(lucid, tx, { until: validUntil }).tx;
+  return within(lucid, noted(tx, id, burnIdOf(transfer.sourceChainId, receipt)), { until: validUntil }).tx;
 }
 
 /**
@@ -490,7 +547,7 @@ export async function mintInherited(lucid, { controller, bridge, refs }, { trans
     .pay.ToContract(controller.address, inline(controllerData(next)), controllerUtxo.assets)
     .pay.ToAddressWithData(recipient, mark(id), { lovelace: PAYMENT_ADA, [xfn]: BigInt(transfer.amount) - fee });
   if (fee > 0n) tx = tx.pay.ToAddressWithData(state.treasury, mark(id), { lovelace: PAYMENT_ADA, [xfn]: fee });
-  return within(lucid, tx, { until: validUntil }).tx;
+  return within(lucid, noted(tx, id, burnIdOf(transfer.sourceChainId, receipt)), { until: validUntil }).tx;
 }
 
 /** Closes a transfer that both groups attest was refunded on the other chain. */
@@ -534,9 +591,9 @@ const withoutProposal = (pending, kind) => {
  *   { lowerMaxBridgeMint }, { clearMinter: true }, { bridgeFee: { bps, treasury } }, { pauser }, { paused }   controller
  *   { guardian }, { closed }                                                  bridge
  * `signer` is who acts, if that is not the administrator: the pauser or the guardian. `nativeScript` is needed when a
- * multisig script acts.
+ * multisig script acts. `expired` cancels a proposal of the controller whose window is over, which anyone may do.
  */
-export async function govern(lucid, deployment, target, change, { signer, nativeScript } = {}) {
+export async function govern(lucid, deployment, target, change, { signer, nativeScript, expired = false } = {}) {
   const isController = target === 'controller';
   const script = deployment[target];
   const { utxo, state } = await (isController ? controllerState : bridgeState)(lucid, script);
@@ -556,6 +613,13 @@ export async function govern(lucid, deployment, target, change, { signer, native
   } else if (name === 'cancel') {
     redeemer = at(2, 5)(BigInt(kinds.indexOf(value)));
     next = () => ({ ...state, pending: withoutProposal(state.pending, value) });
+    if (expired) {
+      if (!isController) throw new Error('Only a proposal of the controller is cleared away by anyone');
+      const waiting = state.pending.find((item) => item.proposal.kind === value);
+      if (!waiting) throw new Error('No such proposal is waiting');
+      window = { from: Math.floor((Number(waiting.readyAt) + PROPOSAL_WINDOW) / 1000) + 1 };
+      who = null;
+    }
   } else if (name === 'activate') {
     const waiting = state.pending.find((item) => item.proposal.kind === value);
     if (!waiting) throw new Error('No such proposal is waiting');
@@ -576,7 +640,8 @@ export async function govern(lucid, deployment, target, change, { signer, native
   } else {
     const [data, changed] = (isController ? {
       lowerMaxBridgeMint: () => [make(4)(BigInt(value)), { maxBridgeMint: value }],
-      clearMinter: () => [make(5)(), { minter: null }],
+      // A bridge that waits to be appointed is dropped with the one in office.
+      clearMinter: () => [make(5)(), { minter: null, pending: state.pending.filter((item) => item.proposal.kind !== 'minter') }],
       bridgeFee: () => [make(6)(BigInt(value.bps), option(value.treasury, addressData)), { bridgeFeeBps: value.bps, treasury: value.treasury }],
       pauser: () => [make(7)(credentialData(value)), { pauser: value }],
       paused: () => [make(value ? 8 : 9)(), { paused: value }],

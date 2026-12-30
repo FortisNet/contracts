@@ -46,3 +46,11 @@ test pointer_addresses_are_refused() fail {
 test impossible_addresses_are_refused() fail {
   party.party_of(address.from_verification_key(#"a1"), 1) != ""
 }
+
+test a_word_is_32_bytes() fail {
+  party.word(bytearray.replicate(31, 1)) != ""
+}
+
+test a_number_is_not_negative() fail {
+  party.uint(-1) != ""
+}

@@ -60,6 +60,19 @@ same action. The administrator can replace the bridge with another one after a t
 no longer mint or burn, but it still refunds what is locked in it, and the new bridge mints what was burned on the other
 chain for the old one. See [Replacing the bridge](#replacing-the-bridge).
 
+**What stays.** Three outputs at the controller's address can never be spent away: the state, which every change makes
+anew in the same place; the metadata; and any output that carries a published script, which transactions refer to. A
+mint for the bridge does not fit in a transaction that carries both scripts, so they are published once and stay.
+`deploy.mjs publish` looks whether they are still where the records say and publishes again what is not.
+
+**Proposals.** A sensitive change waits two days and can then be carried out for seven. The administrator and the
+pauser can cancel it. Once its seven days are over, anyone can clear it away (`change ... '{"cancel":"minter"}'
+--expired`). Clearing the minter also drops a bridge that waits to be appointed, so that nobody can undo the stop.
+
+**Changes that change nothing** are refused: pausing what is paused, setting the pauser or the fee that is already set.
+Each would only take the state from whoever was about to use it. The pauser can be neither the controller itself nor
+the bridge, because both take part in transactions that anyone can make.
+
 **Time.** A script sees only the window in which its transaction is valid. "Before" has to hold at the end of that window,
 "after" at its start.
 
@@ -131,5 +144,15 @@ arrive before replacing a bridge a second time. The old bridge and its validator
 
 ## For relayers
 
-A mint needs the current tree of all earlier mints. Rebuild it from the transactions that spent the controller's state:
-each names its transfer and its burn. `Minted` in `src/xfn.mjs` keeps it. If a tree is lost, nothing is lost with it.
+A mint needs the current tree of all earlier mints. `Minted` in `src/xfn.mjs` keeps it. If it is lost, nothing is lost
+with it: `rebuildMinted(lucid, controller, kupoUrl)` makes it again from the transactions that spent the controller's
+state, and checks the result against the ledger. Each mint names its transfer and its burn in its redeemer, but Kupo
+does not report redeemers reliably, so every mint this library builds also carries the two as a note in its metadata,
+under the label 5785166, and the note is what is read. Build mints with this library, or add the same note.
+
+Every mint and every burn for the bridge spends the controller's one state, so they happen one after another: about
+one in each block. A relayer whose transaction loses to another builds it again on the new state.
+
+`supply` in the state counts what was minted less what the bridge burned. XFN that holders burn themselves is not
+taken off, so an indexer that wants the supply in circulation subtracts those burns, which carry the redeemer
+`HolderBurn`.

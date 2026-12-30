@@ -69,6 +69,29 @@ test('the token depends on nothing of the bridge', () => {
   assert.ok(bridge.some((file) => imports(file).some((module) => module.startsWith('xfn/token/'))), 'the bridge builds on the token');
 });
 
+test('the record of mints is rebuilt from what spent the state', async () => {
+  const [first, second] = ['11', '22'].map((byte) => `0x${byte.repeat(32)}`);
+  const burn = (byte, index) => ({ transactionReference: `0x${byte.repeat(32)}`, index });
+  const address = new Constr(0, [new Constr(0, ['a1'.repeat(28)]), new Constr(1, [])]);
+  const minting = (id, { transactionReference, index }) => Data.to(new Constr(0, [
+    new Constr(0, [id.slice(2), 1n, transactionReference.slice(2), BigInt(index), address, 1000n, 990n]), [],
+  ]));
+  const burning = Data.to(new Constr(0, [new Constr(1, [first.slice(2), 1n, 500n]), []]));
+  const pausing = Data.to(new Constr(8, []));
+  assert.deepEqual(x.mintIn(minting(first, burn('d1', 4))), { id: first, burnId: x.burnIdOf(1n, burn('d1', 4)) });
+  assert.equal(x.mintIn(burning), null);
+  assert.equal(x.mintIn(pausing), null);
+  const kept = new x.Minted();
+  await kept.add(first, x.burnIdOf(1n, burn('d1', 4)));
+  await kept.add(second, x.burnIdOf(1n, burn('d2', 0)));
+  const rebuilt = await x.Minted.from([pausing, minting(first, burn('d1', 4)), burning, minting(second, burn('d2', 0)), pausing]);
+  assert.equal(rebuilt.root, kept.root);
+  assert.notEqual((await x.Minted.from([minting(second, burn('d2', 0)), minting(first, burn('d1', 4))])).root, '0'.repeat(64));
+  assert.equal((await x.Minted.from([minting(second, burn('d2', 0)), minting(first, burn('d1', 4))])).root, kept.root, 'the order does not change the record');
+  assert.notEqual((await x.Minted.from([minting(first, burn('d1', 4))])).root, kept.root);
+  await assert.rejects(x.Minted.from([minting(first, burn('d1', 4)), minting(first, burn('d3', 0))]));
+});
+
 test('the metadata follows CIP-68', () => {
   const { index, fields: [metadata, version] } = Data.from(Data.to(x.metadataData()));
   const text = (name) => Buffer.from(metadata.get(Buffer.from(name).toString('hex')), 'hex').toString();
@@ -102,6 +125,8 @@ test('the deployment refuses unclear input', () => {
     '--validators-b', keys(3), '--quorum-b', '2',
   ];
   const change = ['change', 'testnet', 'controller', '{"paused":true}', '--from', testAddress];
+  assert.equal(readOptions(['publish', 'testnet', '--key-file', 'k']).command, 'publish');
+  assert.throws(() => readOptions(['publish', 'testnet']), /key-file/);
   assert.equal(readOptions(token).genesisUnits, 10_000_000_000_000n);
   assert.equal(readOptions(bridge).validators.groupA.length, 3);
   assert.deepEqual(readOptions(change).change, { paused: true });

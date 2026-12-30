@@ -713,12 +713,12 @@ test immediate_changes() {
     sets(SetPauser(new), ControllerState { ..state, pauser: new }, admin_key),
     sets(Pause, ControllerState { ..state, paused: True }, pauser_key),
     sets(Pause, ControllerState { ..state, paused: True }, admin_key),
-    sets(Unpause, state, admin_key),
+    spend(Unpause, change(paused, state, [admin_key], now)),
   }
 }
 
 test the_pauser_does_not_unpause() fail {
-  sets(Unpause, state, pauser_key)
+  spend(Unpause, change(paused, state, [pauser_key], now))
 }
 
 test the_pauser_sets_no_fee() fail {
@@ -770,8 +770,8 @@ test governance_mints_nothing() {
 
 test a_script_administers_by_taking_part() {
   let multisig: Credential = Script(bytearray.replicate(28, 0x33))
-  let before = ControllerState { ..state, admin: multisig }
-  let tx = change(before, before, [], now)
+  let before = ControllerState { ..state, admin: multisig, paused: True }
+  let tx = change(before, ControllerState { ..before, paused: False }, [], now)
   let spent = Input {
     output_reference: seed,
     output: output(
@@ -788,9 +788,14 @@ test a_script_administers_by_taking_part() {
 
 test a_script_has_to_take_part() fail {
   let multisig: Credential = Script(bytearray.replicate(28, 0x33))
-  let before = ControllerState { ..state, admin: multisig }
+  let before = ControllerState { ..state, admin: multisig, paused: True }
   // Its hash among the signers, or its output merely shown, proves nothing.
-  let tx = change(before, before, [bytearray.replicate(28, 0x33)], now)
+  let tx = change(
+    before,
+    ControllerState { ..before, paused: False },
+    [bytearray.replicate(28, 0x33)],
+    now,
+  )
   let shown = Input {
     output_reference: seed,
     output: output(
@@ -1419,4 +1424,173 @@ test recovering_needs_the_real_state() fail {
     extra_signatories: [new_key],
   }
   controller.controller.spend(seed, None, RecoverFromController, seed, tx)
+}
+
+// ---------------------------------------------------------------- what stays, and what changes nothing
+
+test a_published_script_stays() {
+  // Transactions refer to it. A mint for the bridge does not fit in a transaction that carries both scripts.
+  let published = Output {
+    address: address.from_script(policy),
+    value: assets.from_lovelace(40_000_000),
+    datum: NoDatum,
+    reference_script: Some(minter),
+  }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [Input { output_reference: seed, output: published }],
+    reference_inputs: [state_input(state)],
+    extra_signatories: [admin_key],
+  }
+  let recover = fn(tx: Transaction) {
+    controller.controller.spend(seed, None, RecoverFromController, seed, tx)
+  }
+  let plain = Output { ..published, reference_script: None }
+  and {
+    !recover(tx),
+    recover(
+      Transaction {
+        ..tx,
+        inputs: [Input { output_reference: seed, output: plain }],
+      },
+    ),
+  }
+}
+
+test the_metadata_holds_only_its_token_and_a_datum_to_read() {
+  let tx = creation(first_state)
+  expect [first, metadata, ..rest] = tx.outputs
+  let with = fn(changed: Output) {
+    create(Transaction { ..tx, outputs: [first, changed, ..rest] })
+  }
+  and {
+    with(metadata),
+    with(Output { ..metadata, value: assets.add(metadata.value, "", "", 5) }),
+    !with(Output { ..metadata, value: assets.merge(metadata.value, xfn(1)) }),
+    !with(
+      Output {
+        ..metadata,
+        value: assets.add(metadata.value, minter, "junk", 1),
+      },
+    ),
+    !with(Output { ..metadata, datum: NoDatum }),
+    !with(Output { ..metadata, datum: DatumHash(bytearray.replicate(32, 7)) }),
+  }
+}
+
+const others_waiting =
+  Pending { proposal: MaxBridgeMint(2 * million), ready_at: 7 }
+
+test clearing_the_minter_drops_the_bridge_that_waits() {
+  let before = ControllerState {
+    ..state,
+    pending: [
+      Pending { proposal: Minter(new_key), ready_at: ready },
+      others_waiting,
+    ],
+  }
+  let clears = fn(pending) {
+    spend(
+      ClearMinter,
+      change(
+        before,
+        ControllerState { ..before, minter: None, pending },
+        [admin_key],
+        now,
+      ),
+    )
+  }
+  and {
+    clears([others_waiting]),
+    // Left waiting, anyone could carry it out and undo the stop.
+    !clears(before.pending),
+    !clears([]),
+  }
+}
+
+test the_policy_is_no_pauser() fail {
+  let own = Script(policy)
+  sets(SetPauser(own), ControllerState { ..state, pauser: own }, admin_key)
+}
+
+test the_bridge_is_no_pauser() fail {
+  let bridge = Script(minter)
+  sets(
+    SetPauser(bridge),
+    ControllerState { ..state, pauser: bridge },
+    admin_key,
+  )
+}
+
+test the_pauser_is_not_proposed_as_the_bridge() fail {
+  let before = ControllerState { ..state, pauser: Script(new_key) }
+  let proposal = Minter(new_key)
+  let after = ControllerState {
+    ..before,
+    pending: [Pending { proposal, ready_at: now + 1000 + 2 * day }],
+  }
+  spend(ProposeController(proposal), change(before, after, [admin_key], now))
+}
+
+test the_pauser_does_not_become_the_bridge() fail {
+  // Made pauser while it waited to be appointed.
+  let before = ControllerState {
+    ..state,
+    pauser: Script(new_key),
+    pending: [Pending { proposal: Minter(new_key), ready_at: ready }],
+  }
+  let after = ControllerState { ..before, minter: Some(new_key), pending: [] }
+  spend(ActivateController(1), change(before, after, [], ready))
+}
+
+test pausing_what_is_paused_changes_nothing() fail {
+  spend(Pause, change(paused, paused, [pauser_key], now))
+}
+
+test unpausing_what_is_not_paused_changes_nothing() fail {
+  sets(Unpause, state, admin_key)
+}
+
+test the_same_pauser_changes_nothing() fail {
+  sets(SetPauser(state.pauser), state, admin_key)
+}
+
+test the_same_fee_changes_nothing() fail {
+  sets(
+    SetBridgeFee { fee_bps: state.bridge_fee_bps, treasury: state.treasury },
+    state,
+    admin_key,
+  )
+}
+
+test either_part_of_the_fee_can_change_alone() {
+  and {
+    sets(
+      SetBridgeFee { fee_bps: 50, treasury: state.treasury },
+      ControllerState { ..state, bridge_fee_bps: 50 },
+      admin_key,
+    ),
+    sets(
+      SetBridgeFee { fee_bps: state.bridge_fee_bps, treasury: Some(alice) },
+      ControllerState { ..state, treasury: Some(alice) },
+      admin_key,
+    ),
+  }
+}
+
+const week = 7 * day
+
+test anyone_clears_away_a_proposal_whose_window_is_over() {
+  let before = waiting(Minter(new_key))
+  spend(CancelController(1), change(before, state, [], ready + week + 1))
+}
+
+test nobody_else_cancels_a_proposal_that_can_still_be_carried_out() fail {
+  let before = waiting(Minter(new_key))
+  spend(CancelController(1), change(before, state, [], ready + week))
+}
+
+test a_stranger_clears_away_only_what_is_there() fail {
+  let before = waiting(Minter(new_key))
+  spend(CancelController(2), change(before, before, [], ready + week + 1))
 }

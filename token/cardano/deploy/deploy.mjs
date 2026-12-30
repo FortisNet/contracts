@@ -5,6 +5,7 @@
 //   node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file deployer.sk --remote-chain 11155111 \
 //     --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2 [--broadcast]
 //   node deploy/deploy.mjs change testnet controller '{"propose":{"kind":"minter","value":"<bridge>"}}' --from addr_test1...
+//   node deploy/deploy.mjs publish testnet --key-file deployer.sk
 //
 // `token` and `bridge` show the plan and send nothing unless given --broadcast. With it, each step looks at the ledger
 // first and is skipped if it is done, so a run that was interrupted is finished by running it again.
@@ -12,8 +13,12 @@
 // The deployer only pays: it needs about 200 ada and has no rights afterwards. --key-file holds its private key
 // (ed25519_sk1... or ed25519e_sk1...), readable by you alone and outside the repository.
 //
+// `publish` looks whether the scripts are still published where the records say, and publishes again what is not.
+// Anyone can do it; it costs the ada that stays with each script.
+//
 // `change` prints an unsigned transaction for the administrator's wallet; --from is the address that pays for it. The
 // changes are listed at `govern` in ../src/xfn.mjs. With --key-file and --broadcast it signs and sends instead.
+// With --expired, a `cancel` clears away a proposal of the controller whose seven days are over, which anyone may do.
 //
 // Reads the network through Blockfrost, with BLOCKFROST_PROJECT_ID in the environment, or through your own node with
 // OGMIOS_URL and KUPO_URL.
@@ -46,7 +51,7 @@ const OPTIONS = {
   'validators-a': { type: 'string' }, 'validators-b': { type: 'string' }, 'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
   from: { type: 'string' }, 'native-script': { type: 'string' }, signer: { type: 'string' },
   records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
-  broadcast: { type: 'boolean', default: false }, help: { type: 'boolean', default: false },
+  broadcast: { type: 'boolean', default: false }, help: { type: 'boolean', default: false }, expired: { type: 'boolean', default: false },
 };
 
 function readAddress(value, network, name) {
@@ -80,8 +85,8 @@ export function readOptions(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: OPTIONS });
   if (values.help) return { help: true };
   const [command, networkName, ...rest] = positionals;
-  if (!['token', 'bridge', 'change'].includes(command) || !Object.hasOwn(NETWORKS, networkName ?? '')) {
-    refuse('Usage: deploy.mjs <token|bridge|change> <testnet|mainnet> [options]; --help tells more');
+  if (!['token', 'bridge', 'change', 'publish'].includes(command) || !Object.hasOwn(NETWORKS, networkName ?? '')) {
+    refuse('Usage: deploy.mjs <token|bridge|change|publish> <testnet|mainnet> [options]; --help tells more');
   }
   const network = NETWORKS[networkName];
   const options = { ...values, command, networkName, network };
@@ -99,6 +104,7 @@ export function readOptions(argv) {
   }
   if (rest.length) refuse(`Unexpected: ${rest.join(' ')}`);
   if (!values['key-file']) refuse('--key-file is required: the private key that pays for the deployment');
+  if (command === 'publish') return options;
   options.adminCredential = readAddress(values.admin, network, '--admin');
   if (command === 'token') {
     if (!/^\d+$/.test(values.genesis) || BigInt(values.genesis) > MAX_SUPPLY || BigInt(values.genesis) === 0n) refuse(`--genesis is in whole XFN, from 1 to ${MAX_SUPPLY}`);
@@ -149,6 +155,8 @@ function record(options, changes) {
   fs.renameSync(`${options.records}.tmp`, options.records);
 }
 
+const isScript = (utxo, script) => Boolean(utxo?.scriptRef) && validatorToScriptHash(utxo.scriptRef) === script.hash;
+
 /** The scripts of a recorded deployment and the outputs they are published in, as ../src/xfn.mjs takes them. */
 export async function load(lucid, entry) {
   if (!entry?.controller) refuse('No deployment is recorded for this network');
@@ -163,14 +171,22 @@ export async function load(lucid, entry) {
     if (bridge.hash !== recorded.hash) refuse('A recorded bridge was made from other code than plutus.json');
     return bridge;
   };
-  const published = async (recorded) => (recorded?.reference ? (await lucid.utxosByOutRef([recorded.reference]))[0] : undefined);
+  // Transactions refer to the published scripts. One that is gone has to be published again before anything else.
+  const published = async (recorded, script, name) => {
+    if (!recorded?.reference) return undefined;
+    const [reference] = await lucid.utxosByOutRef([recorded.reference]);
+    if (!isScript(reference, script)) refuse(`The ${name} is no longer published where the records say. Run: deploy.mjs publish <network> --key-file ...`);
+    return reference;
+  };
   if (entry.bridge) deployment.bridge = bridgeOf(entry.bridge);
-  for (const name of ['controller', 'bridge']) deployment.refs[name] = await published(entry[name]);
+  deployment.refs.controller = await published(entry.controller, controller, 'controller');
+  deployment.refs.bridge = await published(entry.bridge, deployment.bridge, 'bridge');
   // The bridge that was replaced, as a deployment of its own: pass it wherever the old bridge is meant.
   if (entry.previousBridge) {
     deployment.previous = {
-      controller, bridge: bridgeOf(entry.previousBridge), refs: { controller: deployment.refs.controller, bridge: await published(entry.previousBridge) },
+      controller, bridge: bridgeOf(entry.previousBridge), refs: { controller: deployment.refs.controller },
     };
+    deployment.previous.refs.bridge = await published(entry.previousBridge, deployment.previous.bridge, 'previous bridge');
   }
   return deployment;
 }
@@ -211,15 +227,39 @@ async function create(options, lucid, name, { scriptFor, build, extra }) {
     if (!seed) refuse(`The output that ${name} was to be made from is already spent. Remove its entry from ${options.records} to start over`);
     step(`create ${name}`, await send(lucid, build(script, seed)));
   }
-  if (!entry.reference) {
-    const controller = name === 'controller' ? script : xfn.controllerScript(lucid, readRecords(options)[options.networkName].controller.seed);
-    const hash = await send(lucid, xfn.publishScript(lucid, controller, script));
-    step(`publish ${name}`, hash);
-    entry = { ...entry, reference: { txHash: hash, outputIndex: 0 } };
-    record(options, { [name]: entry });
-  }
+  const controller = name === 'controller' ? script : xfn.controllerScript(lucid, readRecords(options)[options.networkName].controller.seed);
+  entry = await publish(options, lucid, name, entry, controller, script, step);
   const [reference] = await lucid.utxosByOutRef([entry.reference]);
-  return { script, ...await read(), isPublished: Boolean(reference?.scriptRef) && validatorToScriptHash(reference.scriptRef) === script.hash };
+  return { script, ...await read(), isPublished: isScript(reference, script) };
+}
+
+/** Publishes a script unless it is published where its record says, and records where it is. */
+async function publish(options, lucid, name, entry, controller, script, step) {
+  const [reference] = entry.reference ? await lucid.utxosByOutRef([entry.reference]) : [];
+  if (isScript(reference, script)) return entry;
+  const hash = await send(lucid, xfn.publishScript(lucid, controller, script));
+  step(`publish ${name}`, hash);
+  const published = { ...entry, reference: { txHash: hash, outputIndex: 0 } };
+  record(options, { [name]: published });
+  return published;
+}
+
+/** Publishes again whatever script of the recorded deployment is no longer published. */
+async function publishAgain(options, lucid) {
+  const entry = readRecords(options)[options.networkName];
+  if (!entry?.controller) refuse('No deployment is recorded for this network');
+  const controller = xfn.controllerScript(lucid, entry.controller.seed);
+  const bridgeOf = (recorded) => xfn.bridgeScript(lucid, {
+    seed: recorded.seed, controller: controller.hash, localChainId: entry.chainId, counterpartChainId: recorded.remoteChain, predecessor: recorded.predecessor,
+  });
+  let sent = 0;
+  for (const name of ['controller', 'bridge', 'previousBridge']) {
+    if (!entry[name]) continue;
+    const script = name === 'controller' ? controller : bridgeOf(entry[name]);
+    if (script.hash !== entry[name].hash) refuse(`The recorded ${name} was made from other code than plutus.json`);
+    await publish(options, lucid, name, entry[name], controller, script, (label, hash) => { sent++; console.log(`  sent ${label}  ${hash}`); });
+  }
+  return console.log(sent ? `Published ${sent}. Commit ${path.relative(process.cwd(), options.records)}.` : 'Every script is published where the records say.');
 }
 
 const same = (a, b) => json(a) === json(b);
@@ -242,13 +282,14 @@ async function deployToken(options, lucid) {
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
   await confirm(options, 'This issues XFN on the public network.');
   console.log('');
-  const { script, state, isPublished } = await create(options, lucid, 'controller', {
+  const { script, state, utxo, isPublished } = await create(options, lucid, 'controller', {
     scriptFor: (seed) => xfn.controllerScript(lucid, seed),
     build: (_, seed) => xfn.createToken(lucid, { seed, admin, genesis, recipient: options.admin }),
   });
   console.log('\nReading it back from the ledger');
   report([
     ['the supply is the genesis supply', state.supply === genesis],
+    ['the genesis supply went to the administrator', await wentTo(lucid, utxo, options.admin, script.hash + xfn.NAMES.xfn, genesis)],
     ['the administrator controls it, and also holds the pause role', same(state.admin, admin) && same(state.pauser, admin)],
     ['nothing can mint yet, and nothing is announced', state.minter === null && state.pending.length === 0],
     ['no bridge fee, not paused', state.bridgeFeeBps === 0n && !state.paused],
@@ -271,6 +312,15 @@ async function predecessorOf(lucid, { chainId, controller, previousBridge }, rem
   const { state } = await xfn.bridgeState(lucid, previous);
   if (!state.counterpart) refuse('The previous bridge was never paired, so nothing can be on its way to it. Remove its entry');
   return { bridge: xfn.partyOf(previous.address), counterpart: state.counterpart.bridge };
+}
+
+/**
+ * Whether the transaction that made the state paid `amount` of `unit` to `address`. The script does not say who gets
+ * the genesis supply. Once it has moved on there is nothing left to look at, and that is not held against it.
+ */
+async function wentTo(lucid, state, address, unit, amount) {
+  const [paid] = await lucid.utxosByOutRef([{ txHash: state.txHash, outputIndex: 2 }]);
+  return !paid || (paid.address === address && paid.assets[unit] === amount);
 }
 
 async function deployBridge(options, lucid) {
@@ -326,7 +376,7 @@ const plan = (lines) => {
 async function changeSettings(options, lucid) {
   const deployment = await load(lucid, readRecords(options)[options.networkName]);
   const nativeScript = options['native-script'] && { type: 'Native', script: fs.readFileSync(options['native-script'], 'utf8').trim() };
-  const building = xfn.govern(lucid, deployment, options.target, options.change, { signer: options.signer || undefined, nativeScript });
+  const building = xfn.govern(lucid, deployment, options.target, options.change, { signer: options.signer || undefined, nativeScript, expired: options.expired });
   if (options.broadcast) {
     await confirm(options, `This changes the ${options.target}: ${json(options.change)}.`);
     return console.log(`sent ${await send(lucid, building)}`);
@@ -345,7 +395,7 @@ export async function main(argv, settings = {}) {
   const lucid = await connect(options);
   if (key) lucid.selectWallet.fromPrivateKey(key);
   else lucid.selectWallet.fromAddress(options.from, await lucid.utxosAt(options.from));
-  return { token: deployToken, bridge: deployBridge, change: changeSettings }[options.command](options, lucid);
+  return { token: deployToken, bridge: deployBridge, change: changeSettings, publish: publishAgain }[options.command](options, lucid);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) {

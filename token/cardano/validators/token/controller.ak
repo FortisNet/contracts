@@ -85,6 +85,8 @@ validator controller(seed: OutputReference) {
           // The metadata can never leave, so it can never change.
           assets.quantity_of(input.output.value, policy, names.metadata) == 0,
           assets.quantity_of(input.output.value, policy, names.controller) == 0,
+          // Nor can a published script: transactions refer to it, and a mint for the bridge is too large without.
+          input.output.reference_script == None,
         }
       }
       _ -> {
@@ -120,6 +122,7 @@ fn is_created(
   let here = address.from_script(policy)
   let output = tx.output_with(self.outputs, policy, names.controller)
   let metadata = tx.output_with(self.outputs, policy, names.metadata)
+  let only_metadata: Data = assets.from_asset(policy, names.metadata, 1)
   expect InlineDatum(datum) = output.datum
   expect state: ControllerState = datum
   let initial = ControllerState {
@@ -152,6 +155,9 @@ fn is_created(
     ),
     metadata.address == here,
     metadata.reference_script == None,
+    // It stays for good, so it holds nothing but its token, and a datum that wallets can read.
+    assets.match(metadata.value, only_metadata, fn(have, want) { have >= want }),
+    tx.has_inline_datum(metadata),
   }
 }
 
@@ -238,10 +244,12 @@ fn from_bridge(
 
 // ---------------------------------------------------------------- governance
 
+const minter_kind = 1
+
 fn kind_of(proposal: ControllerProposal) -> Int {
   when proposal is {
     ControllerAdmin(_) -> 0
-    Minter(_) -> 1
+    Minter(_) -> minter_kind
     MaxBridgeMint(_) -> 2
   }
 }
@@ -272,8 +280,15 @@ fn govern(
       }
     }
     // Cancelling only takes away something that was never granted.
+    // Anyone may clear away a proposal whose window is over.
     CancelController(kind) -> {
-      expect by_admin_or_pauser()
+      expect
+        by_admin_or_pauser() || tx.is_expired(
+          state.pending,
+          kind,
+          kind_of,
+          self.validity_range,
+        )
       ControllerState {
         ..state,
         pending: tx.cancel(state.pending, kind, kind_of),
@@ -285,29 +300,45 @@ fn govern(
       expect limit > 0 && limit < state.max_bridge_mint
       ControllerState { ..state, max_bridge_mint: limit }
     }
-    // Stop the bridge from minting and burning at once.
+    // Stop the bridge from minting and burning at once. A bridge that waits to be appointed is dropped with it, or
+    // anyone could undo the stop by carrying out that proposal.
     ClearMinter -> {
       expect by_admin()
       expect state.minter != None
-      ControllerState { ..state, minter: None }
+      ControllerState {
+        ..state,
+        minter: None,
+        pending: list.filter(
+          state.pending,
+          fn(item) { kind_of(item.proposal) != minter_kind },
+        ),
+      }
     }
     SetBridgeFee { fee_bps, treasury } -> {
       expect by_admin()
       expect fee_bps >= 0 && fee_bps <= max_fee_bps
       expect is_treasury(policy, treasury, fee_bps)
+      // A change that changes nothing only takes the state from whoever was about to use it.
+      expect fee_bps != state.bridge_fee_bps || treasury != state.treasury
       ControllerState { ..state, bridge_fee_bps: fee_bps, treasury }
     }
     SetPauser(pauser) -> {
       expect by_admin()
       expect party.is_valid_credential(pauser)
+      expect pauser != state.pauser
+      // Whoever spends the state takes part as this script, and the bridge takes part in every mint and burn: as
+      // pauser, either would let anyone pause.
+      expect pauser != Script(policy) && !is_minter(state, pauser)
       ControllerState { ..state, pauser }
     }
     Pause -> {
       expect by_admin_or_pauser()
+      expect !state.paused
       ControllerState { ..state, paused: True }
     }
     Unpause -> {
       expect by_admin()
+      expect state.paused
       ControllerState { ..state, paused: False }
     }
     FromBridge { .. } | RecoverFromController -> fail
@@ -330,6 +361,7 @@ fn is_sensible(
         party.is_valid_credential(Script(minter)),
         minter != policy,
         Script(minter) != state.admin,
+        Script(minter) != state.pauser,
         !is_minter(state, Script(minter)),
       }
     MaxBridgeMint(limit) -> limit > state.max_bridge_mint && limit <= max_supply
@@ -380,6 +412,7 @@ fn activate(
     }
     Minter(minter) -> {
       expect Script(minter) != state.admin
+      expect Script(minter) != state.pauser
       ControllerState { ..state, minter: Some(minter), pending }
     }
     MaxBridgeMint(limit) ->
