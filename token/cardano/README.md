@@ -16,7 +16,7 @@ validators/token/          The token: controller.ak, its minting policy with gen
 validators/bridge/         The bridge: bridge.ak, which moves XFN between Cardano and one other chain
 lib/xfn/token/             What the token is made of: its state, its names, the cap, and reading of transactions
 lib/xfn/bridge/            What only the bridge needs: the bridge protocol, its state and its test fixtures
-registry/                  The logo for the Cardano Token Registry
+registry/                  The logo and the signed entry for the Cardano Token Registry
 ..._test.ak                Tests next to what they test: whole transactions, each valid one and the same with one thing wrong
 plutus.json                The compiled scripts, which deployment uses
 src/xfn.mjs                Builds every transaction the scripts accept
@@ -41,11 +41,12 @@ XFN was created on Cardano's main network on 31 December 2026.
 
 | | |
 | --- | --- |
-| Policy ID | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464` |
+| Policy ID | [`d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464`](https://cardanoscan.io/tokenPolicy/d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464) |
 | Asset | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464.0014df1058464e` |
-| Fingerprint | `asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393` |
-| Created in | `c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92` |
-| Script published in | `9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404` |
+| Fingerprint | [`asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393`](https://cardanoscan.io/token/asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393) |
+| Created in | [`c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92`](https://cardanoscan.io/transaction/c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92) |
+| Script published in | [`9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404`](https://cardanoscan.io/transaction/9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404) |
+| Administrator | [`addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p`](https://cardanoscan.io/address/addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p) |
 | Genesis supply | 10,000,000 XFN, to the administrator |
 
 The policy ID begins and ends like the token's address on EVM chains, `0xd608f...bc464`; `deploy/vanity.mjs` found the
@@ -203,7 +204,8 @@ arrive before replacing a bridge a second time. The old bridge and its validator
 **The token registry.** Many wallets and explorers take a token's name, decimals and logo from the
 [Cardano Token Registry](https://github.com/cardano-foundation/cardano-token-registry) and not from the ledger.
 `node deploy/deploy.mjs registry mainnet` prints the subject, the fingerprint and the commands that make the entry
-from the same values as the metadata, with the logo in `registry/xfn.png`. The registry asks for no source code. A
+from the same values as the metadata, with the logo in `registry/xfn.png`. The signed entry is kept in `registry/`. Its
+signing key is `deploy/registry-owner.skey`, which git ignores: a later change to the entry has to be signed with it. The registry asks for no source code. A
 native token's entry carries its policy script; XFN's policy is a Plutus script, so its entry carries none and is
 signed with a key of your own. Keep that key: a later change of the entry is signed with it again.
 
