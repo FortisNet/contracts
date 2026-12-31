@@ -41,11 +41,12 @@ XFN was created on Cardano's main network on 31 December 2026.
 
 | | |
 | --- | --- |
-| Policy ID | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464` |
+| Policy ID | [`d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464`](https://cardanoscan.io/tokenPolicy/d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464) |
 | Asset | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464.0014df1058464e` |
-| Fingerprint | `asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393` |
-| Created in | `c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92` |
-| Script published in | `9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404` |
+| Fingerprint | [`asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393`](https://cardanoscan.io/token/asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393) |
+| Created in | [`c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92`](https://cardanoscan.io/transaction/c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92) |
+| Script published in | [`9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404`](https://cardanoscan.io/transaction/9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404) |
+| Administrator | [`addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p`](https://cardanoscan.io/address/addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p) |
 | Genesis supply | 10,000,000 XFN, to the administrator |
 
 The policy ID begins and ends like the token's address on EVM chains, `0xd608f...bc464`; `deploy/vanity.mjs` found the
