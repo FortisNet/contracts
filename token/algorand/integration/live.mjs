@@ -13,7 +13,8 @@ import { Wallet, getBytes, hexlify, randomBytes, toBeHex } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
 import { create } from '../deploy/deploy.mjs';
 import { render } from '../deploy/metadata.mjs';
-import { AlgorandClient, BRIDGE, STORAGE, Xfn, addressOf, certificate, group, partyOf } from '../src/xfn.mjs';
+import { AppClient } from '@algorandfoundation/algokit-utils/types/app-client';
+import { AlgorandClient, BRIDGE, CONTROLLER, STORAGE, Xfn, addressOf, certificate, group, partyOf } from '../src/xfn.mjs';
 
 const token = process.env.TOKEN;
 if (!token) throw new Error('Run this through run.sh.');
@@ -147,6 +148,7 @@ for (const [method, onComplete] of [['update', algosdk.OnApplicationComplete.Upd
 const zero = algosdk.ALGORAND_ZERO_ADDRESS_STRING;
 const strangers = [
   ['propose_admin', as('stranger')], ['propose_bridge_minter', BigInt(application)], ['propose_max_bridge_mint', 2_000_000n * UNIT], ['propose_chain', 5n, 1n],
+  ['propose_bridge_fee', 1n],
   ['lower_max_bridge_mint', 1n], ['clear_bridge_minter'], ['set_bridge_fee', 1n, as('stranger')], ['set_pauser', as('stranger')], ['unpause'],
 ];
 for (const [method, ...args] of strangers) await refused(`a stranger cannot call ${method}`, 'only the administrator', () => run(ctl, method, 'stranger', ...args));
@@ -160,9 +162,9 @@ await refused('an EVM chain cannot have an assigned ID', 'invalid chain', () => 
 await refused('another chain cannot have an EIP-155 ID', 'invalid chain', () => run(ctl, 'propose_chain', 'admin', 5n, 2n));
 await refused('this chain itself cannot be registered', 'invalid chain', () => run(ctl, 'propose_chain', 'admin', p.CHAIN_IDS.algorand.testnet, 2n));
 await refused('the limit is not lowered by proposal', 'invalid proposal', () => run(ctl, 'propose_max_bridge_mint', 'admin', 1n));
-await refused('the fee is at most 2%', 'fee too high', () => run(ctl, 'set_bridge_fee', 'admin', 201n, as('treasury')));
-await refused('a fee needs a treasury', 'treasury required', () => run(ctl, 'set_bridge_fee', 'admin', 1n, zero));
-await refused('a treasury must have opted in', 'treasury has not opted in', () => run(ctl, 'set_bridge_fee', 'admin', 1n, as('stranger')));
+await refused('the fee is at most 2%', 'fee too high', () => run(ctl, 'propose_bridge_fee', 'admin', 201n));
+await refused('the fee is not raised at once', 'fee increase needs a proposal', () => run(ctl, 'set_bridge_fee', 'admin', 1n, as('treasury')));
+await refused('a fee of nothing is not proposed', 'invalid proposal', () => run(ctl, 'propose_bridge_fee', 'admin', 0n));
 
 const remote = { bridge: p.evmParty('0x1111111111111111111111111111111111111111'), token: p.evmParty('0xd608fF4B43348891217Aa03AF054D85f8e1BC464') };
 await refused('the bridge cannot be paired with a chain that is not registered', 'invalid configuration', () => run(brg, 'set_counterpart', 'admin', getBytes(remote.bridge), getBytes(remote.token)));
@@ -185,6 +187,12 @@ await refused('nothing can be locked before the bridge is paired', 'not paired',
 await refused('a remote address of the wrong shape is refused', 'invalid configuration', () => run(brg, 'set_counterpart', 'admin', randomBytes(32).fill(1), getBytes(remote.token)));
 await run(brg, 'set_counterpart', 'admin', getBytes(remote.bridge), getBytes(remote.token));
 await refused('the bridge is paired once', 'invalid configuration', () => run(brg, 'set_counterpart', 'admin', getBytes(remote.bridge), getBytes(remote.token)));
+// A fee is announced two days ahead, so that no transfer on its way falls below its minimum. It is activated further down.
+await run(ctl, 'propose_bridge_fee', 'admin', 100n);
+await wait(2 * DAY + 60);
+await refused('a fee needs a treasury', 'treasury required', () => run(ctl, 'activate_bridge_fee', 'stranger'));
+await run(ctl, 'set_bridge_fee', 'admin', 0n, as('stranger'));
+await refused('a treasury must have opted in', 'treasury has not opted in', () => run(ctl, 'activate_bridge_fee', 'stranger'));
 
 // ---------------------------------------------------------------- Algorand to the other chain
 const [quorumA, quorumB] = [groupA.slice(4), groupB.slice(0, 12)];
@@ -301,12 +309,15 @@ await refused('a transfer is minted once', 'invalid state', () => mint(id, { bur
 const copy = await register(await incoming(UNIT));
 await refused('one burn is minted once', 'source burn already minted', () => mint(copy.id, { burnReceipt }));
 
-await run(ctl, 'set_bridge_fee', 'admin', 100n, as('treasury'));
+await run(ctl, 'set_bridge_fee', 'admin', 0n, as('treasury'));
+await run(ctl, 'activate_bridge_fee', 'stranger');
 await mint(copy.id);
 check('the bridge fee goes to the treasury', await balance(as('treasury')) === UNIT / 100n && await balance(as('bob')) === 250n * UNIT + UNIT * 99n / 100n);
 const strict = await register(await incoming(UNIT, { minimumRecipientAmount: UNIT }));
 await refused('the recipient gets at least the minimum', 'minimum not met', () => mint(strict.id));
+await run(ctl, 'propose_bridge_fee', 'admin', 200n);
 await run(ctl, 'set_bridge_fee', 'admin', 0n, zero);
+await refused('lowering the fee withdraws a waiting raise', 'no such proposal', () => run(ctl, 'activate_bridge_fee', 'admin'));
 await mint(strict.id);
 const large = await register(await incoming(1_000_001n * UNIT));
 await refused('one mint cannot exceed the limit', 'amount above limit', () => mint(large.id));
@@ -487,6 +498,165 @@ await xfn.refund({ sender: relayer, id: pendingLock.id });
 
 const holders = await Promise.all(['admin', 'alice', 'bob', 'treasury'].map((n) => balance(as(n))));
 check('all XFN is accounted for', holders.reduce((sum, v) => sum + v, 0n) + await balance(brg.appAddress) + await balance(brg2.appAddress) === await supply(), `${await supply() / UNIT} XFN`);
+
+// ---------------------------------------------------------------- what the bridges refuse besides
+const none = toBeHex(0, 32);
+const storage = (who, amount, receiver = brg.appAddress) => algorand.createTransaction.payment({ sender: as(who), receiver, amount, note: `${Date.now()} ${Math.random()}` });
+const tokensOf = (who, receiver, assetId = BigInt(asset), amount = UNIT) => algorand.createTransaction.assetTransfer({ sender: as(who), receiver, assetId, amount, note: `${Date.now()} ${Math.random()}` });
+const rawLock = async (payment, tokens) => run(brg, 'lock', 'alice', await payment, await tokens, getBytes(wallet), 0n, randomBytes(32), await later(3600), await later(7200));
+await refused('XFN that is not sent to the bridge is not locked', 'not sent here', () => rawLock(storage('alice', STORAGE.lock), tokensOf('alice', as('alice'))));
+await refused('nobody locks another account\'s XFN', 'not the sender\'s own XFN', () => rawLock(storage('alice', STORAGE.lock), tokensOf('bob', brg.appAddress)));
+await refused('the storage payment must go to the bridge', 'invalid payment', () => rawLock(storage('alice', STORAGE.lock, as('alice')), tokensOf('alice', brg.appAddress)));
+for (const [label, change] of [['without its transaction', { transactionReference: none }], ['without its block', { blockHash: none }], ['without a block number', { blockNumber: 0 }]]) {
+  await refused(`a receipt ${label} is refused`, 'invalid receipt', async () => {
+    const [transfer, lockReceiptThere] = [await incoming(UNIT), { ...receipt(), ...change }];
+    return xfn.register({ sender: relayer, transfer, lockReceipt: lockReceiptThere, certificate: await certify('LOCK_FINALIZED', p.transferId(transfer), p.receiptHash(lockReceiptThere), [groupA[0]]) });
+  });
+}
+await refused('the payment for a mint must go to the bridge', 'invalid payment', async () => {
+  const [burnReceiptThere, supplyAfterBurn] = [receipt(), 5n * UNIT];
+  const args = [await storage('relayer', STORAGE.mint, relayer), getBytes(last.id),
+    { transaction_reference: getBytes(burnReceiptThere.transactionReference), index: 7n, block_number: 21_000_000n, block_hash: getBytes(burnReceiptThere.blockHash) },
+    supplyAfterBurn, await certify('BURN_FINALIZED', last.id, p.evidenceHash(burnReceiptThere, supplyAfterBurn), [groupA[0]], [groupB[0]])];
+  return algorand.newGroup()
+    .addAppCallMethodCall(await brg.params.call({ method: 'party', sender: relayer, args: [], maxFee: microAlgos(1_000) }))
+    .addAppCallMethodCall(await brg.params.call({ method: 'mint', sender: relayer, args, maxFee: microAlgos(200_000) }))
+    .send({ coverAppCallInnerTransactionFees: true, populateAppCallResources: true, suppressLog: true });
+});
+const unstarted = new Xfn(algorand, { controller, bridge: await create(algorand, as('deployer'), BRIDGE, [as('admin2'), BigInt(controller), REMOTE, getBytes(none), getBytes(none)]) });
+await refused('only its deployer starts a bridge', 'only the deployer', () => unstarted.call(unstarted.bridge, 'start', as('stranger'), [validators(oneA, oneB)]));
+await refused('with no proposal there is nothing to withdraw', 'no such proposal', () => run(brg2, 'cancel_proposals', 'admin2'));
+await run(brg2, 'set_guardian', 'admin2', as('pauser'));
+await run(brg2, 'propose_validators', 'admin2', validators(oneA, oneB));
+await refused('a stranger cannot withdraw the bridge\'s proposals', 'not authorized', () => run(brg2, 'cancel_proposals', 'stranger'));
+await run(brg2, 'cancel_proposals', 'pauser');
+await refused('the guardian withdraws what is waiting', 'no such proposal', () => run(brg2, 'activate_validators', 'admin2'));
+await run(brg2, 'propose_admin', 'admin2', as('admin'));
+await run(brg2, 'cancel_proposals', 'admin2');
+await refused('and so does the administrator', 'no such proposal', () => run(brg2, 'activate_admin', 'admin'));
+
+// ---------------------------------------------------------------- what the controller refuses besides
+// A second controller, with an XFN of its own, so that none of this touches the first. Alice administers it.
+const MAX = 2_000_000_000n * UNIT;
+// No client knows an application before it exists, so these two are told apart by the check that failed, not its text.
+await refused('a controller needs an administrator', 'global ZeroAddress; !=; assert', () => create(algorand, as('deployer'), CONTROLLER, [zero, 0n]));
+await refused('its genesis supply cannot exceed the cap', `// ${MAX}; <=; assert`, () => create(algorand, as('deployer'), CONTROLLER, [as('alice'), MAX + 1n]));
+const controller2 = await create(algorand, as('deployer'), CONTROLLER, [as('alice'), 0n]);
+const xfnB = new Xfn(algorand, { controller: controller2 });
+const ctl2 = xfnB.controller;
+const here2 = ctl2.appAddress.toString();
+await algorand.send.payment({ sender: as('deployer'), receiver: here2, amount: algo(2), suppressLog: true });
+await xfnB.call(ctl2, 'create_token', as('stranger'));
+const asset2 = await xfnB.asset();
+const run2 = (method, who, ...args) => xfnB.call(ctl2, method, as(who), args);
+const view2 = async (method, ...args) => (await ctl2.send.call({ method, args, sender: as('stranger'), populateAppCallResources: true, suppressLog: true })).return;
+const state2 = () => ctl2.state.global.getAll();
+const balance2 = async (who) => (await algorand.asset.getAccountInformation(who, asset2)).balance;
+
+check('anyone can create the asset, and the controller names it', asset2 > 0n && await view2('token') === asset2);
+await refused('the controller answers for its own asset only', 'not XFN', () => view2('arc62_get_circulating_supply', BigInt(asset)));
+check('nothing circulates of an asset that does not exist', await view2('arc62_get_circulating_supply', 4_000_000_000n) === 0n);
+check('a chain that is not registered has no type', await view2('chain_type', REMOTE) === 0n);
+await refused('a genesis supply of nothing is never minted', 'genesis already minted', () => run2('mint_genesis', 'stranger'));
+await refused('the administrator cannot hand over to itself', 'invalid proposal', () => run2('propose_admin', 'alice', as('alice')));
+await refused('nor to nobody', 'invalid proposal', () => run2('propose_admin', 'alice', zero));
+await refused('the controller cannot be its own bridge', 'invalid proposal', () => run2('propose_bridge_minter', 'alice', controller2));
+await refused('the limit cannot be raised above the cap', 'invalid proposal', () => run2('propose_max_bridge_mint', 'alice', MAX + 1n));
+await refused('a chain needs an ID', 'invalid chain', () => run2('propose_chain', 'alice', 0n, 1n));
+await refused('a chain needs a type', 'invalid chain', () => run2('propose_chain', 'alice', 5n, 0n));
+await refused('and one that is known', 'invalid chain', () => run2('propose_chain', 'alice', 5n, 4n));
+await refused('the limit cannot be lowered to nothing', 'invalid amount', () => run2('lower_max_bridge_mint', 'alice', 0n));
+await refused('lowering needs a lower limit', 'invalid amount', () => run2('lower_max_bridge_mint', 'alice', 1_000_000n * UNIT));
+await run2('lower_max_bridge_mint', 'alice', 1_000n);
+await run2('propose_max_bridge_mint', 'alice', 2_000n);
+const again = await run2('propose_max_bridge_mint', 'alice', 3_000n);
+check('a proposal that replaces another reports that one as withdrawn', again.confirmation.logs.length === 2);
+await run2('cancel', 'alice', Buffer.from('max_bridge_mint'));
+check('the limit is lowered at once, with no proposal to withdraw', BigInt((await state2()).max_bridge_mint) === 1_000n);
+await refused('with no bridge there is none to remove', 'no bridge minter', () => run2('clear_bridge_minter', 'alice'));
+await refused('the controller cannot be the treasury', 'invalid recipient', () => run2('set_bridge_fee', 'alice', 0n, here2));
+await refused('with no proposal there is nothing to cancel', 'no such proposal', () => run2('cancel', 'alice', Buffer.from('bridge_minter')));
+await run2('propose_admin', 'alice', as('bob'));
+await run2('cancel', 'alice', Buffer.from('admin'));
+await refused('the administrator can withdraw a handover', 'no such proposal', () => run2('activate_admin', 'bob'));
+
+// An application that calls the controller with whatever it is told to. See probe/probe.py.
+const PROBE = fs.readFileSync(new URL('./probe/Probe.arc56.json', import.meta.url), 'utf8');
+const probeId = await create(algorand, as('deployer'), PROBE, []);
+const probe = new AppClient({ appId: probeId, appSpec: PROBE, algorand });
+const probeAddress = probe.appAddress.toString();
+await algorand.send.payment({ sender: as('deployer'), receiver: probeAddress, amount: algo(5), suppressLog: true });
+const asProbe = (method, ...args) => xfnB.call(probe, method, relayer, args);
+for (const id of [asset2, BigInt(asset)]) await asProbe('opt_in', id);
+
+const controller3 = await create(algorand, as('deployer'), CONTROLLER, [probeAddress, 0n]);
+// A client for it, so that its reason for refusing can be read.
+const xfnC = new Xfn(algorand, { controller: controller3 });
+check('an application can administer a controller', (await xfnC.controller.state.global.getAll()).admin === probeAddress);
+await refused('an administrator that is an application cannot be the bridge too', 'invalid proposal', () => asProbe('propose_bridge_minter', controller3, probeId));
+
+await run2('propose_chain', 'alice', REMOTE, 1n);
+await run2('propose_bridge_minter', 'alice', probeId);
+await run2('propose_admin', 'alice', probeAddress);
+await run2('set_bridge_fee', 'alice', 0n, as('alice'));
+await run2('propose_bridge_fee', 'alice', 100n);
+await wait(2 * DAY + 60);
+await run2('activate_chain', 'stranger', REMOTE);
+await run2('activate_bridge_minter', 'stranger');
+check('a registered chain has its type', await view2('chain_type', REMOTE) === 1n);
+await refused('a chain is registered once', 'chain already registered', () => run2('propose_chain', 'alice', REMOTE, 1n));
+await refused('the appointed bridge is not proposed again', 'invalid proposal', () => run2('propose_bridge_minter', 'alice', probeId));
+await refused('the bridge cannot be proposed as administrator', 'invalid proposal', () => run2('propose_admin', 'alice', probeAddress));
+await refused('nor accept a handover that was proposed before it was appointed', 'invalid proposal', () => asProbe('activate_admin', controller2));
+
+// The appointed bridge itself, sending what the real one never would.
+const mintAs = ({ payTo = here2, pay = STORAGE.mint.microAlgo, id = randomBytes(32), chain = REMOTE, reference = randomBytes(32), to = probeAddress, amount = 5n } = {}) => asProbe(
+  'mint', controller2, payTo, pay, id, chain, reference, 0n, to, amount, 0n,
+);
+await refused('the bridge cannot mint nothing', 'invalid amount', () => mintAs({ amount: 0n }));
+await refused('nor to the controller, where XFN counts as not minted', 'invalid recipient', () => mintAs({ to: here2 }));
+await refused('nor without a transfer ID', 'invalid evidence', () => mintAs({ id: getBytes(none) }));
+await refused('nor without the source burn', 'invalid evidence', () => mintAs({ reference: getBytes(none) }));
+await refused('nor from a chain that is not registered', 'chain not registered', () => mintAs({ chain: 99n }));
+await refused('nor while paying someone else for the records', 'invalid payment', () => mintAs({ payTo: probeAddress }));
+await refused('nor without paying for them', 'payment too small', () => mintAs({ pay: 0n }));
+await mintAs();
+check('what it sends rightly is minted', await balance2(probeAddress) === 5n);
+await algorand.send.assetOptIn({ sender: as('alice'), assetId: asset2, suppressLog: true });
+await refused('another asset is not locked in a bridge', 'not XFN', () => rawLock(storage('alice', STORAGE.lock), tokensOf('alice', as('alice'), asset2, 0n)));
+await run2('activate_bridge_fee', 'stranger');
+await mintAs({ to: as('alice'), amount: 1_000n });
+check('the treasury pays no fee on what is minted to it', await balance2(as('alice')) === 1_000n);
+await mintAs({ amount: 1_000n });
+check('everyone else does', await balance2(probeAddress) === 995n && await balance2(as('alice')) === 1_010n);
+
+const burnAs = ({ assetId = asset2, to = here2, amount = 1n, closeTo = zero, id = randomBytes(32), chain = REMOTE } = {}) => asProbe('burn', controller2, assetId, to, amount, closeTo, id, chain);
+await refused('the bridge cannot burn without a transfer ID', 'invalid evidence', () => burnAs({ id: getBytes(none) }));
+await refused('nor another asset', 'not XFN', () => burnAs({ assetId: BigInt(asset), to: probeAddress, amount: 0n }));
+await refused('nor XFN that it sends elsewhere', 'not sent here', () => burnAs({ to: probeAddress }));
+await refused('nor nothing', 'invalid amount', () => burnAs({ amount: 0n }));
+await refused('nor for a chain that is not registered', 'chain not registered', () => burnAs({ chain: 99n }));
+await refused('nor while closing out, which would send more than it reports', 'invalid tokens', () => burnAs({ closeTo: as('alice') }));
+const burned = await burnAs();
+check('what it burns rightly leaves the supply', burned.return === 2_004n && await view2('arc62_get_circulating_supply', asset2) === 2_004n);
+
+// A bridge whose programs are replaced after it was checked and appointed is no longer the bridge.
+const replaceProbe = (clear) => algorand.send.appUpdate({
+  sender: as('stranger'), appId: probeId, approvalProgram: Buffer.from(JSON.parse(PROBE).byteCode.approval, 'base64'), clearStateProgram: Uint8Array.from([11, 0x81, clear]), suppressLog: true,
+});
+await replaceProbe(2);
+await refused('a bridge that was changed cannot mint', 'bridge was changed', () => mintAs());
+await refused('nor burn', 'bridge was changed', () => burnAs());
+await run2('clear_bridge_minter', 'alice');
+await run2('propose_bridge_minter', 'alice', probeId);
+await replaceProbe(3);
+
+await run2('propose_admin', 'alice', as('bob'));
+await wait(2 * DAY + 60);
+await refused('a bridge that was changed while it waited is not appointed', 'bridge was changed', () => run2('activate_bridge_minter', 'stranger'));
+await run2('activate_admin', 'bob');
+const handed = await state2();
+check('an administrator who was also the pauser hands over both', handed.admin === as('bob') && handed.pauser === as('bob'));
 
 console.log(failures ? `\n${failures} checks failed` : '\nall checks passed');
 process.exitCode = failures ? 1 : 0;

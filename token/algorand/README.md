@@ -29,7 +29,7 @@ XFN out and burning takes it back, so the network itself enforces the limit.
 | Name, description and logo | [ARC-3](https://dev.algorand.co/arc-standards/arc-0003/): the asset links to `https://token.fortisnet.io/algorand#arc3` and holds the hash of that file, which the controller works out for itself |
 | Can be frozen, taken back or changed | No. The asset has no manager, freeze or clawback address. The reserve address has no power |
 | Upgradeable | No. The applications have no code for an update or deletion |
-| Bridge fee | 0 by default, at most 2%, taken from bridge mints |
+| Bridge fee | 0 by default, at most 2%, taken from bridge mints. Raising it takes two days |
 
 ## Differences from the EVM token
 
@@ -58,6 +58,8 @@ And these differ because the controller is kept simpler. None of them changes wh
 | A chain needs a known type, and must not be this chain | Also: IDs below 2^32 are EVM chains, and all others are not |
 | The limit for one mint can be set again to what it is | Lowering needs a lower limit |
 | The index of a source burn is 32 bits wide | 64 bits. Certificates carry it as 32 bytes on every chain, so they agree |
+| The bridge fee is set at once | Lowered at once with `set_bridge_fee`; raised with `propose_bridge_fee` and two days' notice, so that a transfer on its way cannot fall below its minimum |
+| The bridge is trusted not to change | The controller notes the version of the bridge's programs when it is proposed, and refuses a bridge whose programs were replaced since. An EVM contract cannot be replaced in that way |
 
 **Opting in.** `register` refuses a transfer whose recipient has not. If the recipient opts out before the mint, the mint
 fails and can be repeated once they opt in again.
@@ -82,6 +84,12 @@ npm test
 
 The rules of both applications are tested on the node, by `integration/live.mjs`. The two-day delay is not shortened for it:
 the test moves the node's clock.
+
+Some checks of the controller can only be reached by the appointed bridge, which never sends what they refuse. For
+those the test appoints `integration/probe/probe.py` as the bridge of a second controller: an application that calls the
+controller with whatever it is told to. Its compiled form is committed beside it; after changing it or the controller,
+run `puyapy integration/probe -Werror --out-dir . --no-output-source-map --no-output-teal`. One line stays untested: the
+choice of the main network's chain ID, since the test network is never the main one.
 
 ## Deploy
 
@@ -130,11 +138,50 @@ The asset's reserve address needs no account: it is the controller's own, which 
 
 Then the administrator:
 
-1. Appoints a pauser with `set_pauser`, and a guardian for the bridge with `set_guardian`.
+1. Appoints a pauser with `set_pauser`, and a guardian for the bridge with `set_guardian`. For a bridge fee, names
+   the treasury with `set_bridge_fee` (fee 0) and calls `propose_bridge_fee`.
 2. Calls `propose_chain` for the other chain and `propose_bridge_minter` on the controller. On the other chain's token,
    proposes this chain with type 2 and its bridge.
 3. Two days later, activates all four and pairs both bridges with `set_counterpart`. Pairing is permanent; check the
    addresses first.
+
+During those two days anyone can check the proposed bridge against `artifacts/Bridge.arc56.json`. The proposal holds
+the version of its programs, which the network counts up when they change: a bridge that changed while it waited is not
+appointed, and one that changes afterwards can neither mint nor burn until it is appointed again.
+
+## Running it
+
+**What the administrator can and cannot do.** It cannot mint, take or freeze XFN, nor change the asset or the
+applications. It decides which bridge may mint, and everything it grants takes two days: a bridge, a chain, a higher
+limit, a higher fee, a new administrator. What only takes away works at once: pausing, removing the bridge, lowering
+the limit or the fee. A pauser can pause and withdraw proposals, except a handover, and only the administrator resumes.
+
+**Transfers on their way.** A transfer that is burned on the other chain is minted here later, and cannot be refunded
+there. Until the cause is undone it is not minted while the bridge is paused, removed or replaced without its
+successor, or while the limit for one mint is below its amount. So before pausing for long, removing a bridge or
+lowering the limit, have the validators stop signing new transfers first, as in "Replacing the bridge". If the
+administrator's key is lost while the bridge is paused, nothing is minted again: keep that key as a multisig.
+
+**The single key at the start.** Until the handover, the key in `deploy/.env` is the whole of the governance. Hand over
+to a multisig soon, with `propose_admin` and `activate_admin`. An account on Algorand can also be rekeyed: whoever holds
+the administrator's key can hand its signing to another key at once, and the two days of a handover do not apply to that.
+
+**After a handover** the new administrator checks what the old one left: the pauser, if it was someone else, and the
+fee and treasury stay as they are. Proposals of the old administrator are void; `cancel` removes what they still hold.
+
+**The genesis supply** goes to the administrator named at creation, also if the administration is handed over before
+`mint_genesis` is called. The deployment mints it at once.
+
+**The supply** is the asset's total less what the controller holds; read it from the network or from
+`arc62_get_circulating_supply`. Do not add up events: anyone can send XFN to the controller, which takes it out of
+circulation for good without one.
+
+**ALGO.** The controller's account pays for the storage of waiting proposals and registered chains, a few hundredths
+of an ALGO each, out of the 1 ALGO it is deployed with. If it runs short, proposals are refused until anyone sends it
+more. Mints pay for their own records.
+
+**The pauser** can withdraw every proposal but a handover as often as it likes. One that obstructs is replaced at once
+with `set_pauser`.
 
 ## Replacing the bridge
 
