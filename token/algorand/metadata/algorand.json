@@ -6,5 +6,10 @@
   "image": "https://token.fortisnet.io/assets/xfn-token.png",
   "image_integrity": "sha256-fLnAxyNT0E8jgBzSaIB03SM3MqkyncS6Y4LkGuChQTg=",
   "image_mimetype": "image/png",
-  "external_url": "https://token.fortisnet.io"
+  "external_url": "https://token.fortisnet.io",
+  "properties": {
+    "arc-62": {
+      "application-id": 0
+    }
+  }
 }

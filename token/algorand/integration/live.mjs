@@ -12,6 +12,7 @@ import algosdk from 'algosdk';
 import { Wallet, getBytes, hexlify, randomBytes, toBeHex } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
 import { create } from '../deploy/deploy.mjs';
+import { render } from '../deploy/metadata.mjs';
 import { AlgorandClient, BRIDGE, STORAGE, Xfn, addressOf, certificate, group, partyOf } from '../src/xfn.mjs';
 
 const token = process.env.TOKEN;
@@ -92,6 +93,21 @@ const deployed = await deploy(...tokenArgs, '--broadcast');
 check('the token deploys and passes its checks', deployed.ok, deployed.ok ? '' : deployed.output);
 if (!deployed.ok) process.exit(1);
 const { controller, asset } = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
+// ARC-62: the application that knows the circulating supply is named in the metadata, whose hash the asset holds,
+// and in a note on the transaction that created the asset.
+const created = await algorand.client.algod.getAssetByID(BigInt(asset)).do();
+check('the asset holds the hash of the metadata that names its controller', Buffer.from(created.params.metadataHash ?? []).toString('hex') === render(controller).hash);
+const holds = (value, bytes, seen = new Set()) => {
+  if (value instanceof Uint8Array) return bytes.equals(value);
+  if (!value || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  return (value instanceof Map ? [...value.values()] : Object.values(value)).some((inner) => holds(inner, bytes, seen));
+};
+let noted = false;
+for (let { lastRound: round } = await algorand.client.algod.status().do(); round > 0n && !noted; round--) {
+  noted = holds(await algorand.client.algod.block(round).do(), Buffer.from(`arc62:j{"application-id":${controller}}`));
+}
+check('the transaction that created the asset names the controller in its note', noted);
 
 const [groupA, groupB] = ['a', 'b'].map(() => Array.from({ length: 16 }, () => Wallet.createRandom()));
 const list = (wallets) => wallets.map((w) => w.address).join(',');
