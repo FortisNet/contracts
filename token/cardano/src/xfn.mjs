@@ -267,6 +267,17 @@ export function createBridge(lucid, { bridge, seed, admin, validators }) {
 }
 
 /**
+ * About how much ada, in lovelace, a deployer needs to create the controller or the bridge and to publish its script:
+ * what stays in the outputs, most of it with the published script, the deposit of the bridge's account, and room for
+ * the fees. `perByte` is the ledger's price of a byte in an output.
+ */
+export function adaToDeploy(name, perByte = 4310n) {
+  const published = (BigInt(compiled(name).length / 2) + 300n) * BigInt(perByte);
+  const kept = name === 'controller' ? STATE_ADA + TRANSFER_ADA + PAYMENT_ADA : STATE_ADA + 2_000_000n;
+  return kept + published + 5_000_000n;
+}
+
+/**
  * Publishes a script, so that transactions can refer to it instead of carrying it. It is kept at the controller's
  * address, from where only the administrator can take it and its ada back.
  */
