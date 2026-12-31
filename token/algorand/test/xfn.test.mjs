@@ -36,7 +36,9 @@ test('the deployment script refuses what cannot be right', () => {
   for (const [argv, reason] of [
     [['token', 'nonet', '--admin', admin], /Usage/], [['token', 'testnet'], /--admin/], [['token', 'testnet', '--admin', algosdk.ALGORAND_ZERO_ADDRESS_STRING], /--admin/],
     [[...token, '--genesis', '2000000001'], /--genesis/], [[...token, '--genesis', '1.5'], /--genesis/],
-  ]) assert.throws(() => readOptions(argv), reason);
+  ]) assert.throws(() => readOptions(argv, () => undefined), reason);
+  // Without --admin, the account of .env administers.
+  assert.equal(readOptions(['token', 'testnet'], () => ({ address: admin })).admin, admin);
 
   const bridge = (a, qa, b, qb, chain = '1') => readOptions(['bridge', 'testnet', '--admin', admin, '--remote-chain', chain,
     '--validators-a', a.join(','), '--quorum-a', String(qa), '--validators-b', b.join(','), '--quorum-b', String(qb)]);
@@ -47,4 +49,24 @@ test('the deployment script refuses what cannot be right', () => {
   assert.throws(() => bridge(members(17), 1, b, 1), /1 to 16/);
   assert.throws(() => bridge(a, 1, [a[0].toLowerCase()], 1), /overlap/);
   assert.throws(() => bridge(a, 1, b, 1, '1103806595355'), /--remote-chain/, 'the bridge\'s own chain');
+});
+
+test('the metadata that will be published is what the controller names', async () => {
+  const { checkLocal, ASSET_URL } = await import('../deploy/metadata.mjs');
+  assert.equal(ASSET_URL, 'https://token.fortisnet.io/algorand#arc3');
+  assert.match(checkLocal().hash, /^[0-9a-f]{64}$/);
+});
+
+test('the wallet script writes an account once, for its owner alone', async () => {
+  const { makeWallet, readWallet } = await import('../deploy/wallet.mjs');
+  const fs = await import('node:fs');
+  const file = `${fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/xfn-`)}/.env`;
+  assert.equal(readWallet(file), undefined);
+  const made = makeWallet(file);
+  assert.equal(readWallet(file).address, made);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const before = fs.readFileSync(file, 'utf8');
+  assert.throws(() => makeWallet(file), /exists already/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  fs.rmSync(file);
 });

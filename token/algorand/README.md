@@ -11,7 +11,8 @@ xfn/bridge.py       Moves XFN between Algorand and one other chain
 xfn/protocol.py     The bridge protocol: hashes, certificates and parties
 artifacts/          The compiled applications. Deployment uses exactly these files
 src/xfn.mjs         The client: calls and receipts for wallets, relayers and validators
-deploy/             Deployment script
+deploy/             Deployment script, and the check of the published metadata
+metadata/           The asset's ARC-3 file and logo, as published on token.fortisnet.io
 integration/        The whole system on a real node in Docker
 ```
 
@@ -24,8 +25,9 @@ XFN out and burning takes it back, so the network itself enforces the limit.
 | --- | --- |
 | Unit name, decimals | `XFN`, 6 |
 | Supply | At most 2,000,000,000 XFN, enforced by the network |
-| Circulating supply | From the controller, as in [ARC-62](https://dev.algorand.co/arc-standards/arc-0062/). The asset's `total` is always the maximum |
-| Can be frozen, taken back or changed | No. The asset has no manager, reserve, freeze or clawback address |
+| Circulating supply | The asset's `total` less what its reserve address holds. That address is the controller's account, where everything not minted is. The controller also answers as in [ARC-62](https://dev.algorand.co/arc-standards/arc-0062/) |
+| Name, description and logo | [ARC-3](https://dev.algorand.co/arc-standards/arc-0003/): the asset links to `https://token.fortisnet.io/algorand#arc3` and holds the hash of that file |
+| Can be frozen, taken back or changed | No. The asset has no manager, freeze or clawback address. The reserve address has no power |
 | Upgradeable | No. The applications have no code for an update or deletion |
 | Bridge fee | 0 by default, at most 2%, taken from bridge mints |
 
@@ -69,20 +71,38 @@ the test moves the node's clock.
 
 ## Deploy
 
-`DEPLOYER_MNEMONIC` has the 25 words of an account that only pays. It keeps no power.
+`node deploy/wallet.mjs` makes the account that pays and writes it to `deploy/.env`, which only you can read and which
+is not part of the repository: its 25 words, which a wallet such as Pera imports, and its private key. It shows the
+address; send it 3 ALGO for the token and 3 for the bridge. It never overwrites a `.env` that is there.
 
 ```sh
-node deploy/deploy.mjs token testnet --admin ADDRESS
-node deploy/deploy.mjs bridge testnet --admin ADDRESS --remote-chain 11155111 \
+node deploy/wallet.mjs
+node deploy/deploy.mjs token testnet
+node deploy/deploy.mjs bridge testnet --remote-chain 11155111 \
   --validators-a 0x...,0x...,0x... --quorum-a 2 --validators-b 0x...,0x...,0x... --quorum-b 2
 ```
 
 Each shows its plan; add `--broadcast` to send. A run that was interrupted is finished by running it again. `ALGOD_SERVER` and
-`ALGOD_TOKEN` choose another node. The administrator should be a multisig. The network cannot show whether an address is
-one, so mainnet needs `--admin-is-multisig`.
+`ALGOD_TOKEN` choose another node. Without `--admin`, the account of `.env` is also the administrator; `--admin ADDRESS` names another, and then the account of
+`.env` only pays and keeps no power. `DEPLOYER_MNEMONIC`, if set, is used instead of `.env`. The administrator can be a
+single key or a multisig; the contracts and this script treat
+both alike. One that starts as a single key hands over to a multisig with `propose_admin`, and the multisig accepts with
+`activate_admin` two days later.
 
-The genesis supply (`--genesis`, default 10,000,000) goes to the administrator. After the first run the administrator opts in to
-the asset; running `token` again then mints it.
+**Metadata.** The asset holds a link to `metadata/algorand.json` and that file's hash, and neither can change once the
+asset exists. So the file and the logo must not change either, and must be online first:
+
+```sh
+node deploy/metadata.mjs          # the files here match each other and the hash in the controller
+node deploy/metadata.mjs --live   # and token.fortisnet.io serves exactly these files, to any website
+```
+
+A mainnet deployment runs the second check itself and stops if it fails.
+
+The genesis supply (`--genesis`, default 10,000,000) goes to the administrator. If that is the account of `.env`, one run
+opts it in and mints. Otherwise the administrator opts in to the asset after the first run, and running `token` again mints.
+
+The asset's reserve address needs no account: it is the controller's own, which has no key.
 
 Then the administrator:
 
