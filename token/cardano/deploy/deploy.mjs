@@ -173,8 +173,26 @@ export async function send(lucid, building, ...otherKeys) {
   for (const key of otherKeys) signing = signing.sign.withPrivateKey(key);
   const signed = await signing.complete();
   const hash = await signed.submit();
-  if (!await lucid.awaitTx(hash, 1_000)) refuse(`${hash} did not reach the ledger. Run this again`);
+  // A service may fail to describe a transaction that is on the ledger. Its change, back in the wallet, shows it too.
+  const reached = await lucid.awaitTx(hash, 1_000).catch(() => isSpendable(lucid, hash));
+  if (!reached) refuse(`${hash} did not reach the ledger. Run this again`);
   return hash;
+}
+
+/** Whether the wallet holds an output of a transaction, looked for over three minutes. */
+async function isSpendable(lucid, hash) {
+  for (let i = 0; i < 60; i++) {
+    const own = await lucid.wallet().getUtxos().catch(() => []);
+    if (own.some(({ txHash }) => txHash === hash)) return true;
+    await new Promise((resolve) => { setTimeout(resolve, 3000); });
+  }
+  return false;
+}
+
+/** An output at an address, looked for there first: asking a service for the transaction that made it fails for some. */
+async function outputAt(lucid, address, reference) {
+  const is = ({ txHash, outputIndex }) => txHash === reference.txHash && outputIndex === reference.outputIndex;
+  return (await lucid.utxosAt(address).catch(() => [])).find(is) ?? (await lucid.utxosByOutRef([reference]).catch(() => []))[0];
 }
 
 const readRecords = (options) => (fs.existsSync(options.records) ? JSON.parse(fs.readFileSync(options.records, 'utf8')) : {});
@@ -204,7 +222,7 @@ export async function load(lucid, entry) {
   // Transactions refer to the published scripts. One that is gone has to be published again before anything else.
   const published = async (recorded, script, name) => {
     if (!recorded?.reference) return undefined;
-    const [reference] = await lucid.utxosByOutRef([recorded.reference]);
+    const reference = await outputAt(lucid, controller.address, recorded.reference);
     if (!isScript(reference, script)) refuse(`The ${name} is no longer published where the records say. Run: deploy.mjs publish <network> --key-file ...`);
     return reference;
   };
@@ -255,20 +273,21 @@ async function create(options, lucid, name, { scriptFor, build, extra }) {
   if (script.hash !== entry.hash) refuse(`The recorded ${name} was made from other code or other options`);
   const read = () => (name === 'controller' ? xfn.controllerState : xfn.bridgeState)(lucid, script).catch(() => null);
   if (!await read()) {
-    const [seed] = await lucid.utxosByOutRef([entry.seed]);
+    // Looked for among the wallet's own outputs: asking a service for the transaction that made it fails for some.
+    const seed = (await lucid.wallet().getUtxos()).find(({ txHash, outputIndex }) => txHash === entry.seed.txHash && outputIndex === entry.seed.outputIndex);
     if (!seed) refuse(`The output that ${name} was to be made from is already spent. Remove its entry from ${options.records} to start over`);
     step(`create ${name}`, await send(lucid, build(script, seed)));
   }
   const recorded = readRecords(options)[options.networkName].controller;
   const controller = name === 'controller' ? script : xfn.controllerScript(lucid, recorded.seed, recorded.nonce);
   entry = await publish(options, lucid, name, entry, controller, script, step);
-  const [reference] = await lucid.utxosByOutRef([entry.reference]);
+  const reference = await outputAt(lucid, controller.address, entry.reference);
   return { script, ...await read(), isPublished: isScript(reference, script) };
 }
 
 /** Publishes a script unless it is published where its record says, and records where it is. */
 async function publish(options, lucid, name, entry, controller, script, step) {
-  const [reference] = entry.reference ? await lucid.utxosByOutRef([entry.reference]) : [];
+  const reference = entry.reference && await outputAt(lucid, controller.address, entry.reference);
   if (isScript(reference, script)) return entry;
   const hash = await send(lucid, xfn.publishScript(lucid, controller, script));
   step(`publish ${name}`, hash);
@@ -419,8 +438,11 @@ async function predecessorOf(lucid, { chainId, controller, previousBridge }, rem
  * the genesis supply. Once it has moved on there is nothing left to look at, and that is not held against it.
  */
 async function wentTo(lucid, state, address, unit, amount) {
-  const [paid] = await lucid.utxosByOutRef([{ txHash: state.txHash, outputIndex: 2 }]);
-  return !paid || (paid.address === address && paid.assets[unit] === amount);
+  const paid = (await lucid.utxosAt(address)).find(({ txHash, outputIndex }) => txHash === state.txHash && outputIndex === 2);
+  if (paid) return paid.assets[unit] === amount;
+  // Not at the administrator's address: it went elsewhere, unless it was there and has moved on since.
+  const [elsewhere] = await lucid.utxosByOutRef([{ txHash: state.txHash, outputIndex: 2 }]).catch(() => []);
+  return !elsewhere;
 }
 
 async function deployBridge(options, lucid) {
