@@ -13,7 +13,8 @@ artifacts/          The compiled applications. Deployment uses exactly these fil
 src/xfn.mjs         The client: calls and receipts for wallets, relayers and validators
 deploy/             Deployment scripts: the deployer's account, the deployment, the check of the published metadata,
                     and `verify.mjs`, which checks the deployed token without a key
-metadata/           The asset's ARC-3 file and logo, for token.fortisnet.io
+metadata/           The asset's ARC-3 file and logo, for token.fortisnet.io. The mainnet file and the logo never change
+AGENTS.md           For coding agents: what is permanent on mainnet, with a skill under .agents/
 integration/        The whole system on a real node in Docker
 ```
 
@@ -31,6 +32,32 @@ XFN out and burning takes it back, so the network itself enforces the limit.
 | Can be frozen, taken back or changed | No. The asset has no manager, freeze or clawback address. The reserve address has no power |
 | Upgradeable | No. The applications have no code for an update or deletion |
 | Bridge fee | 0 by default, at most 2%, taken from bridge mints. Raising it takes two days |
+
+## On the main network
+
+XFN is live on Algorand since 31 December 2026, deployed from the release
+[`xfn-algorand-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-algorand-v1.0.0).
+
+| | |
+| --- | --- |
+| Asset | [`3829837260`](https://lora.algokit.io/mainnet/asset/3829837260) |
+| Controller | application [`3829835563`](https://lora.algokit.io/mainnet/application/3829835563), account `HCBXCLZGUQIGC5RHWQOH5O3ZT3MBYLIDMLSP7KCOKKOZL4GXOVDNA6PHDM`, which is also the asset's creator and reserve address |
+| Minted at creation | 10,000,000 XFN, to the administrator |
+| Administrator and pauser | `EQ4NIOXTB2XQANMETGH27RSZBA3ZZEWAL3RAFCXBGCXYJFVN3YOLRHSDIY` |
+| Bridge | none appointed, so nothing more can be minted |
+| Metadata | `https://token.fortisnet.io/algorand`, SHA-256 `41c0c78840141aab28fdad0955a2861a54cfb279c535e23695af7258a9054a32`; the file is `metadata/algorand.mainnet.json` |
+| Controller's program | SHA-256 `2ce7f46acd760f443cb1fb115326a9b5b9a431336d5b296defd3c72fc6eab22f` |
+| Transactions | controller [`IVZ4JXTV…`](https://lora.algokit.io/mainnet/transaction/IVZ4JXTVIN7WA232AD46V5LNFZRFJJFCBW344BA52BYKPKUSBM4Q), asset [`ATXGSW3R…`](https://lora.algokit.io/mainnet/transaction/ATXGSW3R7AC3ZZQZEWVERN7WHRPP7YVVGKH7UH7XF4J65HG6HHUA), genesis mint [`YGIG46UM…`](https://lora.algokit.io/mainnet/transaction/YGIG46UM6XM6OKZMHEVQUKBLN64Y2BQKTFTP3US77FZYF34JPLPQ) |
+
+`deploy/deployments.json` holds the record, and `node deploy/verify.mjs mainnet` checks all of it against the network
+without a key.
+
+> **Never change the metadata or the logo.** From now on `https://token.fortisnet.io/algorand` and
+> `https://token.fortisnet.io/assets/xfn-token.png` must never change, move or stop being served: the asset holds the
+> hash of the first, and the first holds the hash of the second, for good. That means `metadata/algorand.mainnet.json`
+> and `metadata/xfn.png` here, and `algorand` and `assets/xfn-token.png` in the `token-page` repository. One changed
+> byte makes every wallet's integrity check fail, and nothing on chain can be updated to match. A new logo gets a new
+> file name. `node deploy/metadata.mjs --app 3829835563 --live` checks what the website serves.
 
 ## Differences from the EVM token
 
