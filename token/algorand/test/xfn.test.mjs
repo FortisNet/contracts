@@ -36,7 +36,12 @@ test('the deployment script refuses what cannot be right', () => {
   for (const [argv, reason] of [
     [['token', 'nonet', '--admin', admin], /Usage/], [['token', 'testnet'], /--admin/], [['token', 'testnet', '--admin', algosdk.ALGORAND_ZERO_ADDRESS_STRING], /--admin/],
     [[...token, '--genesis', '2000000001'], /--genesis/], [[...token, '--genesis', '1.5'], /--genesis/],
-  ]) assert.throws(() => readOptions(argv), reason);
+  ]) assert.throws(() => readOptions(argv, () => undefined), reason);
+  // Without --admin, the account that pays administers: the one in DEPLOYER_MNEMONIC if that is set, not another.
+  assert.equal(readOptions(['token', 'testnet'], () => ({ address: admin })).admin, admin);
+  const paying = algosdk.generateAccount();
+  process.env.DEPLOYER_MNEMONIC = algosdk.secretKeyToMnemonic(paying.sk);
+  try { assert.equal(readOptions(['token', 'testnet']).admin, paying.addr.toString()); } finally { delete process.env.DEPLOYER_MNEMONIC; }
 
   const bridge = (a, qa, b, qb, chain = '1') => readOptions(['bridge', 'testnet', '--admin', admin, '--remote-chain', chain,
     '--validators-a', a.join(','), '--quorum-a', String(qa), '--validators-b', b.join(','), '--quorum-b', String(qb)]);
@@ -47,4 +52,30 @@ test('the deployment script refuses what cannot be right', () => {
   assert.throws(() => bridge(members(17), 1, b, 1), /1 to 16/);
   assert.throws(() => bridge(a, 1, [a[0].toLowerCase()], 1), /overlap/);
   assert.throws(() => bridge(a, 1, b, 1, '1103806595355'), /--remote-chain/, 'the bridge\'s own chain');
+});
+
+test('the metadata that will be published is what the controller names', async () => {
+  const { checkLocal, render, ASSET_URL } = await import('../deploy/metadata.mjs');
+  assert.equal(ASSET_URL, 'https://token.fortisnet.io/algorand#arc3');
+  assert.equal(checkLocal().metadata.unitName, 'XFN');
+  // The published file names the controller, as ARC-62 asks, and is otherwise the file here.
+  const { file, hash } = render(3749374065n);
+  assert.deepEqual(JSON.parse(file), { ...checkLocal().metadata, properties: { 'arc-62': { 'application-id': 3749374065 } } });
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.notEqual(hash, render(3749374066n).hash);
+  assert.throws(() => render(0), /above zero/);
+});
+
+test('the wallet script writes an account once, for its owner alone', async () => {
+  const { makeWallet, readWallet } = await import('../deploy/wallet.mjs');
+  const fs = await import('node:fs');
+  const file = `${fs.mkdtempSync(`${(await import('node:os')).tmpdir()}/xfn-`)}/.env`;
+  assert.equal(readWallet(file), undefined);
+  const made = makeWallet(file);
+  assert.equal(readWallet(file).address, made);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const before = fs.readFileSync(file, 'utf8');
+  assert.throws(() => makeWallet(file), /exists already/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  fs.rmSync(file);
 });

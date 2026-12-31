@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Creates XFN on Algorand and deploys its contracts, then checks the result. See "Deploy" in ../README.md.
 //
-//   DEPLOYER_MNEMONIC="..." node deploy/deploy.mjs token testnet --admin ADDRESS
-//   DEPLOYER_MNEMONIC="..." node deploy/deploy.mjs bridge testnet --admin ADDRESS --remote-chain 11155111 \
+//   node deploy/deploy.mjs token testnet
+//   node deploy/deploy.mjs bridge testnet --remote-chain 11155111 \
 //     --validators-a 0x...,0x... --quorum-a 2 --validators-b 0x...,0x... --quorum-b 2
+//
+// The account that pays is the one in .env next to this script, which `node deploy/wallet.mjs` makes, or the 25 words
+// in DEPLOYER_MNEMONIC if that is set. Without --admin, the account that pays is also the administrator.
 //
 // Shows the plan and sends nothing unless given --broadcast. With it, each step looks at the network first and is
 // skipped if it is done, so a run that was interrupted is finished by running it again.
@@ -20,6 +23,8 @@ import algosdk from 'algosdk';
 import { getBytes } from 'ethers';
 import { CHAIN_IDS } from '../../protocol/protocol.mjs';
 import { BRIDGE, CONTROLLER, Xfn, group, partyOf } from '../src/xfn.mjs';
+import { ASSET_URL, checkLive, checkLocal, render } from './metadata.mjs';
+import { readWallet } from './wallet.mjs';
 
 const REPOSITORY = path.resolve(import.meta.dirname, '../../..');
 export const NETWORKS = {
@@ -32,30 +37,49 @@ const UNIT = 1_000_000n;
 const MAX_SUPPLY = 2_000_000_000n; // whole XFN
 /** What each application's account has to hold for itself: its asset, its settings and its waiting proposals. */
 const DEPOSIT = { controller: algo(1), bridge: algo(1) };
+/** What the deployer must hold to create the token or a bridge. About a third stays locked with what it creates. */
+const NEEDED = algo(3);
 const MAX_SIGNATURES = 24;
 const NONE = `0x${'0'.repeat(64)}`;
+/** The metadata for the controller on mainnet: written here once it exists, then published and committed. */
+const PUBLISHED = path.join(import.meta.dirname, '../metadata/algorand.mainnet.json');
 
 export class DeployError extends Error {}
 const refuse = (message) => { throw new DeployError(message); };
 
 // ---------------------------------------------------------------- input
 
-export function readOptions(argv) {
+/** The account that pays: the 25 words in DEPLOYER_MNEMONIC, or else the account of .env. */
+function payer() {
+  // An environment variable, because a command line ends up in the shell's history and in the list of processes.
+  let words = process.env.DEPLOYER_MNEMONIC;
+  try { words ||= readWallet()?.words; } catch (error) { refuse(error.message); }
+  if (!words) return undefined;
+  try {
+    const account = algosdk.mnemonicToSecretKey(words);
+    return { account, address: account.addr.toString() };
+  } catch { return refuse('DEPLOYER_MNEMONIC is not a valid Algorand mnemonic'); }
+}
+
+export function readOptions(argv, wallet = payer) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, strict: true,
     options: {
       admin: { type: 'string' }, genesis: { type: 'string', default: '10000000' }, 'remote-chain': { type: 'string' },
       'validators-a': { type: 'string' }, 'validators-b': { type: 'string' }, 'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
       records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
-      broadcast: { type: 'boolean', default: false }, 'admin-is-multisig': { type: 'boolean', default: false },
+      broadcast: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
   });
   if (values.help) return { help: true };
   const [kind, networkName, ...rest] = positionals;
   if (!['token', 'bridge'].includes(kind) || !Object.hasOwn(NETWORKS, networkName ?? '') || rest.length) {
-    refuse('Usage: deploy.mjs <token|bridge> <testnet|mainnet> --admin <address> [options]');
+    refuse('Usage: deploy.mjs <token|bridge> <testnet|mainnet> [--admin <address>] [options]');
   }
+  // The account that pays administers at first, unless another administrator is named.
+  values.admin ??= wallet()?.address;
+  if (!values.admin) refuse('Name the administrator with --admin, or make an account first: node deploy/wallet.mjs');
   if (!algosdk.isValidAddress(values.admin ?? '') || values.admin === algosdk.ALGORAND_ZERO_ADDRESS_STRING) refuse('--admin must be an Algorand address');
   const options = { ...values, kind, networkName, network: NETWORKS[networkName] };
   if (kind === 'token') {
@@ -93,7 +117,7 @@ function record(options, key, entry) {
 
 function sourceCommit(options) {
   const git = (...args) => child.execFileSync('git', ['-C', REPOSITORY, ...args], { encoding: 'utf8' }).trim();
-  const changed = git('status', '--porcelain', '--', 'token/algorand', 'token/protocol', ':!token/algorand/deploy/deployments.json');
+  const changed = git('status', '--porcelain', '--', 'token/algorand', 'token/protocol', ':!token/algorand/deploy/deployments.json', ':!token/algorand/metadata/algorand.mainnet.json');
   if (changed && options.networkName === 'mainnet') refuse('Commit the contracts first, so what is deployed can be traced to a commit');
   return `${git('rev-parse', 'HEAD')}${changed ? ' with changes' : ''}`;
 }
@@ -116,23 +140,19 @@ function report(checks) {
 
 async function connect(options) {
   const algorand = AlgorandClient.fromConfig({ algodConfig: { server: process.env.ALGOD_SERVER || options.network.algod, token: process.env.ALGOD_TOKEN ?? '' } });
-  const { genesisID } = await algorand.client.algod.versionsCheck().do();
-  if (options.network.genesis && genesisID !== options.network.genesis) refuse(`The node is on ${genesisID}, not ${options.network.genesis}`);
-  // An environment variable, because a command line ends up in the shell's history and in the list of processes.
-  const words = process.env.DEPLOYER_MNEMONIC;
-  if (!words) refuse('Set DEPLOYER_MNEMONIC to the 25 words of the account that pays');
+  const { genesisId } = await algorand.client.algod.versionsCheck().do();
+  if (options.network.genesis && genesisId !== options.network.genesis) refuse(`The node is on ${genesisId}, not ${options.network.genesis}`);
+  const paying = payer();
+  if (!paying) refuse('Make the account that pays with node deploy/wallet.mjs, or set DEPLOYER_MNEMONIC to its 25 words');
   delete process.env.DEPLOYER_MNEMONIC;
-  let account;
-  try { account = algosdk.mnemonicToSecretKey(words); } catch { refuse('DEPLOYER_MNEMONIC is not a valid Algorand mnemonic'); }
-  algorand.setSigner(account.addr, algosdk.makeBasicAccountTransactionSigner(account));
-  return { algorand, deployer: account.addr.toString() };
+  algorand.setSigner(paying.account.addr, algosdk.makeBasicAccountTransactionSigner(paying.account));
+  return { algorand, deployer: paying.address };
 }
 
-/** The network cannot tell a multisig address from any other, so on mainnet a person has to say it. */
-function checkAdmin(options) {
-  if (options.networkName === 'mainnet' && !options['admin-is-multisig']) {
-    refuse('Nothing on the network shows whether the administrator is a multisig. Check that it is, then add --admin-is-multisig');
-  }
+/** Stops before anything is sent if the deployer could not pay for all of it. */
+async function requireFunds(algorand, deployer) {
+  const { balance } = await algorand.account.getInformation(deployer);
+  if (balance.microAlgo < NEEDED.microAlgo) refuse(`The deployer ${deployer} holds ${balance.algo} ALGO. Send it ${NEEDED.algo} ALGO first`);
 }
 
 const program = (spec) => {
@@ -175,18 +195,35 @@ const show = (title, rows) => {
 async function deployToken(options, { algorand, deployer }) {
   const known = recorded(options).token;
   show(`Token on ${options.networkName}`, [
-    ['Chain ID', options.network.chainId], ['Administrator', options.admin], ['Genesis supply', `${options.genesis} XFN to the administrator`],
-    ['Deployer', deployer], ['Controller', known ? `${known.controller} (already created)` : 'new'], ['Source', sourceCommit(options)],
+    ['Chain ID', options.network.chainId], ['Pays', deployer],
+    ['Administrator', options.admin === deployer ? `${options.admin} (the account that pays)` : options.admin],
+    ['Genesis supply', `${options.genesis} XFN to ${options.admin}`], ['Controller', known ? `${known.controller} (already created)` : 'new'], ['Source', sourceCommit(options)],
   ]);
-  checkAdmin(options);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
+  // The asset's link and hash are permanent, so what they point to has to be right before the asset exists.
+  checkLocal();
+  const published = async (application, advice = '') => {
+    if (options.networkName !== 'mainnet' || known?.asset) return;
+    const problems = await checkLive(application);
+    if (problems.length) refuse(`The published metadata is not ready:\n  ${problems.join('\n  ')}${advice}`);
+  };
+  // The website and the logo first. The metadata itself names the controller, so it is checked once that exists.
+  if (!known) await published();
+  if (!known) await requireFunds(algorand, deployer);
   if (!known) await confirm(options, 'This creates XFN with a permanent genesis supply.', 'XFN');
   const controller = BigInt(known?.controller ?? await create(algorand, deployer, CONTROLLER, [options.admin, options.genesisUnits]));
   if (!known) record(options, 'token', { controller: String(controller), admin: options.admin, genesis: options.genesis });
 
   const xfn = new Xfn(algorand, { controller });
   await fund(algorand, deployer, xfn.controller.appAddress, DEPOSIT.controller);
-  if (!await xfn.asset()) await xfn.call(xfn.controller, 'create_token', deployer);
+  const metadata = render(controller);
+  if (!await xfn.asset()) {
+    const { return: hash } = await xfn.call(xfn.controller, 'metadata_hash', deployer);
+    if (Buffer.from(hash).toString('hex') !== metadata.hash) refuse('The controller works out another metadata hash than deploy/metadata.mjs');
+    if (options.networkName === 'mainnet') fs.writeFileSync(PUBLISHED, metadata.file);
+    await published(controller, `\nPublish ${PUBLISHED} at ${ASSET_URL.replace(/#arc3$/, '')}, then run this again. Controller ${controller} is created.`);
+    await xfn.call(xfn.controller, 'create_token', deployer);
+  }
   const asset = await xfn.asset();
   record(options, 'token', { controller: String(controller), asset: String(asset), admin: options.admin, genesis: options.genesis, commit: sourceCommit(options) });
 
@@ -199,13 +236,18 @@ async function deployToken(options, { algorand, deployer }) {
     ['the controller runs the committed program', await isOurs(algorand, controller, CONTROLLER)],
     ['XFN has 6 decimals and at most 2,000,000,000 units', params.decimals === 6 && params.total === MAX_SUPPLY * UNIT && params.unitName === 'XFN'],
     ['the controller created it', params.creator === here],
-    ['nobody can freeze, take or change it', !params.defaultFrozen && [params.manager, params.reserve, params.freeze, params.clawback].every(none)],
+    ['nobody can freeze, take or change it', !params.defaultFrozen && [params.manager, params.freeze, params.clawback].every(none)],
+    ['what is not minted is in its reserve address, the controller', params.reserve === here],
+    ['it links to the metadata that names this controller and holds its hash', params.url === ASSET_URL && Buffer.from(params.metadataHash ?? []).toString('hex') === metadata.hash],
     ['the administrator is the intended one', state.admin === options.admin],
   ]);
 
   if (BigInt(state.pending_genesis) === 0n) return console.log('\nThe genesis supply is minted. The token is complete.');
   if (BigInt(state.pending_genesis) !== options.genesisUnits) refuse('The controller has another genesis supply than --genesis');
-  const optedIn = await algorand.asset.getAccountInformation(options.admin, asset).catch(() => null);
+  // The administrator's key is here only if the administrator is the deployer.
+  const holds = () => algorand.asset.getAccountInformation(options.admin, asset).catch(() => null);
+  if (options.admin === deployer && !await holds()) await xfn.optIn(deployer);
+  const optedIn = await holds();
   if (!optedIn) return console.log(`\nNext, the administrator opts in to asset ${asset}. Then run this again to mint the genesis supply.`);
   await xfn.call(xfn.controller, 'mint_genesis', deployer);
   return console.log(`\nMinted ${options.genesis} XFN to the administrator. The token is complete.`);
@@ -230,14 +272,15 @@ async function deployBridge(options, { algorand, deployer }) {
   // To replace a bridge, its entry is renamed to "previousBridge". See "Replacing the bridge" in the README.
   const predecessor = known?.predecessor ?? await predecessorOf(options, algorand, { token, previousBridge });
   show(`Bridge on ${options.networkName}`, [
-    ['Chain ID', options.network.chainId], ['Other chain', options['remote-chain']], ['Administrator', options.admin], ['Controller', token.controller],
+    ['Chain ID', options.network.chainId], ['Other chain', options['remote-chain']], ['Controller', token.controller],
+    ['Administrator', options.admin === deployer ? `${options.admin} (the account that pays)` : options.admin],
     ['Group A', `${options.quorumA} of ${options.groupA.length}: ${options.groupA.join(', ')}`],
     ['Group B', `${options.quorumB} of ${options.groupB.length}: ${options.groupB.join(', ')}`],
     ['Replaces', predecessor ? `${predecessor.bridge}, and mints what was burned for it` : 'no bridge'],
-    ['Deployer', deployer], ['Bridge', known ? `${known.application} (already created)` : 'new'], ['Source', sourceCommit(options)],
+    ['Pays', deployer], ['Bridge', known ? `${known.application} (already created)` : 'new'], ['Source', sourceCommit(options)],
   ]);
-  checkAdmin(options);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
+  if (!known) await requireFunds(algorand, deployer);
   if (!known) await confirm(options, 'This deploys the bridge with these validators.', 'BRIDGE');
   const application = BigInt(known?.application
     ?? await create(algorand, deployer, BRIDGE, [

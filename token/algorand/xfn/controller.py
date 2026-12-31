@@ -1,9 +1,17 @@
-"""Controls XFN on Algorand.
+"""FortisNet Token (XFN) is a multichain digital token designed
+for the AI agent economy with a 2 billion supply cap.
+
+This application cannot be changed, and nobody can freeze, take or block XFN.
+
+- Website: https://fortisnet.io
+- Contact: support@fortisnet.io
+- Security contact: security@fortisnet.io
 
 XFN is an Algorand Standard Asset, so every wallet and exchange supports it. This application creates it with the
 whole two billion in its own account, where it does not count as supply: minting sends XFN out, burning takes it back.
 The network itself therefore enforces the cap. The asset has no manager, freeze or clawback address, so nobody can ever
-freeze, take or reconfigure XFN, and this code is the only way for new XFN to get out.
+freeze, take or reconfigure XFN, and this code is the only way for new XFN to get out. Its reserve address, which
+carries no power, names this account, so that explorers subtract what is not minted from the supply they show.
 
 The rules are those of `FortisNetToken` on EVM chains: one genesis mint, then only the appointed bridge can mint,
 sensitive changes wait two days, and one source burn is minted once. The application cannot be updated or deleted.
@@ -34,9 +42,12 @@ from xfn.protocol import (
     CONFIG_DELAY,
     EVM,
     FIRST_ASSIGNED_CHAIN_ID,
+    MAINNET_CHAIN_ID,
+    MAINNET_GENESIS_HASH,
     MAX_SUPPLY,
     PROPOSAL_WINDOW,
     TAGGED20,
+    TESTNET_CHAIN_ID,
     UNREGISTERED,
     Bytes32,
     is_zero,
@@ -46,6 +57,28 @@ MAX_FEE_BPS = 200
 """Highest bridge fee: 2%."""
 DEFAULT_MAX_BRIDGE_MINT = 1_000_000 * 10**6
 """Largest single bridge mint until governance changes it."""
+
+ASSET_URL = "https://token.fortisnet.io/algorand#arc3"
+"""Where the asset's name, description and logo are published, as ARC-3 asks. Permanent."""
+METADATA_HEAD = (
+    b'{\n'
+    b'  "name": "FortisNet Token",\n'
+    b'  "unitName": "XFN",\n'
+    b'  "decimals": 6,\n'
+    b'  "description": "FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy.",\n'
+    b'  "image": "https://token.fortisnet.io/assets/xfn-token.png",\n'
+    b'  "image_integrity": "sha256-fLnAxyNT0E8jgBzSaIB03SM3MqkyncS6Y4LkGuChQTg=",\n'
+    b'  "image_mimetype": "image/png",\n'
+    b'  "external_url": "https://token.fortisnet.io",\n'
+    b'  "properties": {\n'
+    b'    "arc-62": {\n'
+    b'      "application-id": '
+)
+"""The file published there, up to this application's ID. ARC-62 asks for the ID, which is known only once the
+application exists, so the asset's hash is worked out here and not written down. `deploy/metadata.mjs` checks that
+this is `../metadata/algorand.json`."""
+METADATA_TAIL = b"\n    }\n  }\n}\n"
+"""The rest of that file, after the ID."""
 
 # Names of proposals. A chain's is followed by its ID, so one can wait for each chain.
 ADMIN = b"admin"
@@ -114,14 +147,18 @@ class Controller(ARC4Contract, avm_version=11):
     def create_token(self) -> UInt64:
         """Create XFN. Once, by anyone, since nothing about it can be chosen. This account must first hold 0.2 ALGO."""
         assert not self.xfn.id, "already created"
-        # Without a manager, reserve, freeze and clawback address the asset can never change.
+        # Without a manager, freeze and clawback address the asset can never change. The reserve address has no power.
         self.xfn = (
             itxn.AssetConfig(
                 asset_name="FortisNet Token",
                 unit_name="XFN",
                 total=MAX_SUPPLY,
                 decimals=6,
-                url="https://fortisnet.io",
+                url=ASSET_URL,
+                metadata_hash=self._metadata_hash().bytes,
+                reserve=Global.current_application_address,
+                # Where ARC-62 has a client look that does not read the metadata.
+                note=b'arc62:j{"application-id":' + decimal(Global.current_application_id.id) + b"}",
                 fee=0,
             )
             .submit()
@@ -217,6 +254,7 @@ class Controller(ARC4Contract, avm_version=11):
     ) -> UInt64:
         """Burn the XFN that `tokens` sends here, for a transfer to another chain. Bridge only. Returns the supply."""
         self._require_minter()
+        assert not is_zero(transfer_id), "invalid evidence"
         assert tokens.xfer_asset == self.xfn, "not XFN"
         assert tokens.asset_receiver == Global.current_application_address, "not sent here"
         assert tokens.asset_amount, "invalid amount"
@@ -254,16 +292,24 @@ class Controller(ARC4Contract, avm_version=11):
         assert chain_id and UNREGISTERED < chain_type <= TAGGED20, "invalid chain"
         # IDs from 2^32 up are assigned by governance, to chains that are not EVM chains.
         assert (chain_id < FIRST_ASSIGNED_CHAIN_ID) == (chain_type == EVM), "invalid chain"
+        # Every network that is not the main one counts as the test network, as in the bridge.
+        here = UInt64(MAINNET_CHAIN_ID) if Global.genesis_hash == MAINNET_GENESIS_HASH else UInt64(TESTNET_CHAIN_ID)
+        assert chain_id != here, "invalid chain"
         assert chain_id not in self.chains, "chain already registered"
         self._propose(CHAIN + op.itob(chain_id), number(chain_type))
 
     @arc4.abimethod
     def cancel(self, name: arc4.DynamicBytes) -> None:
-        """Withdraw a proposal. Administrator or pauser: it only takes away something that was never granted."""
-        self._require_admin_or_pauser()
+        """Withdraw a proposal. Administrator or pauser: it only takes away something that was never granted.
+
+        A handover of the administration is withdrawn by the administrator alone.
+        """
+        if name.native == ADMIN:
+            self._require_admin()
+        else:
+            self._require_admin_or_pauser()
         assert name.native in self.proposals, "no such proposal"
-        del self.proposals[name.native]
-        arc4.emit("ProposalCancelled(byte[])", name)
+        self._withdraw(name.native)
 
     @arc4.abimethod
     def activate_admin(self) -> None:
@@ -296,17 +342,19 @@ class Controller(ARC4Contract, avm_version=11):
 
     @arc4.abimethod
     def lower_max_bridge_mint(self, limit: UInt64) -> None:
-        """Lower the limit for one bridge mint at once. Raising it takes a proposal."""
+        """Lower the limit for one bridge mint at once. Raising it takes a proposal, and one that is waiting is withdrawn."""
         self._require_admin()
         assert 0 < limit < self.max_bridge_mint, "invalid amount"
+        self._withdraw(Bytes(MAX_BRIDGE_MINT))
         self.max_bridge_mint = limit
         arc4.emit("MaxBridgeMintLowered(uint64)", limit)
 
     @arc4.abimethod
     def clear_bridge_minter(self) -> None:
-        """Stop the bridge from minting and burning at once."""
+        """Stop the bridge from minting and burning at once. A proposal for another bridge is withdrawn."""
         self._require_admin()
         assert self.bridge_minter != Global.zero_address, "no bridge minter"
+        self._withdraw(Bytes(BRIDGE_MINTER))
         arc4.emit("BridgeMinterCleared(address)", self.bridge_minter)
         self.bridge_minter = Global.zero_address
 
@@ -355,6 +403,11 @@ class Controller(ARC4Contract, avm_version=11):
         return self._supply()
 
     @arc4.abimethod(readonly=True)
+    def metadata_hash(self) -> Bytes32:
+        """SHA-256 of the metadata file for this application: what the asset holds, as ARC-3 asks."""
+        return self._metadata_hash()
+
+    @arc4.abimethod(readonly=True)
     def token(self) -> Asset:
         return self.xfn
 
@@ -375,12 +428,22 @@ class Controller(ARC4Contract, avm_version=11):
         itxn.AssetTransfer(xfer_asset=self.xfn, asset_receiver=recipient, asset_amount=amount, fee=0).submit()
 
     @subroutine
+    def _metadata_hash(self) -> Bytes32:
+        return Bytes32(op.sha256(Bytes(METADATA_HEAD) + decimal(Global.current_application_id.id) + Bytes(METADATA_TAIL)))
+
+    @subroutine
     def _propose(self, name: Bytes, value: Bytes32) -> None:
         """Replaces a waiting proposal of the same name."""
         self._require_admin()
         proposal = Proposal(value, Global.latest_timestamp + CONFIG_DELAY, self.proposal_epoch)
         self.proposals[name] = proposal
         arc4.emit("Proposed(byte[],byte[32],uint64)", arc4.DynamicBytes(name), value, proposal.ready_at)
+
+    @subroutine
+    def _withdraw(self, name: Bytes) -> None:
+        if name in self.proposals:
+            del self.proposals[name]
+            arc4.emit("ProposalCancelled(byte[])", arc4.DynamicBytes(name))
 
     @subroutine
     def _take(self, name: Bytes) -> Bytes32:
@@ -409,3 +472,14 @@ class Controller(ARC4Contract, avm_version=11):
 @subroutine
 def number(value: UInt64) -> FixedBytes[typing.Literal[32]]:
     return Bytes32(op.bzero(24) + op.itob(value))
+
+
+@subroutine
+def decimal(value: UInt64) -> Bytes:
+    """The number as it is written in text."""
+    digits = op.extract(Bytes(b"0123456789"), value % 10, 1)
+    rest = value // 10
+    while rest:
+        digits = op.extract(Bytes(b"0123456789"), rest % 10, 1) + digits
+        rest //= 10
+    return digits

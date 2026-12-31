@@ -12,6 +12,7 @@ import algosdk from 'algosdk';
 import { Wallet, getBytes, hexlify, randomBytes, toBeHex } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
 import { create } from '../deploy/deploy.mjs';
+import { render } from '../deploy/metadata.mjs';
 import { AlgorandClient, BRIDGE, STORAGE, Xfn, addressOf, certificate, group, partyOf } from '../src/xfn.mjs';
 
 const token = process.env.TOKEN;
@@ -92,6 +93,21 @@ const deployed = await deploy(...tokenArgs, '--broadcast');
 check('the token deploys and passes its checks', deployed.ok, deployed.ok ? '' : deployed.output);
 if (!deployed.ok) process.exit(1);
 const { controller, asset } = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
+// ARC-62: the application that knows the circulating supply is named in the metadata, whose hash the asset holds,
+// and in a note on the transaction that created the asset.
+const created = await algorand.client.algod.getAssetByID(BigInt(asset)).do();
+check('the asset holds the hash of the metadata that names its controller', Buffer.from(created.params.metadataHash ?? []).toString('hex') === render(controller).hash);
+const holds = (value, bytes, seen = new Set()) => {
+  if (value instanceof Uint8Array) return bytes.equals(value);
+  if (!value || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  return (value instanceof Map ? [...value.values()] : Object.values(value)).some((inner) => holds(inner, bytes, seen));
+};
+let noted = false;
+for (let { lastRound: round } = await algorand.client.algod.status().do(); round > 0n && !noted; round--) {
+  noted = holds(await algorand.client.algod.block(round).do(), Buffer.from(`arc62:j{"application-id":${controller}}`));
+}
+check('the transaction that created the asset names the controller in its note', noted);
 
 const [groupA, groupB] = ['a', 'b'].map(() => Array.from({ length: 16 }, () => Wallet.createRandom()));
 const list = (wallets) => wallets.map((w) => w.address).join(',');
@@ -134,7 +150,7 @@ const strangers = [
   ['lower_max_bridge_mint', 1n], ['clear_bridge_minter'], ['set_bridge_fee', 1n, as('stranger')], ['set_pauser', as('stranger')], ['unpause'],
 ];
 for (const [method, ...args] of strangers) await refused(`a stranger cannot call ${method}`, 'only the administrator', () => run(ctl, method, 'stranger', ...args));
-for (const [method, ...args] of [['pause'], ['cancel', Buffer.from('admin')]]) await refused(`a stranger cannot call ${method}`, 'not authorized', () => run(ctl, method, 'stranger', ...args));
+for (const [method, ...args] of [['pause'], ['cancel', Buffer.from('max_bridge_mint')]]) await refused(`a stranger cannot call ${method}`, 'not authorized', () => run(ctl, method, 'stranger', ...args));
 for (const [method, ...args] of [['propose_admin', as('stranger')], ['set_guardian', as('stranger')], ['recover_excess', as('stranger')],
   ['set_counterpart', randomBytes(32), randomBytes(32)], ['propose_validators', { group_a: group([groupA[0].address]), group_b: group([groupB[0].address]), quorum_a: 1n, quorum_b: 1n }]]) {
   await refused(`a stranger cannot call the bridge's ${method}`, 'only the administrator', () => run(brg, method, 'stranger', ...args));
@@ -142,6 +158,7 @@ for (const [method, ...args] of [['propose_admin', as('stranger')], ['set_guardi
 await refused('the bridge starts once', 'already started', () => run(brg, 'start', 'deployer', { group_a: group([groupA[0].address]), group_b: group([groupB[0].address]), quorum_a: 1n, quorum_b: 1n }));
 await refused('an EVM chain cannot have an assigned ID', 'invalid chain', () => run(ctl, 'propose_chain', 'admin', 2n ** 32n + 1n, 1n));
 await refused('another chain cannot have an EIP-155 ID', 'invalid chain', () => run(ctl, 'propose_chain', 'admin', 5n, 2n));
+await refused('this chain itself cannot be registered', 'invalid chain', () => run(ctl, 'propose_chain', 'admin', p.CHAIN_IDS.algorand.testnet, 2n));
 await refused('the limit is not lowered by proposal', 'invalid proposal', () => run(ctl, 'propose_max_bridge_mint', 'admin', 1n));
 await refused('the fee is at most 2%', 'fee too high', () => run(ctl, 'set_bridge_fee', 'admin', 201n, as('treasury')));
 await refused('a fee needs a treasury', 'treasury required', () => run(ctl, 'set_bridge_fee', 'admin', 1n, zero));
@@ -293,7 +310,9 @@ await run(ctl, 'set_bridge_fee', 'admin', 0n, zero);
 await mint(strict.id);
 const large = await register(await incoming(1_000_001n * UNIT));
 await refused('one mint cannot exceed the limit', 'amount above limit', () => mint(large.id));
+await run(ctl, 'propose_max_bridge_mint', 'admin', 3_000_000n * UNIT);
 await run(ctl, 'lower_max_bridge_mint', 'admin', UNIT);
+await refused('lowering the limit withdraws a waiting raise', 'no such proposal', () => run(ctl, 'activate_max_bridge_mint', 'admin'));
 const lower = await register(await incoming(2n * UNIT));
 await refused('a lowered limit counts at once', 'amount above limit', () => mint(lower.id));
 const cancel = async () => {
@@ -342,6 +361,9 @@ check('only XFN sent by mistake can be recovered, not what is locked', await bal
 await refused('then there is nothing left to recover', 'invalid amount', () => run(brg, 'recover_excess', 'admin', as('admin')));
 
 await run(ctl, 'propose_admin', 'admin', as('admin2'));
+await run(ctl, 'propose_max_bridge_mint', 'admin', 500n * UNIT);
+await refused('the pauser cannot withdraw a handover', 'only the administrator', () => run(ctl, 'cancel', 'pauser', Buffer.from('admin')));
+await run(ctl, 'cancel', 'pauser', Buffer.from('max_bridge_mint'));
 await run(ctl, 'propose_max_bridge_mint', 'admin', 500n * UNIT);
 await run(brg, 'propose_admin', 'admin', as('admin2'));
 await run(brg, 'propose_validators', 'admin', validators(oneA, oneB));
@@ -456,7 +478,9 @@ const aliceBefore = await balance(as('alice'));
 await xfn.refund({ sender: relayer, id: stranded.id });
 check('what is locked in it is refunded after its deadline', await balance(as('alice')) - aliceBefore === 2n * UNIT);
 
+await run(ctl, 'propose_bridge_minter', 'admin2', BigInt(application));
 await run(ctl, 'clear_bridge_minter', 'admin2');
+await refused('removing the bridge withdraws a waiting proposal for another', 'no such proposal', () => run(ctl, 'activate_bridge_minter', 'admin2'));
 const last = await register(await incoming(UNIT), [groupA[0]]);
 await refused('a bridge that was removed cannot mint', 'only the bridge', () => mint(last.id, { a: [groupA[0]], b: [groupB[0]] }));
 await xfn.refund({ sender: relayer, id: pendingLock.id });

@@ -11,7 +11,8 @@ xfn/bridge.py       Moves XFN between Algorand and one other chain
 xfn/protocol.py     The bridge protocol: hashes, certificates and parties
 artifacts/          The compiled applications. Deployment uses exactly these files
 src/xfn.mjs         The client: calls and receipts for wallets, relayers and validators
-deploy/             Deployment script
+deploy/             Deployment scripts: the deployer's account, the deployment, and the check of the published metadata
+metadata/           The asset's ARC-3 file and logo, for token.fortisnet.io
 integration/        The whole system on a real node in Docker
 ```
 
@@ -24,15 +25,16 @@ XFN out and burning takes it back, so the network itself enforces the limit.
 | --- | --- |
 | Unit name, decimals | `XFN`, 6 |
 | Supply | At most 2,000,000,000 XFN, enforced by the network |
-| Circulating supply | From the controller, as in [ARC-62](https://dev.algorand.co/arc-standards/arc-0062/). The asset's `total` is always the maximum |
-| Can be frozen, taken back or changed | No. The asset has no manager, reserve, freeze or clawback address |
+| Circulating supply | The asset's `total` less what its reserve address holds. That address is the controller's account, where everything not minted is. The controller also answers as [ARC-62](https://dev.algorand.co/arc-standards/arc-0062/) asks, and the asset names it: in its metadata and in a note on the transaction that created it |
+| Name, description and logo | [ARC-3](https://dev.algorand.co/arc-standards/arc-0003/): the asset links to `https://token.fortisnet.io/algorand#arc3` and holds the hash of that file, which the controller works out for itself |
+| Can be frozen, taken back or changed | No. The asset has no manager, freeze or clawback address. The reserve address has no power |
 | Upgradeable | No. The applications have no code for an update or deletion |
 | Bridge fee | 0 by default, at most 2%, taken from bridge mints |
 
 ## Differences from the EVM token
 
-The governance rules are the same: one genesis mint, two-day proposals with a seven-day window, a limit for each mint, a
-chain registry, a pause, and one mint for each source burn. These parts differ because Algorand works differently:
+The governance rules follow the EVM token: one genesis mint, two-day proposals with a seven-day window, a limit for each
+mint, a chain registry, a pause, and one mint for each source burn. These parts differ because Algorand works differently:
 
 | EVM token | On Algorand |
 | --- | --- |
@@ -42,6 +44,20 @@ chain registry, a pause, and one mint for each source burn. These parts differ b
 | Any number of signatures | At most 16 validators in a group, and both quorums together at most 24 |
 | Any recipient | Accounts that have opted in to XFN |
 | Records cost gas | They lock up a little ALGO, paid by whoever opens the transfer. Records are kept for good |
+
+And these differ because the controller is kept simpler. None of them changes who can mint:
+
+| EVM token | On Algorand |
+| --- | --- |
+| A new administrator accepts at any time after the two days | Within seven days after them, like every other proposal. Later, propose again |
+| The old administrator's pause role is taken away, and the new one grants it afresh | A pauser who was the old administrator is replaced by the new one. The administrator can always pause |
+| Any number of pausers, by role | One pauser, set with `set_pauser`, besides the administrator |
+| Accounts with the fee-exempt role pay no bridge fee: at first the administrator, the treasury and the bridge | Only the treasury pays none. Nobody else can be exempted |
+| XFN and other tokens sent to the token contract by mistake can be recovered | No recovery. XFN sent to the controller counts as not minted again; other assets cannot be sent to it at all |
+| A chain that is proposed cannot be proposed again until that is cancelled | Proposing it again replaces the proposal and starts the two days afresh |
+| A chain needs a known type, and must not be this chain | Also: IDs below 2^32 are EVM chains, and all others are not |
+| The limit for one mint can be set again to what it is | Lowering needs a lower limit |
+| The index of a source burn is 32 bits wide | 64 bits. Certificates carry it as 32 bytes on every chain, so they agree |
 
 **Opting in.** `register` refuses a transfer whose recipient has not. If the recipient opts out before the mint, the mint
 fails and can be repeated once they opt in again.
@@ -69,20 +85,48 @@ the test moves the node's clock.
 
 ## Deploy
 
-`DEPLOYER_MNEMONIC` has the 25 words of an account that only pays. It keeps no power.
+`node deploy/wallet.mjs` makes the account that pays and writes it to `deploy/.env`, which only you can read and which
+is not part of the repository: its 25 words, which a wallet such as Pera imports, and its private key. It shows the
+address; send it 3 ALGO for the token and 3 for the bridge. It never overwrites a `.env` that is there.
 
 ```sh
-node deploy/deploy.mjs token testnet --admin ADDRESS
-node deploy/deploy.mjs bridge testnet --admin ADDRESS --remote-chain 11155111 \
+node deploy/wallet.mjs
+node deploy/deploy.mjs token testnet
+node deploy/deploy.mjs bridge testnet --remote-chain 11155111 \
   --validators-a 0x...,0x...,0x... --quorum-a 2 --validators-b 0x...,0x...,0x... --quorum-b 2
 ```
 
-Each shows its plan; add `--broadcast` to send. A run that was interrupted is finished by running it again. `ALGOD_SERVER` and
-`ALGOD_TOKEN` choose another node. The administrator should be a multisig. The network cannot show whether an address is
-one, so mainnet needs `--admin-is-multisig`.
+Each shows its plan, with the account that pays and the administrator; add `--broadcast` to send. A run that was
+interrupted is finished by running it again. `ALGOD_SERVER` and `ALGOD_TOKEN` choose another node.
 
-The genesis supply (`--genesis`, default 10,000,000) goes to the administrator. After the first run the administrator opts in to
-the asset; running `token` again then mints it.
+**Who pays and who administers.** The account of `.env` pays, or the one whose 25 words are in `DEPLOYER_MNEMONIC` if
+that is set. Without `--admin`, the account that pays is also the administrator and receives the genesis supply.
+`--admin ADDRESS` names another, and then the account that pays keeps no power. The administrator can be a single key or
+a multisig; the contracts and this script treat both alike. One that starts as a single key hands over to a multisig with
+`propose_admin`, and the multisig accepts with `activate_admin`: at the earliest two days later and at the latest nine.
+
+**Metadata.** The asset holds a link to its metadata and that file's hash, and neither can change once the asset exists.
+The file names the controller's application ID, as ARC-62 asks, so it can only be written once the controller exists.
+`metadata/algorand.json` is that file with 0 for the ID, and the controller works out the hash of the file with its own
+ID. So a mainnet deployment has a step in the middle:
+
+1. The first run checks that token.fortisnet.io serves the logo and a metadata file to any website, creates the
+   controller, writes `metadata/algorand.mainnet.json` for it, and stops.
+2. Publish that file at `https://token.fortisnet.io/algorand`, and commit it. It must never change again, nor the logo.
+3. The second run checks that the website serves exactly that file, and creates the asset.
+
+```sh
+node deploy/metadata.mjs                   # the files here match each other and the controller
+node deploy/metadata.mjs --live            # and token.fortisnet.io serves the logo and a file, to any website
+node deploy/metadata.mjs --app ID --live   # and that file is exactly the one for the controller with this ID
+```
+
+Other networks have no such step: their assets hold the same link, and the hash of a file that is not published.
+
+The genesis supply (`--genesis`, default 10,000,000) goes to the administrator. If that is the account of `.env`, one run
+opts it in and mints. Otherwise the administrator opts in to the asset after the first run, and running `token` again mints.
+
+The asset's reserve address needs no account: it is the controller's own, which has no key.
 
 Then the administrator:
 
