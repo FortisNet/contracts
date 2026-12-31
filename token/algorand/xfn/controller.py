@@ -1,4 +1,11 @@
-"""Controls XFN on Algorand.
+"""FortisNet Token (XFN) is a multichain digital token designed
+for the AI agent economy with a 2 billion supply cap.
+
+This application cannot be changed, and nobody can freeze, take or block XFN.
+
+- Website: https://fortisnet.io
+- Contact: support@fortisnet.io
+- Security contact: security@fortisnet.io
 
 XFN is an Algorand Standard Asset, so every wallet and exchange supports it. This application creates it with the
 whole two billion in its own account, where it does not count as supply: minting sends XFN out, burning takes it back.
@@ -53,8 +60,25 @@ DEFAULT_MAX_BRIDGE_MINT = 1_000_000 * 10**6
 
 ASSET_URL = "https://token.fortisnet.io/algorand#arc3"
 """Where the asset's name, description and logo are published, as ARC-3 asks. Permanent."""
-METADATA_HASH = "88edbd1bf19bb7f04a921a9b4bb672cc68afefce21e77ab57e03b04c4f4ae2d1"
-"""SHA-256 of `../metadata/algorand.json`, the file published there. `deploy/metadata.mjs` checks both."""
+METADATA_HEAD = (
+    b'{\n'
+    b'  "name": "FortisNet Token",\n'
+    b'  "unitName": "XFN",\n'
+    b'  "decimals": 6,\n'
+    b'  "description": "FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy.",\n'
+    b'  "image": "https://token.fortisnet.io/assets/xfn-token.png",\n'
+    b'  "image_integrity": "sha256-fLnAxyNT0E8jgBzSaIB03SM3MqkyncS6Y4LkGuChQTg=",\n'
+    b'  "image_mimetype": "image/png",\n'
+    b'  "external_url": "https://token.fortisnet.io",\n'
+    b'  "properties": {\n'
+    b'    "arc-62": {\n'
+    b'      "application-id": '
+)
+"""The file published there, up to this application's ID. ARC-62 asks for the ID, which is known only once the
+application exists, so the asset's hash is worked out here and not written down. `deploy/metadata.mjs` checks that
+this is `../metadata/algorand.json`."""
+METADATA_TAIL = b"\n    }\n  }\n}\n"
+"""The rest of that file, after the ID."""
 
 # Names of proposals. A chain's is followed by its ID, so one can wait for each chain.
 ADMIN = b"admin"
@@ -131,8 +155,10 @@ class Controller(ARC4Contract, avm_version=11):
                 total=MAX_SUPPLY,
                 decimals=6,
                 url=ASSET_URL,
-                metadata_hash=Bytes.from_hex(METADATA_HASH),
+                metadata_hash=self._metadata_hash().bytes,
                 reserve=Global.current_application_address,
+                # Where ARC-62 has a client look that does not read the metadata.
+                note=b'arc62:j{"application-id":' + decimal(Global.current_application_id.id) + b"}",
                 fee=0,
             )
             .submit()
@@ -377,6 +403,11 @@ class Controller(ARC4Contract, avm_version=11):
         return self._supply()
 
     @arc4.abimethod(readonly=True)
+    def metadata_hash(self) -> Bytes32:
+        """SHA-256 of the metadata file for this application: what the asset holds, as ARC-3 asks."""
+        return self._metadata_hash()
+
+    @arc4.abimethod(readonly=True)
     def token(self) -> Asset:
         return self.xfn
 
@@ -395,6 +426,10 @@ class Controller(ARC4Contract, avm_version=11):
     def _send(self, recipient: Account, amount: UInt64) -> None:
         # Fails if the amount is more than is left of the two billion, or the recipient has not opted in.
         itxn.AssetTransfer(xfer_asset=self.xfn, asset_receiver=recipient, asset_amount=amount, fee=0).submit()
+
+    @subroutine
+    def _metadata_hash(self) -> Bytes32:
+        return Bytes32(op.sha256(Bytes(METADATA_HEAD) + decimal(Global.current_application_id.id) + Bytes(METADATA_TAIL)))
 
     @subroutine
     def _propose(self, name: Bytes, value: Bytes32) -> None:
@@ -437,3 +472,14 @@ class Controller(ARC4Contract, avm_version=11):
 @subroutine
 def number(value: UInt64) -> FixedBytes[typing.Literal[32]]:
     return Bytes32(op.bzero(24) + op.itob(value))
+
+
+@subroutine
+def decimal(value: UInt64) -> Bytes:
+    """The number as it is written in text."""
+    digits = op.extract(Bytes(b"0123456789"), value % 10, 1)
+    rest = value // 10
+    while rest:
+        digits = op.extract(Bytes(b"0123456789"), rest % 10, 1) + digits
+        rest //= 10
+    return digits
