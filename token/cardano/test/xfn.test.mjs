@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { Constr, Data, credentialToAddress } from '@lucid-evolution/lucid';
+import { Constr, Data, credentialToAddress, getAddressDetails } from '@lucid-evolution/lucid';
 import { Wallet } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
 import { isIntendedMetadata, readOptions } from '../deploy/deploy.mjs';
 import * as x from '../src/xfn.mjs';
+import { KEY_NAME, SEED_NAME, addressOf, makeWallet, readWallet } from '../deploy/wallet.mjs';
 import { PLACEHOLDER, engine, find, idOf, nonceOf, rateOf } from '../deploy/vanity.mjs';
 
 const fixtures = fs.readFileSync(new URL('../lib/xfn/bridge/fixtures.ak', import.meta.url), 'utf8');
@@ -158,7 +161,68 @@ test('the deployment reads the metadata back and accepts only what was intended'
   }
 });
 
+test('a wallet is made once, kept to its owner, and deploys and administers by default', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'xfn-wallet-'));
+  try {
+    const file = path.join(folder, '.env');
+    assert.throws(() => readWallet(file), /Make the wallet first/);
+    const made = makeWallet(file);
+    assert.equal(made.seed.split(' ').length, 24);
+    assert.match(made.key, /^ed25519e_sk1[a-z0-9]+$/);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const written = fs.readFileSync(file, 'utf8');
+    assert.ok(written.includes(`${SEED_NAME}="${made.seed}"\n${KEY_NAME}=${made.key}\n`));
+    assert.deepEqual(readWallet(file), made);
+    // A file that is there is never written to, whatever it holds.
+    assert.throws(() => makeWallet(file), /exists already\. Nothing was changed/);
+    assert.equal(fs.readFileSync(file, 'utf8'), written);
+    const other = path.join(folder, 'other.env');
+    fs.writeFileSync(other, 'BLOCKFROST_PROJECT_ID=preprodabc\n');
+    assert.throws(() => makeWallet(other), /exists already/);
+    assert.equal(fs.readFileSync(other, 'utf8'), 'BLOCKFROST_PROJECT_ID=preprodabc\n');
+    assert.throws(() => readWallet(other), /holds no wallet/);
+
+    // The address is the one a wallet shows for the words: with its staking part, the first of the first account.
+    const [main, testnet] = [addressOf(made, 'Mainnet'), addressOf(made, 'Preprod')];
+    assert.ok(main.startsWith('addr1q') && testnet.startsWith('addr_test1q'));
+    assert.equal(addressOf({ seed: made.seed }, 'Preprod'), testnet);
+    // The key alone is the same key without the staking part, and a key that is not the words' own is refused.
+    assert.ok(addressOf({ key: made.key }, 'Preprod').startsWith('addr_test1v'));
+    assert.equal(getAddressDetails(addressOf({ key: made.key }, 'Preprod')).paymentCredential.hash, getAddressDetails(testnet).paymentCredential.hash);
+    assert.throws(() => addressOf({ seed: made.seed, key: makeWallet(path.join(folder, 'second.env')).key }, 'Preprod'), /is not the key of/);
+    assert.throws(() => addressOf({ seed: 'twenty four words they are not' }, 'Preprod'), /seed words of a wallet/);
+    assert.throws(() => addressOf({ key: 'nonsense' }, 'Preprod'), /must be a key/);
+
+    // With the wallet of .env, a deployment needs neither a key file nor an administrator: the wallet is both.
+    const env = { [SEED_NAME]: made.seed, [KEY_NAME]: made.key };
+    const token = readOptions(['token', 'testnet'], env);
+    assert.deepEqual([token.admin, token.envWallet, token.adminCredential.type], [testnet, made, 'Key']);
+    assert.equal(readOptions(['token', 'mainnet'], env).admin, main);
+    assert.equal(readOptions(['token', 'testnet', '--admin', testAddress], env).admin, testAddress);
+    assert.deepEqual(readOptions(['publish', 'testnet'], env).envWallet, made);
+    assert.deepEqual(readOptions(['change', 'testnet', 'controller', '{"paused":true}', '--broadcast'], env).envWallet, made);
+    assert.ok(readOptions(['token', 'testnet'], { [KEY_NAME]: made.key }).admin.startsWith('addr_test1v'));
+    // A key file that is named is the one that counts, and then the administrator has to be named too.
+    assert.equal(readOptions(['token', 'testnet', '--key-file', 'k', '--admin', testAddress], env).envWallet, undefined);
+    assert.throws(() => readOptions(['token', 'testnet', '--key-file', 'k'], env), /--admin/);
+    assert.throws(() => readOptions(['token', 'testnet'], {}), /deploy\/wallet\.mjs/);
+    assert.throws(() => readOptions(['token', 'testnet'], { [KEY_NAME]: 'nonsense' }), /must be a key/);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('says about how much ada a deployment takes', () => {
+  const [token, bridge] = [x.adaToDeploy('controller'), x.adaToDeploy('bridge')];
+  // Most of it stays with the published script, at the ledger's price of a byte.
+  assert.ok(token > 60_000_000n && token < 110_000_000n && bridge > 60_000_000n && bridge < 110_000_000n, `${token} ${bridge}`);
+  assert.ok(x.adaToDeploy('controller', 8620n) > token + 40_000_000n);
+});
+
 test('the deployment refuses unclear input', () => {
+  // Whatever wallet the one who runs the tests has is not part of them.
+  delete process.env[KEY_NAME];
+  delete process.env[SEED_NAME];
   const keys = (n) => Array.from({ length: n }, () => Wallet.createRandom().signingKey.compressedPublicKey).join(',');
   const token = ['token', 'testnet', '--admin', testAddress, '--key-file', 'k'];
   const bridge = [

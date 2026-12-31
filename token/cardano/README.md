@@ -111,10 +111,21 @@ The live test uses scripts whose proposals wait 5 seconds instead of two days, a
 
 ## Deploy
 
-The deployer's key pays about 200 ada, most of which stays with the scripts, and has no rights afterwards.
+`node deploy/wallet.mjs` makes the wallet that deploys: it writes 24 new seed words and the private key they give
+into `deploy/.env`, which is not part of the repository, and shows the wallet's address. A wallet such as Eternl
+restores it from the words. If there is a `deploy/.env` already, nothing is written; `--show` shows its address. Send ada there: about 100 for the token and 100 for the
+bridge, most of which stays with the scripts. Each plan says how much is needed and how much the wallet holds, and
+nothing is sent from a wallet that holds too little. Unless `--admin` names another address, this wallet is also the
+administrator and gets the genesis supply. Keep a copy of `deploy/.env` somewhere safe, and hand the administration of a
+token on the main network over to a multisig.
+
+A deployer with a key of its own, in a file outside the repository, is named with `--key-file`, and its
+administrator with `--admin`:
 
 ```sh
 export BLOCKFROST_PROJECT_ID=...         # or OGMIOS_URL and KUPO_URL of your own node
+node deploy/wallet.mjs                   # once: makes deploy/.env and shows the address to send ada to
+node deploy/deploy.mjs token testnet     # the wallet of deploy/.env deploys and administers
 node deploy/deploy.mjs token testnet --admin addr_test1... --key-file ~/deployer.sk
 node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file ~/deployer.sk --remote-chain 11155111 \
   --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2

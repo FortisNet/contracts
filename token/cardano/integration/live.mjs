@@ -8,6 +8,7 @@ import { Constr, Data, Kupmios, Lucid, credentialToAddress, generatePrivateKey, 
 import { Wallet, hexlify, randomBytes } from 'ethers';
 import * as p from '../../protocol/protocol.mjs';
 import { NETWORKS, load, main as deploy, send } from '../deploy/deploy.mjs';
+import { KEY_NAME, SEED_NAME, addressOf, makeWallet } from '../deploy/wallet.mjs';
 import * as x from '../src/xfn.mjs';
 
 const work = process.env.WORK;
@@ -76,11 +77,42 @@ const run = async (command, ...extra) => {
   return lines.join('\n');
 };
 const token = ['--admin', addresses.admin];
+// A deployer with nothing is told what is missing before anything is sent or recorded.
+const poorFile = path.join(work, 'poor.sk');
+fs.writeFileSync(poorFile, `${generatePrivateKey()}\n`, { mode: 0o600 });
+const poor = [];
+const printed = console.log;
+console.log = (...args) => poor.push(args.join(' '));
+await deploy(['token', 'local', '--key-file', poorFile, '--records', records, ...token, '--broadcast'], { slotConfig }).catch((error) => poor.push(error.message));
+console.log = printed;
+const isToldSo = /NOT ENOUGH/.test(poor.join('\n')) && /holds 0 ada and needs about \d+(\.\d)? ada/.test(poor.join('\n')) && !fs.existsSync(records);
+check('a deployer without ada is told how much is missing', isToldSo, isToldSo ? '' : poor.join(' | ').slice(-300));
 check('a plan sends nothing', (await run('token', ...token)).includes('Nothing was sent') && !fs.existsSync(records));
 const issued = await run('token', ...token, '--broadcast');
 check('issues XFN and passes its checks', issued.includes('XFN is '), issued.includes('XFN is ') ? '' : issued);
 if (failures) process.exit(1);
 check('refuses to issue a second XFN', (await run('token', ...token, '--broadcast')).includes('already issued'));
+
+// A wallet of seed words, as deploy/wallet.mjs makes it, deploys without a key file and administers what it deploys.
+const walletFile = path.join(work, 'wallet.env');
+const ownWallet = makeWallet(walletFile);
+const ownAddress = addressOf(ownWallet, 'Custom');
+await fetch(process.env.FAUCET_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: ownAddress, adaAmount: 500 }) });
+while ((await admin.utxosAt(ownAddress)).length === 0) await new Promise((r) => { setTimeout(r, 300); });
+const ownRecords = path.join(work, 'own-deployments.json');
+const ownLines = [];
+Object.assign(process.env, { [SEED_NAME]: ownWallet.seed, [KEY_NAME]: ownWallet.key });
+console.log = (...args) => ownLines.push(args.join(' '));
+await deploy(['token', 'local', '--records', ownRecords, '--broadcast'], { slotConfig }).catch((error) => ownLines.push(`ERROR ${error.stack}`));
+console.log = printed;
+delete process.env[SEED_NAME];
+delete process.env[KEY_NAME];
+const own = fs.existsSync(ownRecords) ? await load(admin, JSON.parse(fs.readFileSync(ownRecords, 'utf8')).local) : null;
+const ownState = own && (await x.controllerState(admin, own.controller)).state;
+const ownXfn = own ? (await admin.utxosAt(ownAddress)).reduce((sum, { assets }) => sum + (assets[own.controller.hash + x.NAMES.xfn] ?? 0n), 0n) : 0n;
+check('the wallet of seed words deploys, administers and holds the genesis supply',
+  ownLines.join('\n').includes('XFN is ') && ownState?.admin.hash === credential(ownAddress).hash && ownXfn === 10_000_000n * XFN,
+  ownLines.join('\n').includes('XFN is ') ? '' : ownLines.join(' | ').slice(-400));
 const bridgeOptions = [
   ...token, '--remote-chain', '1', '--validators-a', keysOf(groups.a).join(','), '--quorum-a', '16',
   '--validators-b', keysOf(groups.b).join(','), '--quorum-b', '16', '--broadcast',
