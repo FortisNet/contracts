@@ -13,7 +13,8 @@ artifacts/          The compiled applications. Deployment uses exactly these fil
 src/xfn.mjs         The client: calls and receipts for wallets, relayers and validators
 deploy/             Deployment scripts: the deployer's account, the deployment, the check of the published metadata,
                     and `verify.mjs`, which checks the deployed token without a key
-metadata/           The asset's ARC-3 file and logo, for token.fortisnet.io
+metadata/           The asset's ARC-3 file and logo, for token.fortisnet.io. The mainnet file and the logo never change
+AGENTS.md           For coding agents: what is permanent on mainnet, with a skill under .agents/
 integration/        The whole system on a real node in Docker
 ```
 
@@ -49,8 +50,14 @@ XFN is live on Algorand since 31 December 2026, deployed from the release
 | Transactions | controller [`IVZ4JXTV…`](https://lora.algokit.io/mainnet/transaction/IVZ4JXTVIN7WA232AD46V5LNFZRFJJFCBW344BA52BYKPKUSBM4Q), asset [`ATXGSW3R…`](https://lora.algokit.io/mainnet/transaction/ATXGSW3R7AC3ZZQZEWVERN7WHRPP7YVVGKH7UH7XF4J65HG6HHUA), genesis mint [`YGIG46UM…`](https://lora.algokit.io/mainnet/transaction/YGIG46UM6XM6OKZMHEVQUKBLN64Y2BQKTFTP3US77FZYF34JPLPQ) |
 
 `deploy/deployments.json` holds the record, and `node deploy/verify.mjs mainnet` checks all of it against the network
-without a key. The metadata file and `metadata/xfn.png` are what the asset holds the hashes of: neither they nor what
-token.fortisnet.io serves at `/algorand` and `/assets/xfn-token.png` may ever change.
+without a key.
+
+> **Never change the metadata or the logo.** From now on `https://token.fortisnet.io/algorand` and
+> `https://token.fortisnet.io/assets/xfn-token.png` must never change, move or stop being served: the asset holds the
+> hash of the first, and the first holds the hash of the second, for good. That means `metadata/algorand.mainnet.json`
+> and `metadata/xfn.png` here, and `algorand` and `assets/xfn-token.png` in the `token-page` repository. One changed
+> byte makes every wallet's integrity check fail, and nothing on chain can be updated to match. A new logo gets a new
+> file name. `node deploy/metadata.mjs --app 3829835563 --live` checks what the website serves.
 
 ## Differences from the EVM token
 

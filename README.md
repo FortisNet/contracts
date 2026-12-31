@@ -56,6 +56,10 @@ network gave it.
 No bridge is appointed on any network yet, so supply can change nowhere. The tokens on Hedera, Solana, Stellar and
 the XRP Ledger are not on their main networks.
 
+The asset on Algorand holds the hashes of its metadata and logo for good. So `https://token.fortisnet.io/algorand` and
+`https://token.fortisnet.io/assets/xfn-token.png` must never change, move or stop being served. See
+[token/algorand](token/algorand/README.md#on-the-main-network).
+
 ## Build and test
 
 Install [Foundry](https://getfoundry.sh/) and run any of these commands from the
