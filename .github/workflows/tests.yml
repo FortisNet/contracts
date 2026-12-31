@@ -259,6 +259,9 @@ jobs:
       # Deployment uses the committed files, so they have to be what this source compiles to.
       - name: Check the compiled contracts
         run: puyapy xfn -Werror --out-dir ../artifacts --no-output-source-map --no-output-teal && git diff --exit-code artifacts
+      # The application that the test appoints as a bridge, to send what the real one never would.
+      - name: Check the compiled test application
+        run: puyapy integration/probe -Werror --out-dir . --no-output-source-map --no-output-teal && git diff --exit-code integration/probe
       - run: npm ci --ignore-scripts
       - run: npm ci --ignore-scripts
         working-directory: token/protocol
