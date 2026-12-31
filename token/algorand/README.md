@@ -59,6 +59,25 @@ without a key.
 > byte makes every wallet's integrity check fail, and nothing on chain can be updated to match. A new logo gets a new
 > file name. `node deploy/metadata.mjs --app 3829835563 --live` checks what the website serves.
 
+### Liquidity
+
+XFN trades against ALGO on [Tinyman](https://tinyman.org), the largest exchange on Algorand, since 31 December 2026.
+
+| | |
+| --- | --- |
+| Pool | [XFN / ALGO on Tinyman](https://app.tinyman.org/pool/ZH44KQUOL2GVMUDHTB6XYUZHURK5RYBYU26WYTKTP3O4FNCC7N3RBRI7PQ), version 2 |
+| Pool account | `ZH44KQUOL2GVMUDHTB6XYUZHURK5RYBYU26WYTKTP3O4FNCC7N3RBRI7PQ` |
+| Pair | XFN, asset `3829837260`, and ALGO |
+| Pool token | asset [`3829866622`](https://lora.algokit.io/mainnet/asset/3829866622), `TinymanPool2.0 XFN-ALGO` |
+| Fee | 0.3% of each trade |
+
+The pool belongs to Tinyman's contracts, not to the ones in this folder: the controller has no part in it and cannot
+stop, change or drain it. Anyone can trade in it or add to it, at the price the pool has at that moment, and whoever
+adds receives pool tokens that withdraw their share. What it holds and its price change with every trade, so they are
+not written here; the pool's page or its account on the network show them. XFN in the pool counts as circulating.
+
+Before trading, check the asset ID. A token's name and unit can be copied on Algorand; `3829837260` cannot.
+
 ## Differences from the EVM token
 
 The governance rules follow the EVM token: one genesis mint, two-day proposals with a seven-day window, a limit for each
