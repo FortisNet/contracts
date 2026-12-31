@@ -61,7 +61,7 @@ const account = async (name) => {
   keys.set(a, pair);
   return a;
 };
-const [deployer, admin, alice, relayer, bob] = await Promise.all(['deployer', 'admin', 'alice', 'relayer', 'bob'].map(account));
+const [deployer, admin, alice, relayer, bob, nobody] = await Promise.all(['deployer', 'admin', 'alice', 'relayer', 'bob', 'nobody'].map(account));
 
 async function send(...instructions) {
   const signers = [...new Set(instructions.flatMap((i) => i.accounts.filter((a) => a.role >= 2).map((a) => a.address)))];
@@ -110,7 +110,8 @@ const interrupted = (change) => {
   Object.assign(all.local.token, change);
   fs.writeFileSync(records, JSON.stringify(all));
 };
-interrupted({ mint: alice.replace(/^./, (c) => (c === '2' ? '3' : '2')), sentUntil: '999999999' });
+// The address of a key that holds nothing: an address with a letter changed is not always one of 32 bytes.
+interrupted({ mint: nobody, sentUntil: '999999999' });
 const early = await deploy('token', 'local', '--admin', admin, '--broadcast');
 check('an interrupted run never leads to a second token', !early.ok && early.output.includes('may still create'), early.ok ? '' : early.output.trim());
 interrupted({ sentUntil: '999999999' });

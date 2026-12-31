@@ -35,6 +35,23 @@ integration/               The whole system on a real Cardano node
 | Upgradeable | No. The policy and the metadata can never change |
 | Bridge fee | 0 by default, at most 2%, taken from bridge mints |
 
+## On the main network
+
+XFN was created on Cardano's main network on 31 December 2026.
+
+| | |
+| --- | --- |
+| Policy ID | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464` |
+| Asset | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464.0014df1058464e` |
+| Fingerprint | `asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393` |
+| Created in | `c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92` |
+| Script published in | `9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404` |
+| Genesis supply | 10,000,000 XFN, to the administrator |
+
+The policy ID begins and ends like the token's address on EVM chains, `0xd608f...bc464`; `deploy/vanity.mjs` found the
+nonce for that. No bridge is appointed yet, so nothing more can be minted. `deploy/deployments.json` holds the record.
+The controller of this token is the code as it was then and can never change.
+
 ## Differences from the EVM token
 
 The governance rules are the same: one genesis mint, two-day proposals with a seven-day window, a limit for each mint,
@@ -111,10 +128,21 @@ The live test uses scripts whose proposals wait 5 seconds instead of two days, a
 
 ## Deploy
 
-The deployer's key pays about 200 ada, most of which stays with the scripts, and has no rights afterwards.
+`node deploy/wallet.mjs` makes the wallet that deploys: it writes 24 new seed words and the private key they give
+into `deploy/.env`, which is not part of the repository, and shows the wallet's address. A wallet such as Eternl
+restores it from the words. If there is a `deploy/.env` already, nothing is written; `--show` shows its address. Send ada there: about 100 for the token and 100 for the
+bridge, most of which stays with the scripts. Each plan says how much is needed and how much the wallet holds, and
+nothing is sent from a wallet that holds too little. Unless `--admin` names another address, this wallet is also the
+administrator and gets the genesis supply. Keep a copy of `deploy/.env` somewhere safe, and hand the administration of a
+token on the main network over to a multisig.
+
+A deployer with a key of its own, in a file outside the repository, is named with `--key-file`, and its
+administrator with `--admin`:
 
 ```sh
 export BLOCKFROST_PROJECT_ID=...         # or OGMIOS_URL and KUPO_URL of your own node
+node deploy/wallet.mjs                   # once: makes deploy/.env and shows the address to send ada to
+node deploy/deploy.mjs token testnet     # the wallet of deploy/.env deploys and administers
 node deploy/deploy.mjs token testnet --admin addr_test1... --key-file ~/deployer.sk
 node deploy/deploy.mjs bridge testnet --admin addr_test1... --key-file ~/deployer.sk --remote-chain 11155111 \
   --validators-a 02...,03...,02... --quorum-a 2 --validators-b 02...,03...,02... --quorum-b 2

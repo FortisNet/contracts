@@ -1,0 +1,20 @@
+{
+  "mainnet": {
+    "chainId": "4294969111",
+    "controller": {
+      "seed": {
+        "txHash": "acada99e965932ec950ce2555d3cbb7a72484fb2316fe7ff46382d68f4491e00",
+        "outputIndex": 0
+      },
+      "hash": "d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464",
+      "nonce": "0000000cfc45a138",
+      "reference": {
+        "txHash": "9db7038e99a7328581305388e35ace16cf86f7c8a40404216d4232074a26b404",
+        "outputIndex": 0
+      },
+      "admin": "addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p",
+      "genesisSupply": "10000000000000",
+      "checkedAt": "2026-12-31T08:52:14.110Z"
+    }
+  }
+}

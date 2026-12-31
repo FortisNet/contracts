@@ -11,8 +11,13 @@
 // `token` and `bridge` show the plan and send nothing unless given --broadcast. With it, each step looks at the ledger
 // first and is skipped if it is done, so a run that was interrupted is finished by running it again.
 //
-// The deployer only pays: it needs about 200 ada and has no rights afterwards. --key-file holds its private key
-// (ed25519_sk1... or ed25519e_sk1...), readable by you alone and outside the repository.
+// The deployer pays: about 100 ada for the token and 100 for the bridge, most of which stays with the scripts. Each
+// plan says how much is needed and how much the wallet holds, and nothing is sent from a wallet that holds too little.
+//
+// The deployer's wallet comes from .env next to this script, which `node deploy/wallet.mjs` makes with seed words
+// that a wallet such as Eternl restores, or from --key-file: a file with a private key (ed25519_sk1... or
+// ed25519e_sk1...), readable by you alone and outside the repository. Without --admin, the wallet of .env is also the
+// administrator; hand that over to a multisig afterwards.
 //
 // `publish` looks whether the scripts are still published where the records say, and publishes again what is not.
 // Anyone can do it; it costs the ada that stays with each script.
@@ -25,19 +30,26 @@
 // With --expired, a `cancel` clears away a proposal of the controller whose seven days are over, which anyone may do.
 //
 // Reads the network through Blockfrost, with BLOCKFROST_PROJECT_ID in the environment, or through your own node with
-// OGMIOS_URL and KUPO_URL.
+// OGMIOS_URL and KUPO_URL, or with --koios through the public Koios service, which needs no account.
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { Blockfrost, Kupmios, Lucid, getAddressDetails, validatorToScriptHash } from '@lucid-evolution/lucid';
+import { Blockfrost, Koios, Kupmios, Lucid, getAddressDetails, validatorToScriptHash } from '@lucid-evolution/lucid';
 import { SigningKey } from 'ethers';
 import { CHAIN_IDS } from '../../protocol/protocol.mjs';
 import * as xfn from '../src/xfn.mjs';
+import { ENV_FILE, addressOf, walletIn } from './wallet.mjs';
 
 export const NETWORKS = {
-  mainnet: { chainId: CHAIN_IDS.cardano.mainnet, name: 'Mainnet', blockfrost: 'https://cardano-mainnet.blockfrost.io/api/v0', prefix: 'addr1' },
-  testnet: { chainId: CHAIN_IDS.cardano.testnet, name: 'Preprod', blockfrost: 'https://cardano-preprod.blockfrost.io/api/v0', prefix: 'addr_test1' },
+  mainnet: {
+    chainId: CHAIN_IDS.cardano.mainnet, name: 'Mainnet', blockfrost: 'https://cardano-mainnet.blockfrost.io/api/v0', koios: 'https://api.koios.rest/api/v1',
+    prefix: 'addr1',
+  },
+  testnet: {
+    chainId: CHAIN_IDS.cardano.testnet, name: 'Preprod', blockfrost: 'https://cardano-preprod.blockfrost.io/api/v0', koios: 'https://preprod.koios.rest/api/v1',
+    prefix: 'addr_test1',
+  },
   // For ../integration.
   local: { chainId: CHAIN_IDS.cardano.testnet, name: 'Custom', prefix: 'addr_test1' },
 };
@@ -57,6 +69,7 @@ const OPTIONS = {
   seed: { type: 'string' }, nonce: { type: 'string', default: '' },
   records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
   broadcast: { type: 'boolean', default: false }, help: { type: 'boolean', default: false }, expired: { type: 'boolean', default: false },
+  koios: { type: 'boolean', default: false },
 };
 
 function readAddress(value, network, name) {
@@ -86,7 +99,7 @@ export function readValidators(values) {
   return validators;
 }
 
-export function readOptions(argv) {
+export function readOptions(argv, env = process.env) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: OPTIONS });
   if (values.help) return { help: true };
   const [command, networkName, ...rest] = positionals;
@@ -94,13 +107,18 @@ export function readOptions(argv) {
     refuse('Usage: deploy.mjs <token|bridge|change|publish|registry> <testnet|mainnet> [options]; --help tells more');
   }
   const network = NETWORKS[networkName];
-  const options = { ...values, command, networkName, network };
+  // The wallet of .env, unless a key file is named. Its address is where it pays from and, by default, the administrator.
+  const envWallet = values['key-file'] ? undefined : walletIn(env);
+  let wallet;
+  try { wallet = envWallet && addressOf(envWallet, network.name); } catch (error) { refuse(error.message); }
+  const hasKey = Boolean(values['key-file'] || envWallet);
+  const options = { ...values, command, networkName, network, envWallet };
   if (networkName !== 'local' && (process.env.XFN_TEST_BLUEPRINT || process.env.XFN_TEST_DELAY)) refuse('The test scripts are for the local network only');
   if (command === 'change') {
     const [target, change, ...more] = rest;
     if (!['controller', 'bridge'].includes(target) || !change || more.length) refuse('Usage: deploy.mjs change <network> <controller|bridge> <change as JSON>');
-    if (!values['key-file']) readAddress(values.from, network, '--from');
-    if (values.broadcast && !values['key-file']) refuse('--broadcast needs --key-file');
+    if (!hasKey) readAddress(values.from, network, '--from');
+    if (values.broadcast && !hasKey) refuse('--broadcast needs a key: --key-file, or the wallet that deploy/wallet.mjs makes');
     const signer = values.signer && readAddress(values.signer, network, '--signer');
     let parsed;
     try { parsed = JSON.parse(change); } catch { refuse('The change is not valid JSON'); }
@@ -109,9 +127,10 @@ export function readOptions(argv) {
   }
   if (rest.length) refuse(`Unexpected: ${rest.join(' ')}`);
   if (command === 'registry') return options;
-  if (!values['key-file']) refuse('--key-file is required: the private key that pays for the deployment');
+  if (!hasKey) refuse('A key is required to pay for the deployment: make a wallet with deploy/wallet.mjs, or name a --key-file');
   if (command === 'publish') return options;
-  options.adminCredential = readAddress(values.admin, network, '--admin');
+  options.admin = values.admin ?? wallet;
+  options.adminCredential = readAddress(options.admin, network, '--admin');
   if (command === 'token') {
     // Both come from deploy/vanity.mjs, which looks for a nonce that gives the policy an ID of a wanted form.
     if (values.seed !== undefined && !/^[0-9a-f]{64}#\d+$/.test(values.seed)) refuse('--seed is an output of the deployer: <transaction>#<index>');
@@ -138,10 +157,12 @@ function readKey(options) {
 
 // ---------------------------------------------------------------- network
 
-export async function connect({ networkName, network, slotConfig }) {
+export async function connect({ networkName, network, slotConfig, koios }) {
   const { BLOCKFROST_PROJECT_ID: project, OGMIOS_URL: ogmios, KUPO_URL: kupo } = process.env;
   if (ogmios && kupo) return Lucid(new Kupmios(kupo, ogmios), network.name, slotConfig && { slotConfig });
-  if (!project || !network.blockfrost) refuse('Set BLOCKFROST_PROJECT_ID, or OGMIOS_URL and KUPO_URL');
+  // A public service that needs no account. It sees the addresses asked about and the transactions sent through it.
+  if (koios && network.koios) return Lucid(new Koios(network.koios), network.name);
+  if (!project || !network.blockfrost) refuse('Set BLOCKFROST_PROJECT_ID, or OGMIOS_URL and KUPO_URL, or add --koios for the public Koios service');
   if (!project.startsWith(network.name.toLowerCase())) refuse(`This Blockfrost project is not for ${networkName}`);
   return Lucid(new Blockfrost(network.blockfrost, project), network.name);
 }
@@ -152,8 +173,26 @@ export async function send(lucid, building, ...otherKeys) {
   for (const key of otherKeys) signing = signing.sign.withPrivateKey(key);
   const signed = await signing.complete();
   const hash = await signed.submit();
-  if (!await lucid.awaitTx(hash, 1_000)) refuse(`${hash} did not reach the ledger. Run this again`);
+  // A service may fail to describe a transaction that is on the ledger. Its change, back in the wallet, shows it too.
+  const reached = await lucid.awaitTx(hash, 1_000).catch(() => isSpendable(lucid, hash));
+  if (!reached) refuse(`${hash} did not reach the ledger. Run this again`);
   return hash;
+}
+
+/** Whether the wallet holds an output of a transaction, looked for over three minutes. */
+async function isSpendable(lucid, hash) {
+  for (let i = 0; i < 60; i++) {
+    const own = await lucid.wallet().getUtxos().catch(() => []);
+    if (own.some(({ txHash }) => txHash === hash)) return true;
+    await new Promise((resolve) => { setTimeout(resolve, 3000); });
+  }
+  return false;
+}
+
+/** An output at an address, looked for there first: asking a service for the transaction that made it fails for some. */
+async function outputAt(lucid, address, reference) {
+  const is = ({ txHash, outputIndex }) => txHash === reference.txHash && outputIndex === reference.outputIndex;
+  return (await lucid.utxosAt(address).catch(() => [])).find(is) ?? (await lucid.utxosByOutRef([reference]).catch(() => []))[0];
 }
 
 const readRecords = (options) => (fs.existsSync(options.records) ? JSON.parse(fs.readFileSync(options.records, 'utf8')) : {});
@@ -183,7 +222,7 @@ export async function load(lucid, entry) {
   // Transactions refer to the published scripts. One that is gone has to be published again before anything else.
   const published = async (recorded, script, name) => {
     if (!recorded?.reference) return undefined;
-    const [reference] = await lucid.utxosByOutRef([recorded.reference]);
+    const reference = await outputAt(lucid, controller.address, recorded.reference);
     if (!isScript(reference, script)) refuse(`The ${name} is no longer published where the records say. Run: deploy.mjs publish <network> --key-file ...`);
     return reference;
   };
@@ -234,20 +273,21 @@ async function create(options, lucid, name, { scriptFor, build, extra }) {
   if (script.hash !== entry.hash) refuse(`The recorded ${name} was made from other code or other options`);
   const read = () => (name === 'controller' ? xfn.controllerState : xfn.bridgeState)(lucid, script).catch(() => null);
   if (!await read()) {
-    const [seed] = await lucid.utxosByOutRef([entry.seed]);
+    // Looked for among the wallet's own outputs: asking a service for the transaction that made it fails for some.
+    const seed = (await lucid.wallet().getUtxos()).find(({ txHash, outputIndex }) => txHash === entry.seed.txHash && outputIndex === entry.seed.outputIndex);
     if (!seed) refuse(`The output that ${name} was to be made from is already spent. Remove its entry from ${options.records} to start over`);
     step(`create ${name}`, await send(lucid, build(script, seed)));
   }
   const recorded = readRecords(options)[options.networkName].controller;
   const controller = name === 'controller' ? script : xfn.controllerScript(lucid, recorded.seed, recorded.nonce);
   entry = await publish(options, lucid, name, entry, controller, script, step);
-  const [reference] = await lucid.utxosByOutRef([entry.reference]);
+  const reference = await outputAt(lucid, controller.address, entry.reference);
   return { script, ...await read(), isPublished: isScript(reference, script) };
 }
 
 /** Publishes a script unless it is published where its record says, and records where it is. */
 async function publish(options, lucid, name, entry, controller, script, step) {
-  const [reference] = entry.reference ? await lucid.utxosByOutRef([entry.reference]) : [];
+  const reference = entry.reference && await outputAt(lucid, controller.address, entry.reference);
   if (isScript(reference, script)) return entry;
   const hash = await send(lucid, xfn.publishScript(lucid, controller, script));
   step(`publish ${name}`, hash);
@@ -303,6 +343,36 @@ a key of your own, kept for later changes. With token-metadata-creator (github.c
 Then one pull request to github.com/cardano-foundation/cardano-token-registry that adds mappings/${entry.subject}.json in a single commit.`);
 }
 
+// ---------------------------------------------------------------- the deployer's ada
+
+const inAda = (lovelace) => `${(Number(lovelace) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 1 })} ada`;
+const perByte = (lucid) => lucid.config().protocolParameters?.coinsPerUtxoByte ?? 4310n;
+/** What the selected wallet holds in ada alone: outputs with tokens in them are not spent on a deployment. */
+async function adaOf(lucid) {
+  return (await lucid.wallet().getUtxos()).filter(({ assets }) => Object.keys(assets).length === 1).reduce((sum, { assets }) => sum + assets.lovelace, 0n);
+}
+/** The line of a plan that says who pays, what it holds and what is needed. `needed` is 0 for a run that only goes on. */
+async function paidBy(lucid, needed) {
+  const [address, held] = [await lucid.wallet().address(), await adaOf(lucid)];
+  if (needed === 0n) return `${address}, which holds ${inAda(held)}`;
+  return `${address}, which holds ${inAda(held)}; about ${inAda(needed)} are needed${held < needed ? ': NOT ENOUGH' : ''}`;
+}
+/** An output that holds only ada and enough of it to be the seed: the one that is asked for, or the first there is. */
+const isSeed = ({ assets }) => Object.keys(assets).length === 1 && assets.lovelace >= 20_000_000n;
+/** The line of a plan that names the output the policy will be made from, which deploy/vanity.mjs is given too. */
+async function seedOf(lucid, options) {
+  const seeds = (await lucid.wallet().getUtxos()).filter(isSeed).map(({ txHash, outputIndex }) => `${txHash}#${outputIndex}`);
+  if (options.seed) return seeds.includes(options.seed) ? options.seed : `${options.seed}, which is NOT an output of this wallet with 20 ada and no tokens`;
+  return seeds.length ? `${seeds[0]}${seeds.length > 1 ? `, the first of ${seeds.length} that would do` : ''}` : 'NONE: the wallet needs an output with at least 20 ada and no tokens';
+}
+/** Refuses before anything is sent or recorded if the wallet cannot pay for all of it. */
+async function hasEnough(lucid, needed) {
+  const held = await adaOf(lucid);
+  if (held < needed) {
+    refuse(`The deployer holds ${inAda(held)} and needs about ${inAda(needed)}. Send ${inAda(needed - held)} more to ${await lucid.wallet().address()}`);
+  }
+}
+
 const same = (a, b) => json(a) === json(b);
 const sorted = (values) => Object.entries(values ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
 /** The script checks where the metadata is kept, not what it says, and it can never be corrected. */
@@ -322,9 +392,11 @@ async function deployToken(options, lucid) {
     ['administrator', `${options.admin} (${admin.type === 'Key' ? 'controlled by one key' : 'script'})`],
     ['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN, permanent, to the administrator`],
     ...Object.entries(xfn.METADATA).map(([name, value], i) => [i ? '' : 'metadata', `${name}: ${value}${i ? '' : '   (all of it permanent)'}`]),
-    ['paid by', await lucid.wallet().address()],
+    ['paid by', await paidBy(lucid, controller ? 0n : xfn.adaToDeploy('controller', perByte(lucid)))],
+    ...(controller ? [] : [['seed', await seedOf(lucid, options)]]),
   ]);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
+  if (!controller) await hasEnough(lucid, xfn.adaToDeploy('controller', perByte(lucid)));
   await confirm(options, 'This issues XFN on the public network.');
   console.log('');
   const { script, state, utxo, isPublished } = await create(options, lucid, 'controller', {
@@ -366,8 +438,11 @@ async function predecessorOf(lucid, { chainId, controller, previousBridge }, rem
  * the genesis supply. Once it has moved on there is nothing left to look at, and that is not held against it.
  */
 async function wentTo(lucid, state, address, unit, amount) {
-  const [paid] = await lucid.utxosByOutRef([{ txHash: state.txHash, outputIndex: 2 }]);
-  return !paid || (paid.address === address && paid.assets[unit] === amount);
+  const paid = (await lucid.utxosAt(address)).find(({ txHash, outputIndex }) => txHash === state.txHash && outputIndex === 2);
+  if (paid) return paid.assets[unit] === amount;
+  // Not at the administrator's address: it went elsewhere, unless it was there and has moved on since.
+  const [elsewhere] = await lucid.utxosByOutRef([{ txHash: state.txHash, outputIndex: 2 }]).catch(() => []);
+  return !elsewhere;
 }
 
 async function deployBridge(options, lucid) {
@@ -385,9 +460,10 @@ async function deployBridge(options, lucid) {
     ['administrator', options.admin],
     ['validators A', `${validators.quorumA} of ${validators.groupA.join(', ')}`],
     ['validators B', `${validators.quorumB} of ${validators.groupB.join(', ')}`],
-    ['paid by', await lucid.wallet().address()],
+    ['paid by', await paidBy(lucid, bridge ? 0n : xfn.adaToDeploy('bridge', perByte(lucid)))],
   ]);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
+  if (!bridge) await hasEnough(lucid, xfn.adaToDeploy('bridge', perByte(lucid)));
   await confirm(options, 'This creates the bridge on the public network.');
   console.log('');
   const { script, state, isPublished } = await create(options, lucid, 'bridge', {
@@ -439,14 +515,18 @@ export async function main(argv, settings = {}) {
     return console.log(text.slice(0, text.findIndex((line) => !line.startsWith('//'))).map((line) => line.slice(3)).join('\n'));
   }
   if (options.command === 'registry') return registry(options);
-  const key = options['key-file'] && readKey(options);
+  const key = options['key-file'] ? readKey(options) : options.envWallet?.key;
   const lucid = await connect(options);
-  if (key) lucid.selectWallet.fromPrivateKey(key);
+  // Seed words give the address a wallet shows for them, a key alone its own address.
+  if (options.envWallet?.seed) lucid.selectWallet.fromSeed(options.envWallet.seed, { addressType: 'Base', accountIndex: 0 });
+  else if (key) lucid.selectWallet.fromPrivateKey(key);
   else lucid.selectWallet.fromAddress(options.from, await lucid.utxosAt(options.from));
   return { token: deployToken, bridge: deployBridge, change: changeSettings, publish: publishAgain }[options.command](options, lucid);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) {
+  // The wallet that deploy/wallet.mjs made. What the environment already says is not changed by it.
+  if (fs.existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
   main(process.argv.slice(2)).catch((error) => {
     console.error(`\n${error instanceof DeployError ? error.message : error.stack}`);
     process.exitCode = 1;

@@ -430,6 +430,10 @@ For each transfer, by state:
   relayer and keeps a copy: whoever has the order can always finish the transfer.
 - **Cardano:** the recipient in a transfer is a hash of the address, so the relayer needs the full address too.
 - **Simulate each call first.** The error says what to do; see [13](#13-when-something-goes-wrong).
+- **Send with more gas than the estimate.** `burnTransfer` and `mintFromBurn` write the block's time next to what is
+  left of the chain's daily limit, and that write costs nothing when the time has not changed since the last one. An
+  estimate made in that very second is about 2,800 gas short for the next block, and the transaction then runs out
+  of gas. A quarter more than the estimate is plenty.
 
 What the hub's side costs in gas, measured with two signatures from each group. Another signature costs about 6,000 more.
 Each transaction has 21,000 and its data on top.
