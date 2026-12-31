@@ -16,6 +16,10 @@ class Probe(ARC4Contract, avm_version=11):
     def create(self) -> None:
         pass
 
+    @arc4.baremethod(allow_actions=["UpdateApplication"])
+    def update(self) -> None:
+        """Anyone can replace this application's programs: what a controller must notice in its bridge."""
+
     @arc4.abimethod
     def opt_in(self, asset: Asset) -> None:
         itxn.AssetTransfer(
@@ -57,12 +61,15 @@ class Probe(ARC4Contract, avm_version=11):
         asset: Asset,
         receiver: Account,
         amount: UInt64,
+        close_to: Account,
         transfer_id: Bytes32,
         destination_chain_id: UInt64,
     ) -> UInt64:
         supply, _txn = arc4.abi_call(
             Controller.burn_for_bridge,
-            itxn.AssetTransfer(xfer_asset=asset, asset_receiver=receiver, asset_amount=amount, fee=0),
+            itxn.AssetTransfer(
+                xfer_asset=asset, asset_receiver=receiver, asset_amount=amount, asset_close_to=close_to, fee=0
+            ),
             transfer_id,
             destination_chain_id,
             app_id=controller,
