@@ -1,4 +1,11 @@
-"""Controls XFN on Algorand.
+"""FortisNet Token (XFN) is a multichain digital token designed
+for the AI agent economy with a 2 billion supply cap.
+
+This application cannot be changed, and nobody can freeze, take or block XFN.
+
+- Website: https://fortisnet.io
+- Contact: support@fortisnet.io
+- Security contact: security@fortisnet.io
 
 XFN is an Algorand Standard Asset, so every wallet and exchange supports it. This application creates it with the
 whole two billion in its own account, where it does not count as supply: minting sends XFN out, burning takes it back.
