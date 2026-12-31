@@ -326,7 +326,8 @@ export function registry(options) {
     ['the logo is a PNG image', isPng],
     ['the logo is at most 64 KB, which is all the registry takes', isPng && size <= 65_536],
   ]);
-  const quoted = (text) => `"${String(text).replaceAll('"', '\\"')}"`;
+  // The tool reads each text as JSON, so the shell has to hand it the double quotes too.
+  const quoted = (text) => `'${JSON.stringify(String(text)).replaceAll("'", `'\\''`)}'`;
   return console.log(`
 Subject      ${entry.subject}
 Fingerprint  ${entry.fingerprint}
@@ -336,7 +337,7 @@ a key of your own, kept for later changes. With token-metadata-creator (github.c
 
   token-metadata-creator entry --init ${entry.subject}
   token-metadata-creator entry ${entry.subject} --name ${quoted(entry.name)} --description ${quoted(entry.description)}
-  token-metadata-creator entry ${entry.subject} --ticker ${quoted(entry.ticker)} --url ${quoted(entry.url)} --logo ${quoted(logo)} --decimals ${entry.decimals}
+  token-metadata-creator entry ${entry.subject} --ticker ${quoted(entry.ticker)} --url ${quoted(entry.url)} --logo '${logo}' --decimals ${entry.decimals}
   token-metadata-creator entry ${entry.subject} -a owner.skey
   token-metadata-creator entry ${entry.subject} --finalize
 
