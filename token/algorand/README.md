@@ -83,6 +83,14 @@ npm test
 The rules of both applications are tested on the node, by `integration/live.mjs`. The two-day delay is not shortened for it:
 the test moves the node's clock.
 
+Some checks of the controller can only be reached by the appointed bridge, which never sends what they refuse. For
+those the test appoints `integration/probe/probe.py` as the bridge of a second controller: an application that calls the
+controller with whatever it is told to. Its compiled form is committed beside it; after changing it or the controller,
+run `puyapy integration/probe -Werror --out-dir . --no-output-source-map --no-output-teal`. Two lines stay untested: the
+choice of the main network's chain ID, since the test network is never the main one, and the check in
+`activate_bridge_minter` that the bridge is not the administrator, which no order of calls can reach because
+`propose_bridge_minter` and `propose_admin` already refuse it and a handover withdraws every waiting proposal.
+
 ## Deploy
 
 `node deploy/wallet.mjs` makes the account that pays and writes it to `deploy/.env`, which only you can read and which
