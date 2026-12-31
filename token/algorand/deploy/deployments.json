@@ -1,0 +1,18 @@
+{
+  "mainnet": {
+    "chainId": "4294967579",
+    "token": {
+      "controller": "3829835563",
+      "admin": "EQ4NIOXTB2XQANMETGH27RSZBA3ZZEWAL3RAFCXBGCXYJFVN3YOLRHSDIY",
+      "genesis": "10000000",
+      "genesisHash": "wGHE2Pwdvd7S12BL5FaOP20EGYesN73ktiC1qzkkit8=",
+      "controllerTransaction": "IVZ4JXTVIN7WA232AD46V5LNFZRFJJFCBW344BA52BYKPKUSBM4Q",
+      "controllerProgram": "2ce7f46acd760f443cb1fb115326a9b5b9a431336d5b296defd3c72fc6eab22f",
+      "assetTransaction": "ATXGSW3R7AC3ZZQZEWVERN7WHRPP7YVVGKH7UH7XF4J65HG6HHUA",
+      "asset": "3829837260",
+      "metadataHash": "41c0c78840141aab28fdad0955a2861a54cfb279c535e23695af7258a9054a32",
+      "commit": "90b5f7776857b73f198de8b55c9c4466df010509",
+      "genesisTransaction": "YGIG46UM6XM6OKZMHEVQUKBLN64Y2BQKTFTP3US77FZYF34JPLPQ"
+    }
+  }
+}

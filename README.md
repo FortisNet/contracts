@@ -29,8 +29,9 @@ restore encrypted wallet backups and contacts on another device.
 
 ## Live deployments
 
-XFN is live on six networks. On the five EVM networks it has one address; on Cardano it is a native token, known by
-its policy ID, which begins and ends like that address.
+XFN is live on seven networks. On the five EVM networks it has one address; on Cardano it is a native token, known by
+its policy ID, which begins and ends like that address; on Algorand it is a standard asset, known by the number the
+network gave it.
 
 | Network | Chain ID | Token | Explorer | Created in | Minted at creation |
 | --- | --- | --- | --- | --- | --- |
@@ -40,19 +41,20 @@ its policy ID, which begins and ends like that address.
 | Robinhood Chain | 4663 | `0xd608fF4B43348891217Aa03AF054D85f8e1BC464` | [Blockscout](https://robinhoodchain.blockscout.com/token/0xd608fF4B43348891217Aa03AF054D85f8e1BC464) | [`0xe9e7ebd0…`](https://robinhoodchain.blockscout.com/tx/0xe9e7ebd086477b19b935c3c2cdcf2fec39be937bb140f23a9eb2ffc4216b13cb) | 100,000,000 XFN |
 | Avalanche C-Chain | 43114 | `0xd608fF4B43348891217Aa03AF054D85f8e1BC464` | [Snowtrace](https://snowtrace.io/token/0xd608fF4B43348891217Aa03AF054D85f8e1BC464) | [`0xf549c057…`](https://snowtrace.io/tx/0xf549c05723bd868a606f996c1a0ca2b4fe13b85ad44a74ba1003adbb31b78eb7) | 100,000,000 XFN |
 | Cardano | main network | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464` | [Cardanoscan](https://cardanoscan.io/token/asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393) | [`c82d2458…`](https://cardanoscan.io/transaction/c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92) | 10,000,000 XFN |
+| Algorand | main network | asset `3829837260` | [Lora](https://lora.algokit.io/mainnet/asset/3829837260) | [`ATXGSW3R…`](https://lora.algokit.io/mainnet/transaction/ATXGSW3R7AC3ZZQZEWVERN7WHRPP7YVVGKH7UH7XF4J65HG6HHUA) | 10,000,000 XFN |
 
-| | EVM networks | Cardano |
-| --- | --- | --- |
-| Symbol and decimals | XFN, 6 | XFN, 6 |
-| Standard | ERC-20 | Native token with CIP-68 metadata |
-| Asset name | | `0014df1058464e`, fingerprint `asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393` |
-| Largest supply | 2,000,000,000 XFN on each network | 2,000,000,000 XFN |
-| Administrator | `0x297bF464Ff45324D9e9bbDb2e5C59411e5f085bC` | `addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p` |
-| Bridge | none appointed yet | none appointed yet |
-| Full record | [token/evm](token/evm/README.md#mainnet-deployment), [`deployments.json`](token/evm/deploy/deployments.json) | [token/cardano](token/cardano/README.md#on-the-main-network), [`deployments.json`](token/cardano/deploy/deployments.json) |
+| | EVM networks | Cardano | Algorand |
+| --- | --- | --- | --- |
+| Symbol and decimals | XFN, 6 | XFN, 6 | XFN, 6 |
+| Standard | ERC-20 | Native token with CIP-68 metadata | Algorand Standard Asset with ARC-3 metadata and ARC-62 supply |
+| Asset name | | `0014df1058464e`, fingerprint `asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393` | `FortisNet Token`; controller application `3829835563` |
+| Largest supply | 2,000,000,000 XFN on each network | 2,000,000,000 XFN | 2,000,000,000 XFN |
+| Administrator | `0x297bF464Ff45324D9e9bbDb2e5C59411e5f085bC` | `addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p` | `EQ4NIOXTB2XQANMETGH27RSZBA3ZZEWAL3RAFCXBGCXYJFVN3YOLRHSDIY` |
+| Bridge | none appointed yet | none appointed yet | none appointed yet |
+| Full record | [token/evm](token/evm/README.md#mainnet-deployment), [`deployments.json`](token/evm/deploy/deployments.json) | [token/cardano](token/cardano/README.md#on-the-main-network), [`deployments.json`](token/cardano/deploy/deployments.json) | [token/algorand](token/algorand/README.md#on-the-main-network), [`deployments.json`](token/algorand/deploy/deployments.json) |
 
-No bridge is appointed on any network yet, so supply can change nowhere. The tokens on Hedera, Solana, Algorand,
-Stellar and the XRP Ledger are not on their main networks.
+No bridge is appointed on any network yet, so supply can change nowhere. The tokens on Hedera, Solana, Stellar and
+the XRP Ledger are not on their main networks.
 
 ## Build and test
 
