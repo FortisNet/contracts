@@ -37,7 +37,8 @@ integration/               The whole system on a real Cardano node
 
 ## On the main network
 
-XFN was created on Cardano's main network on 31 December 2026.
+XFN was created on Cardano's main network on 31 December 2026. Its source is tagged as the release
+[`xfn-cardano-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-cardano-v1.0.0), which says how to build the scripts again and arrive at the policy ID.
 
 | | |
 | --- | --- |

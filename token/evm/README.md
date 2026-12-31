@@ -624,6 +624,9 @@ FortisNet Token (XFN, 6 decimals) is deployed at the same address on five chains
 - **Build:** commit `d4529ff0`, salt `FNT v1`, init-code hash
   `0x1dc4fae8c53bdb175c3872824d77a227ae38711ed498666e657fdd808182f1a6`; `deploy/deployments.json`
   holds the full record.
+- **Release:** [`xfn-evm-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-evm-v1.0.0) tags this source. Commit `d4529ff0` is from the
+  repository these contracts lived in before; the source at the tag compiles to the same init code,
+  and the release says how to check that.
 
 Only these chains are part of the protocol. The same address on any other chain is not FortisNet
 Token (see the replay note below).

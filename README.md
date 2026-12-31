@@ -51,7 +51,11 @@ network gave it.
 | Largest supply | 2,000,000,000 XFN on each network | 2,000,000,000 XFN | 2,000,000,000 XFN |
 | Administrator | `0x297bF464Ff45324D9e9bbDb2e5C59411e5f085bC` | `addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p` | `EQ4NIOXTB2XQANMETGH27RSZBA3ZZEWAL3RAFCXBGCXYJFVN3YOLRHSDIY` |
 | Bridge | none appointed yet | none appointed yet | none appointed yet |
+| Release | [`xfn-evm-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-evm-v1.0.0) | [`xfn-cardano-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-cardano-v1.0.0) | [`xfn-algorand-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-algorand-v1.0.0) |
 | Full record | [token/evm](token/evm/README.md#mainnet-deployment), [`deployments.json`](token/evm/deploy/deployments.json) | [token/cardano](token/cardano/README.md#on-the-main-network), [`deployments.json`](token/cardano/deploy/deployments.json) | [token/algorand](token/algorand/README.md#on-the-main-network), [`deployments.json`](token/algorand/deploy/deployments.json) |
+
+Each release is a tag on the source of the live token, with what anyone needs to build it again and compare it with
+the network.
 
 No bridge is appointed on any network yet, so supply can change nowhere. The tokens on Hedera, Solana, Stellar and
 the XRP Ledger are not on their main networks.
