@@ -84,6 +84,7 @@ METADATA_TAIL = b"\n    }\n  }\n}\n"
 ADMIN = b"admin"
 BRIDGE_MINTER = b"bridge_minter"
 MAX_BRIDGE_MINT = b"max_bridge_mint"
+BRIDGE_FEE = b"bridge_fee"
 CHAIN = b"chain"
 
 
@@ -91,7 +92,7 @@ class Proposal(Struct, frozen=True):
     """A change that must be announced two days before it takes effect."""
 
     value: Bytes32
-    """An account, or a number in the last 8 bytes."""
+    """An account, or a number in the last 8 bytes. For a bridge, its application ID and before that its version."""
     ready_at: UInt64
     epoch: UInt64
     """Counts handovers. A proposal of an earlier administrator is void."""
@@ -111,7 +112,7 @@ class Minted(Struct, frozen=True):
     fee_amount: UInt64
 
 
-class Controller(ARC4Contract, avm_version=11):
+class Controller(ARC4Contract, avm_version=12):
     def __init__(self) -> None:
         # Account layout of each registered counterpart chain.
         self.chains = BoxMap(UInt64, UInt64, key_prefix=b"c")
@@ -135,8 +136,10 @@ class Controller(ARC4Contract, avm_version=11):
         # Zero once the genesis supply is minted.
         self.pending_genesis = genesis_supply
         self.xfn = Asset(0)
-        # The account of the bridge application.
+        # The account of the bridge application, and the version of its programs when it was appointed.
         self.bridge_minter = Global.zero_address
+        self.bridge_app = Application(0)
+        self.bridge_version = UInt64(0)
         self.max_bridge_mint = UInt64(DEFAULT_MAX_BRIDGE_MINT)
         self.treasury = Global.zero_address
         self.bridge_fee_bps = UInt64(0)
@@ -258,6 +261,8 @@ class Controller(ARC4Contract, avm_version=11):
         assert tokens.xfer_asset == self.xfn, "not XFN"
         assert tokens.asset_receiver == Global.current_application_address, "not sent here"
         assert tokens.asset_amount, "invalid amount"
+        # Closing out would send more than the amount that is recorded here.
+        assert tokens.asset_close_to == Global.zero_address, "invalid tokens"
         assert destination_chain_id in self.chains, "chain not registered"
         arc4.emit(
             "BridgeBurn(byte[32],uint64,uint64)", transfer_id, destination_chain_id, tokens.asset_amount
@@ -274,17 +279,31 @@ class Controller(ARC4Contract, avm_version=11):
 
     @arc4.abimethod
     def propose_bridge_minter(self, bridge: Application) -> None:
-        """Name the application that may mint and burn for the bridge. An account could not be named by mistake."""
+        """Name the application that may mint and burn for the bridge. An account could not be named by mistake.
+
+        The proposal holds the version of the bridge's programs, which the network counts up whenever they change. So
+        what is checked during the two days is what is appointed, and a bridge that changes later is refused.
+        """
         minter = bridge.address
         assert minter != self.admin and minter != self.bridge_minter, "invalid proposal"
         assert bridge != Global.current_application_id, "invalid proposal"
-        self._propose(Bytes(BRIDGE_MINTER), Bytes32(minter.bytes))
+        self._propose(Bytes(BRIDGE_MINTER), Bytes32(op.bzero(16) + op.itob(bridge.version) + op.itob(bridge.id)))
 
     @arc4.abimethod
     def propose_max_bridge_mint(self, limit: UInt64) -> None:
         """Raise the limit for one bridge mint."""
         assert self.max_bridge_mint < limit <= MAX_SUPPLY, "invalid proposal"
         self._propose(Bytes(MAX_BRIDGE_MINT), number(limit))
+
+    @arc4.abimethod
+    def propose_bridge_fee(self, fee_bps: UInt64) -> None:
+        """Raise the fee on bridge mints, in basis points.
+
+        Not at once: a transfer that is on its way could fall below the minimum its sender set, and not be minted.
+        """
+        assert fee_bps <= MAX_FEE_BPS, "fee too high"
+        assert fee_bps > self.bridge_fee_bps, "invalid proposal"
+        self._propose(Bytes(BRIDGE_FEE), number(fee_bps))
 
     @arc4.abimethod
     def propose_chain(self, chain_id: UInt64, chain_type: UInt64) -> None:
@@ -317,23 +336,38 @@ class Controller(ARC4Contract, avm_version=11):
         admin = Account(self._take(Bytes(ADMIN)).bytes)
         assert Txn.sender == admin, "only the new administrator"
         assert admin != self.bridge_minter, "invalid proposal"
-        # The old administrator keeps nothing: not the pause role, nor changes it had announced.
+        # The old administrator keeps nothing: not the pause role, nor changes it had announced. A pauser, fee and
+        # treasury that it appointed stay as they are.
         if self.pauser == self.admin:
             self.pauser = admin
+            arc4.emit("PauserSet(address)", admin)
         self.admin = admin
         self.proposal_epoch += 1
 
     @arc4.abimethod
     def activate_bridge_minter(self) -> None:
         """By anyone."""
-        minter = Account(self._take(Bytes(BRIDGE_MINTER)).bytes)
-        assert minter != self.admin, "invalid proposal"
-        self.bridge_minter = minter
+        proposed = self._take(Bytes(BRIDGE_MINTER)).bytes
+        bridge = Application(op.extract_uint64(proposed, 24))
+        version = op.extract_uint64(proposed, 16)
+        assert bridge.version == version, "bridge was changed"
+        self.bridge_minter = bridge.address
+        self.bridge_app = bridge
+        self.bridge_version = version
 
     @arc4.abimethod
     def activate_max_bridge_mint(self) -> None:
         """By anyone."""
         self.max_bridge_mint = op.extract_uint64(self._take(Bytes(MAX_BRIDGE_MINT)).bytes, 24)
+
+    @arc4.abimethod
+    def activate_bridge_fee(self) -> None:
+        """By anyone. The treasury is set first, with `set_bridge_fee`."""
+        fee_bps = op.extract_uint64(self._take(Bytes(BRIDGE_FEE)).bytes, 24)
+        assert self.treasury != Global.zero_address, "treasury required"
+        assert self.treasury.is_opted_in(self.xfn), "treasury has not opted in"
+        self.bridge_fee_bps = fee_bps
+        arc4.emit("BridgeFeeSet(uint64,address)", fee_bps, self.treasury)
 
     @arc4.abimethod
     def activate_chain(self, chain_id: UInt64) -> None:
@@ -357,15 +391,20 @@ class Controller(ARC4Contract, avm_version=11):
         self._withdraw(Bytes(BRIDGE_MINTER))
         arc4.emit("BridgeMinterCleared(address)", self.bridge_minter)
         self.bridge_minter = Global.zero_address
+        self.bridge_app = Application(0)
+        self.bridge_version = UInt64(0)
 
     @arc4.abimethod
     def set_bridge_fee(self, fee_bps: UInt64, treasury: Account) -> None:
-        """Set the fee on bridge mints, in basis points, and who receives it.
+        """Lower the fee on bridge mints, in basis points, or change who receives it. At once.
 
-        The treasury must stay opted in to XFN while the fee is not zero, or bridge mints fail until this is called again.
+        Raising the fee takes a proposal, and one that is waiting is withdrawn when the fee is lowered. The treasury
+        must stay opted in to XFN while the fee is not zero, or bridge mints fail until this is called again.
         """
         self._require_admin()
-        assert fee_bps <= MAX_FEE_BPS, "fee too high"
+        assert fee_bps <= self.bridge_fee_bps, "fee increase needs a proposal"
+        if fee_bps < self.bridge_fee_bps:
+            self._withdraw(Bytes(BRIDGE_FEE))
         assert not fee_bps or treasury != Global.zero_address, "treasury required"
         assert treasury != Global.current_application_address, "invalid recipient"
         assert not fee_bps or treasury.is_opted_in(self.xfn), "treasury has not opted in"
@@ -398,8 +437,14 @@ class Controller(ARC4Contract, avm_version=11):
 
     @arc4.abimethod(readonly=True)
     def arc62_get_circulating_supply(self, asset_id: UInt64) -> UInt64:
-        """XFN outside this application, as ARC-62 asks. Explorers and wallets would otherwise show the full total."""
-        assert asset_id == self.xfn.id, "not XFN"
+        """XFN outside this application, as ARC-62 asks. Explorers and wallets would otherwise show the full total.
+
+        Nothing circulates of an asset that does not exist. For any other asset this application has no answer.
+        """
+        if asset_id != self.xfn.id:
+            _total, exists = op.AssetParamsGet.asset_total(asset_id)
+            assert not exists, "not XFN"
+            return UInt64(0)
         return self._supply()
 
     @arc4.abimethod(readonly=True)
@@ -433,8 +478,9 @@ class Controller(ARC4Contract, avm_version=11):
 
     @subroutine
     def _propose(self, name: Bytes, value: Bytes32) -> None:
-        """Replaces a waiting proposal of the same name."""
+        """Replaces a waiting proposal of the same name, which is reported as withdrawn."""
         self._require_admin()
+        self._withdraw(name)
         proposal = Proposal(value, Global.latest_timestamp + CONFIG_DELAY, self.proposal_epoch)
         self.proposals[name] = proposal
         arc4.emit("Proposed(byte[],byte[32],uint64)", arc4.DynamicBytes(name), value, proposal.ready_at)
@@ -467,6 +513,8 @@ class Controller(ARC4Contract, avm_version=11):
     def _require_minter(self) -> None:
         # Never true while no bridge is appointed: nobody can sign for the zero address.
         assert Txn.sender == self.bridge_minter, "only the bridge"
+        # The bridge that was checked and appointed, not one whose programs were replaced since.
+        assert self.bridge_app.version == self.bridge_version, "bridge was changed"
 
 
 @subroutine
