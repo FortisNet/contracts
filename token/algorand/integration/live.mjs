@@ -87,6 +87,15 @@ const deploy = async (...args) => {
     return { ok: true, output: stdout };
   } catch (error) { return { ok: false, output: `${error.stdout}${error.stderr}` }; }
 };
+/** The check that anyone can run: it is given the records and the node, and no key. */
+const verify = async (file = records) => {
+  try {
+    const { stdout } = await promisify(child.execFile)(process.execPath, [path.resolve(import.meta.dirname, '../deploy/verify.mjs'), 'local', '--records', file], {
+      env: { PATH: process.env.PATH, ALGOD_TOKEN: token },
+    });
+    return { ok: true, output: stdout };
+  } catch (error) { return { ok: false, output: `${error.stdout}${error.stderr}` }; }
+};
 const tokenArgs = ['token', 'local', '--admin', address.admin];
 const plan = await deploy(...tokenArgs);
 check('a plan sends nothing', plan.ok && plan.output.includes('Nothing was sent') && !fs.existsSync(records), plan.ok ? '' : plan.output);
@@ -129,6 +138,18 @@ await refused('genesis waits until the administrator has opted in', 'must optin'
 for (const who of ['admin', 'alice', 'treasury']) await xfn.optIn(as(who));
 const finished = await deploy(...tokenArgs, '--broadcast');
 check('running the deployment again mints the genesis supply', finished.ok && await balance(as('admin')) === 10_000_000n * UNIT, finished.ok ? '' : finished.output);
+const deployment = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
+check('the records hold the three transactions and what was deployed', [deployment.controllerTransaction, deployment.assetTransaction, deployment.genesisTransaction].every((id) => /^[A-Z2-7]{52}$/.test(id))
+  && /^[0-9a-f]{64}$/.test(deployment.controllerProgram) && deployment.metadataHash === render(controller).hash && deployment.genesisHash.length === 44);
+const verified = await verify();
+check('anyone can check the token against the repository, without a key', verified.ok && verified.output.includes('Circulating      10000000 XFN') && verified.output.includes('none appointed'), verified.ok ? '' : verified.output);
+{
+  const wrong = JSON.parse(fs.readFileSync(records, 'utf8'));
+  wrong.local.token.admin = address.stranger;
+  fs.writeFileSync(path.join(work, 'wrong.json'), JSON.stringify(wrong));
+  const refusedCheck = await verify(path.join(work, 'wrong.json'));
+  check('and it says so when the token is not what the records describe', !refusedCheck.ok && refusedCheck.output.includes('FAIL the administrator is the intended one'));
+}
 await refused('genesis is minted once', 'genesis already minted', () => run(ctl, 'mint_genesis', 'admin'));
 await refused('XFN is created once', 'already created', () => run(ctl, 'create_token', 'admin'));
 check('only the genesis supply circulates', await supply() === 10_000_000n * UNIT);
@@ -178,6 +199,9 @@ await refused('a proposal waits two days', 'proposal not ready', () => run(ctl, 
 await wait(120);
 await run(ctl, 'activate_chain', 'stranger', REMOTE);
 await run(ctl, 'activate_bridge_minter', 'stranger');
+const withBridge = await verify();
+check('the check knows the appointed bridge', withBridge.ok && withBridge.output.includes('ok   the appointed bridge runs the committed program')
+  && withBridge.output.includes('ok   it is the bridge in the records'), withBridge.ok ? '' : withBridge.output);
 await run(ctl, 'propose_max_bridge_mint', 'admin', 2_000_000n * UNIT);
 await wait(9 * DAY + 60);
 await refused('a proposal expires after nine days', 'proposal expired', () => run(ctl, 'activate_max_bridge_mint', 'admin'));
