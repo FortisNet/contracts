@@ -11,7 +11,8 @@ xfn/bridge.py       Moves XFN between Algorand and one other chain
 xfn/protocol.py     The bridge protocol: hashes, certificates and parties
 artifacts/          The compiled applications. Deployment uses exactly these files
 src/xfn.mjs         The client: calls and receipts for wallets, relayers and validators
-deploy/             Deployment scripts: the deployer's account, the deployment, and the check of the published metadata
+deploy/             Deployment scripts: the deployer's account, the deployment, the check of the published metadata,
+                    and `verify.mjs`, which checks the deployed token without a key
 metadata/           The asset's ARC-3 file and logo, for token.fortisnet.io
 integration/        The whole system on a real node in Docker
 ```
@@ -58,7 +59,7 @@ And these differ because the controller is kept simpler. None of them changes wh
 | A chain needs a known type, and must not be this chain | Also: IDs below 2^32 are EVM chains, and all others are not |
 | The limit for one mint can be set again to what it is | Lowering needs a lower limit |
 | The index of a source burn is 32 bits wide | 64 bits. Certificates carry it as 32 bytes on every chain, so they agree |
-| The bridge fee is set at once | Lowered at once with `set_bridge_fee`; raised with `propose_bridge_fee` and two days' notice, so that a transfer on its way cannot fall below its minimum |
+| The bridge fee is set at once | Lowered at once with `set_bridge_fee`; raised with `propose_bridge_fee` and two days' notice, which gives transfers on their way time to finish at the old fee |
 | The bridge is trusted not to change | The controller notes the version of the bridge's programs when it is proposed, and refuses a bridge whose programs were replaced since. An EVM contract cannot be replaced in that way |
 
 **Opting in.** `register` refuses a transfer whose recipient has not. If the recipient opts out before the mint, the mint
@@ -131,6 +132,13 @@ node deploy/metadata.mjs --app ID --live   # and that file is exactly the one fo
 
 Other networks have no such step: their assets hold the same link, and the hash of a file that is not published.
 
+**Checking it.** `node deploy/verify.mjs mainnet` compares the token on the network with this repository. It reads
+only and needs no key, so anyone can run it, against any node (`ALGOD_SERVER`). It checks the controller's program,
+the asset and that nobody can change it, the administrator, the appointed bridge and, on mainnet, the published
+metadata; and it shows what circulates and how much ALGO the controller has to spare above what it must hold. Its
+facts come from `deploy/deployments.json`, where the deployment also keeps the network's genesis hash, the three
+transactions (controller, asset, genesis mint), the hashes of the program and the metadata, and the commit.
+
 The genesis supply (`--genesis`, default 10,000,000) goes to the administrator. If that is the account of `.env`, one run
 opts it in and mints. Otherwise the administrator opts in to the asset after the first run, and running `token` again mints.
 
@@ -155,6 +163,12 @@ appointed, and one that changes afterwards can neither mint nor burn until it is
 applications. It decides which bridge may mint, and everything it grants takes two days: a bridge, a chain, a higher
 limit, a higher fee, a new administrator. What only takes away works at once: pausing, removing the bridge, lowering
 the limit or the fee. A pauser can pause and withdraw proposals, except a handover, and only the administrator resumes.
+
+**Raising the fee.** The fee is taken when a transfer is minted, not when it set out, and a mint has no deadline. So
+the two days of `propose_bridge_fee` are notice, not a promise: a transfer that is still not minted when the raise is
+activated pays the new fee, and one whose sender asked for a minimum above what is then left is not minted until the
+fee is lowered again. Before `activate_bridge_fee`, have the relayers mint what is registered, and check that nothing
+is left waiting.
 
 **Transfers on their way.** A transfer that is burned on the other chain is minted here later, and cannot be refunded
 there. Until the cause is undone it is not minted while the bridge is paused, removed or replaced without its

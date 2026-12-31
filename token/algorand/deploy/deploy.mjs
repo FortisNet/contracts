@@ -14,6 +14,7 @@
 // It deploys exactly the programs in ../artifacts, which CI compiles again from the source and compares. The deployer
 // only pays: neither contract gives it any power once they are set up. The administrator's key is never needed here.
 import child from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
@@ -28,8 +29,8 @@ import { readWallet } from './wallet.mjs';
 
 const REPOSITORY = path.resolve(import.meta.dirname, '../../..');
 export const NETWORKS = {
-  mainnet: { chainId: CHAIN_IDS.algorand.mainnet, algod: 'https://mainnet-api.4160.nodely.dev', genesis: 'mainnet-v1.0' },
-  testnet: { chainId: CHAIN_IDS.algorand.testnet, algod: 'https://testnet-api.4160.nodely.dev', genesis: 'testnet-v1.0' },
+  mainnet: { chainId: CHAIN_IDS.algorand.mainnet, algod: 'https://mainnet-api.4160.nodely.dev', genesis: 'mainnet-v1.0', genesisHash: 'wGHE2Pwdvd7S12BL5FaOP20EGYesN73ktiC1qzkkit8=' },
+  testnet: { chainId: CHAIN_IDS.algorand.testnet, algod: 'https://testnet-api.4160.nodely.dev', genesis: 'testnet-v1.0', genesisHash: 'SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=' },
   // For ../integration, against a network in Docker.
   local: { chainId: CHAIN_IDS.algorand.testnet, algod: 'http://127.0.0.1:14001' },
 };
@@ -138,10 +139,20 @@ function report(checks) {
 
 // ---------------------------------------------------------------- network
 
+/** A client for the network that was asked for, and no other: a node is known by its name and by its first block. */
+export async function reach(network) {
+  const algorand = AlgorandClient.fromConfig({ algodConfig: { server: process.env.ALGOD_SERVER || network.algod, token: process.env.ALGOD_TOKEN ?? '' } });
+  const { genesisId, genesisHashB64 } = await algorand.client.algod.versionsCheck().do();
+  const genesisHash = Buffer.from(genesisHashB64).toString('base64');
+  if (network.genesis && (genesisId !== network.genesis || genesisHash !== network.genesisHash)) {
+    refuse(`The node is on ${genesisId} (${genesisHash}), not ${network.genesis}`);
+  }
+  return { algorand, genesisHash };
+}
+
 async function connect(options) {
-  const algorand = AlgorandClient.fromConfig({ algodConfig: { server: process.env.ALGOD_SERVER || options.network.algod, token: process.env.ALGOD_TOKEN ?? '' } });
-  const { genesisId } = await algorand.client.algod.versionsCheck().do();
-  if (options.network.genesis && genesisId !== options.network.genesis) refuse(`The node is on ${genesisId}, not ${options.network.genesis}`);
+  const { algorand, genesisHash } = await reach(options.network);
+  options.genesisHash = genesisHash;
   const paying = payer();
   if (!paying) refuse('Make the account that pays with node deploy/wallet.mjs, or set DEPLOYER_MNEMONIC to its 25 words');
   delete process.env.DEPLOYER_MNEMONIC;
@@ -160,21 +171,25 @@ const program = (spec) => {
   return { approvalProgram: Buffer.from(approval, 'base64'), clearStateProgram: Buffer.from(clear, 'base64') };
 };
 
-/** Sends the committed bytes, so no node's compiler is trusted. */
-export async function create(algorand, sender, spec, args) {
+/** Sends the committed bytes, so no node's compiler is trusted. Returns the application's ID and its transaction. */
+async function createApplication(algorand, sender, spec, args) {
   const { methods, state } = JSON.parse(spec);
   const { ints, bytes } = state.schema.global;
   const { approvalProgram, clearStateProgram } = program(spec);
-  const { appId } = await algorand.send.appCreateMethodCall({
+  const { appId, txIds } = await algorand.send.appCreateMethodCall({
     sender, approvalProgram, clearStateProgram, schema: { globalInts: ints, globalByteSlices: bytes, localInts: 0, localByteSlices: 0 },
     extraProgramPages: Math.ceil((approvalProgram.length + clearStateProgram.length) / 2048) - 1,
     method: new algosdk.ABIMethod(methods.find((m) => m.name === 'create')), args, suppressLog: true,
   });
-  return appId;
+  return { appId, txId: txIds.at(-1) };
 }
+export const create = async (...args) => (await createApplication(...args)).appId;
+
+/** The SHA-256 of a compiled approval program, as the records name it. */
+export const programHash = (spec) => crypto.createHash('sha256').update(program(spec).approvalProgram).digest('hex');
 
 /** The deployed program is the committed one, and nobody can replace it: neither contract has code for an update. */
-async function isOurs(algorand, id, spec) {
+export async function isOurs(algorand, id, spec) {
   const { params } = await algorand.client.algod.getApplicationByID(id).do();
   const { approvalProgram, clearStateProgram } = program(spec);
   return approvalProgram.equals(params.approvalProgram) && clearStateProgram.equals(params.clearStateProgram);
@@ -191,6 +206,26 @@ const show = (title, rows) => {
   console.log(title);
   for (const [name, value] of rows) console.log(`  ${name.padEnd(16)} ${value}`);
 };
+
+/** What must be true of the token on the network, whoever asks. Needs no key. */
+export async function tokenChecks(algorand, { controller, asset, admin }) {
+  const xfn = new Xfn(algorand, { controller });
+  const here = xfn.controller.appAddress.toString();
+  const { params } = await algorand.client.algod.getAssetByID(BigInt(asset)).do();
+  const state = await xfn.controller.state.global.getAll();
+  const none = (address) => !address || address === algosdk.ALGORAND_ZERO_ADDRESS_STRING;
+  const checks = [
+    ['the controller runs the committed program', await isOurs(algorand, controller, CONTROLLER)],
+    ['the controller names this asset as XFN', BigInt(state.xfn) === BigInt(asset)],
+    ['XFN has 6 decimals and at most 2,000,000,000 units', params.decimals === 6 && params.total === MAX_SUPPLY * UNIT && params.unitName === 'XFN'],
+    ['the controller created it', params.creator === here],
+    ['nobody can freeze, take or change it', !params.defaultFrozen && [params.manager, params.freeze, params.clawback].every(none)],
+    ['what is not minted is in its reserve address, the controller', params.reserve === here],
+    ['it links to the metadata that names this controller and holds its hash', params.url === ASSET_URL && Buffer.from(params.metadataHash ?? []).toString('hex') === render(controller).hash],
+    ['the administrator is the intended one', state.admin === admin],
+  ];
+  return { checks, state, here };
+}
 
 async function deployToken(options, { algorand, deployer }) {
   const known = recorded(options).token;
@@ -211,8 +246,17 @@ async function deployToken(options, { algorand, deployer }) {
   if (!known) await published();
   if (!known) await requireFunds(algorand, deployer);
   if (!known) await confirm(options, 'This creates XFN with a permanent genesis supply.', 'XFN');
-  const controller = BigInt(known?.controller ?? await create(algorand, deployer, CONTROLLER, [options.admin, options.genesisUnits]));
-  if (!known) record(options, 'token', { controller: String(controller), admin: options.admin, genesis: options.genesis });
+  // Everything the read-only check in verify.mjs compares with the network, and what a later reader needs to find it.
+  const entry = known ?? {};
+  const keep = (more) => record(options, 'token', Object.assign(entry, more));
+  if (!known) {
+    const made = await createApplication(algorand, deployer, CONTROLLER, [options.admin, options.genesisUnits]);
+    keep({
+      controller: String(made.appId), admin: options.admin, genesis: options.genesis, genesisHash: options.genesisHash,
+      controllerTransaction: made.txId, controllerProgram: programHash(CONTROLLER),
+    });
+  }
+  const controller = BigInt(entry.controller);
 
   const xfn = new Xfn(algorand, { controller });
   await fund(algorand, deployer, xfn.controller.appAddress, DEPOSIT.controller);
@@ -222,25 +266,15 @@ async function deployToken(options, { algorand, deployer }) {
     if (Buffer.from(hash).toString('hex') !== metadata.hash) refuse('The controller works out another metadata hash than deploy/metadata.mjs');
     if (options.networkName === 'mainnet') fs.writeFileSync(PUBLISHED, metadata.file);
     await published(controller, `\nPublish ${PUBLISHED} at ${ASSET_URL.replace(/#arc3$/, '')}, then run this again. Controller ${controller} is created.`);
-    await xfn.call(xfn.controller, 'create_token', deployer);
+    const { txIds } = await xfn.call(xfn.controller, 'create_token', deployer);
+    keep({ assetTransaction: txIds.at(-1) });
   }
   const asset = await xfn.asset();
-  record(options, 'token', { controller: String(controller), asset: String(asset), admin: options.admin, genesis: options.genesis, commit: sourceCommit(options) });
+  keep({ asset: String(asset), metadataHash: metadata.hash, commit: sourceCommit(options) });
 
-  const here = xfn.controller.appAddress.toString();
-  const { params } = await algorand.client.algod.getAssetByID(asset).do();
-  const state = await xfn.controller.state.global.getAll();
-  const none = (address) => !address || address === algosdk.ALGORAND_ZERO_ADDRESS_STRING;
   console.log(`\nController ${controller}, asset ${asset}`);
-  report([
-    ['the controller runs the committed program', await isOurs(algorand, controller, CONTROLLER)],
-    ['XFN has 6 decimals and at most 2,000,000,000 units', params.decimals === 6 && params.total === MAX_SUPPLY * UNIT && params.unitName === 'XFN'],
-    ['the controller created it', params.creator === here],
-    ['nobody can freeze, take or change it', !params.defaultFrozen && [params.manager, params.freeze, params.clawback].every(none)],
-    ['what is not minted is in its reserve address, the controller', params.reserve === here],
-    ['it links to the metadata that names this controller and holds its hash', params.url === ASSET_URL && Buffer.from(params.metadataHash ?? []).toString('hex') === metadata.hash],
-    ['the administrator is the intended one', state.admin === options.admin],
-  ]);
+  const { checks, state } = await tokenChecks(algorand, { controller, asset, admin: options.admin });
+  report(checks);
 
   if (BigInt(state.pending_genesis) === 0n) return console.log('\nThe genesis supply is minted. The token is complete.');
   if (BigInt(state.pending_genesis) !== options.genesisUnits) refuse('The controller has another genesis supply than --genesis');
@@ -249,7 +283,8 @@ async function deployToken(options, { algorand, deployer }) {
   if (options.admin === deployer && !await holds()) await xfn.optIn(deployer);
   const optedIn = await holds();
   if (!optedIn) return console.log(`\nNext, the administrator opts in to asset ${asset}. Then run this again to mint the genesis supply.`);
-  await xfn.call(xfn.controller, 'mint_genesis', deployer);
+  const { txIds } = await xfn.call(xfn.controller, 'mint_genesis', deployer);
+  keep({ genesisTransaction: txIds.at(-1) });
   return console.log(`\nMinted ${options.genesis} XFN to the administrator. The token is complete.`);
 }
 
