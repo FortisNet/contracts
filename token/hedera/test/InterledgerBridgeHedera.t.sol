@@ -125,6 +125,7 @@ abstract contract PairFixture is ControllerFixture {
     /// @dev Also moves to the consuming bridge's chain.
     function _cert(Bridge bridge, bytes32 stage, Bridge.Transfer memory t, bytes32 evidence)
         internal
+        virtual
         returns (Bridge.Certificate memory c)
     {
         vm.chainId(uint64(bridge.localChainId()));

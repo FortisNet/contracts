@@ -3,6 +3,8 @@ pragma solidity 0.8.37;
 
 import {Test} from "forge-std/Test.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
+import {IAccessControlDefaultAdminRules} from
+    "@openzeppelin/contracts/access/extensions/IAccessControlDefaultAdminRules.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ChainTypes} from "xfn-evm/ChainTypes.sol";
 import {FortisNetTokenController as Controller} from "../src/FortisNetTokenController.sol";
@@ -782,6 +784,11 @@ contract InterledgerBridgeHederaCombinationsTest is PairFixture {
 /// @dev Transfers in both directions between the Hedera bridge and the EVM bridge, each moved one step at
 ///      a time in whatever order the fuzzer picks, with time passing in between. A transfer whose deadline
 ///      has passed takes the refund path from wherever it stands.
+///
+///      Mixed in is the maintenance of the Hedera side: pausing, the mint limit, the bridge fee, removing
+///      and appointing the bridge again, changing the validators, handing both administrations over, and
+///      the fee treasury or a recipient leaving the token. Before each step the handler works out, from
+///      what the contracts report, whether that step can go through, and the step must do exactly that.
 contract PairHandler is PairFixture {
     struct Flight {
         Bridge.Transfer transfer;
@@ -791,14 +798,45 @@ contract PairHandler is PairFixture {
     }
 
     Flight[] private _flights;
+    address private _pauser = makeAddr("pauser");
+    address private _secondAdmin = makeAddr("second administrator");
     uint256 public total;
     uint256 public completed;
     uint256 public refunded;
+    uint256 public feesCollected;
+    /// @notice Steps that maintenance held back, and steps it let through afterwards.
+    uint256 public heldBack;
 
     constructor() {
         setUp();
         total = token.totalSupply() + ethToken.totalSupply();
+        vm.startPrank(admin);
+        controller.grantRole(pauseRole, _pauser);
+        controller.setTreasury(fees);
+        vm.stopPrank();
+        vm.prank(_secondAdmin);
+        token.associate();
+        // A fee from the start, so that it is collected in every run; `bridgeFee` changes it from there.
+        _setBridgeFee(100);
     }
+
+    /// @dev Signs with whichever keys are the Hedera bridge's validators now: `changeValidators` swaps
+    ///      the two groups.
+    function _cert(Bridge bridge, bytes32 stage, Bridge.Transfer memory t, bytes32 evidence)
+        internal
+        override
+        returns (Bridge.Certificate memory c)
+    {
+        vm.chainId(uint64(bridge.localChainId()));
+        c.epoch = bridge.validatorEpoch();
+        c.validUntil = uint64(vm.getBlockTimestamp() + 1 days);
+        bytes32 digest = bridge.attestationDigest(stage, bridge.computeTransferId(t), evidence, c.epoch, c.validUntil);
+        bool swapped = bridge.validatorGroup(vm.addr(11)) == 2;
+        c.signaturesA = swapped ? _sign(digest, 21, 22) : _sign(digest, 11, 12);
+        c.signaturesB = swapped ? _sign(digest, 11, 12) : _sign(digest, 21, 22);
+    }
+
+    // ---------------------------------------------------------------- transfers
 
     function lock(uint256 amount, bool fromHedera, bool toBob) external {
         Bridge source = fromHedera ? hedera : ethereum;
@@ -808,53 +846,179 @@ contract PairHandler is PairFixture {
         _flights.push(Flight(t, fromHedera, 0));
     }
 
+    /// @dev One step of one transfer, for `step` to call through `this` so that a refusal is caught.
+    function relay(uint256 index, uint8 stage) external {
+        require(msg.sender == address(this), "handler only");
+        Flight storage flight = _flights[index];
+        Bridge.Transfer memory t = flight.transfer;
+        (Bridge source, Bridge destination) = flight.fromHedera ? (hedera, ethereum) : (ethereum, hedera);
+        if (stage == 0) _register(destination, t);
+        else if (stage == 1) _process(source, t);
+        else if (stage == 2) _burn(source, t);
+        else _mintFromBurn(destination, t);
+    }
+
+    /// @dev What Hedera's maintenance does to a step. Ethereum's side is left alone.
+    function _heldBack(Flight storage flight, uint8 stage) private view returns (bool) {
+        Bridge.Transfer memory t = flight.transfer;
+        address recipient = address(uint160(uint256(t.recipient)));
+        bool appointed = controller.getBridgeMinter() == address(hedera);
+        // Registration asks whether the recipient could be paid.
+        if (stage == 0) return !flight.fromHedera && !token.associated(recipient);
+        // A bridge that was removed can no longer burn.
+        if (stage == 2) return flight.fromHedera && !appointed;
+        if (stage != 3 || flight.fromHedera) return false;
+        uint256 fee = t.amount * controller.getBridgeFee() / 10_000;
+        return controller.isBridgePaused() || !appointed || t.amount > controller.getMaxBridgeMintAmount()
+            || !token.associated(recipient) || (fee != 0 && !token.associated(fees));
+    }
+
     function step(uint256 seed) external {
         if (_flights.length == 0) return;
-        Flight storage flight = _flights[seed % _flights.length];
+        uint256 index = seed % _flights.length;
+        Flight storage flight = _flights[index];
         Bridge.Transfer memory t = flight.transfer;
         (Bridge source, Bridge destination) = flight.fromHedera ? (hedera, ethereum) : (ethereum, hedera);
         bytes32 id = source.computeTransferId(t);
         uint256 time = vm.getBlockTimestamp();
         uint8 stage = flight.stage;
 
-        if (stage == 0 || stage == 1) {
-            if (time >= t.refundAfter) {
-                vm.chainId(uint64(source.localChainId()));
-                source.refundDeposit(id);
-                refunded += t.amount;
-                flight.stage = stage == 0 ? 5 : 4;
-            } else if (stage == 0) {
-                _register(destination, t);
-                flight.stage = 1;
-            } else {
-                _process(source, t);
-                flight.stage = 2;
-            }
-        } else if (stage == 2) {
-            if (time >= t.burnBefore) {
-                vm.chainId(uint64(source.localChainId()));
-                source.cancelProcessing(id);
-                refunded += t.amount;
-                flight.stage = 4;
-            } else {
-                _burn(source, t);
-                flight.stage = 3;
-            }
-        } else if (stage == 3) {
-            _mintFromBurn(destination, t);
-            completed += t.amount;
-            flight.stage = 5;
-        } else if (stage == 4 && time >= t.burnBefore) {
+        // Refunds go to the depositor and need nothing from the controller: maintenance never stops them.
+        if (stage <= 1 && time >= t.refundAfter) {
+            vm.chainId(uint64(source.localChainId()));
+            source.refundDeposit(id);
+            refunded += t.amount;
+            flight.stage = stage == 0 ? 5 : 4;
+        } else if (stage == 2 && time >= t.burnBefore) {
+            vm.chainId(uint64(source.localChainId()));
+            source.cancelProcessing(id);
+            refunded += t.amount;
+            flight.stage = 4;
+        } else if (stage == 4) {
+            if (time < t.burnBefore) return;
             Bridge.Receipt memory r = _receipt(t, "refund");
             Bridge.Certificate memory c =
                 _cert(destination, destination.REFUND_FINALIZED(), t, keccak256(abi.encode(r)));
             destination.cancelRegistration(t, r, c);
             flight.stage = 5;
+        } else if (stage <= 3) {
+            bool held = _heldBack(flight, stage);
+            uint256 fee = stage == 3 && !flight.fromHedera ? t.amount * controller.getBridgeFee() / 10_000 : 0;
+            (bool ok,) = address(this).call(abi.encodeCall(this.relay, (index, stage)));
+            assertEq(ok, !held, string.concat("a step at stage ", vm.toString(stage)));
+            if (!ok) {
+                ++heldBack;
+                return;
+            }
+            if (stage == 3) {
+                completed += t.amount;
+                feesCollected += fee;
+            }
+            flight.stage = stage == 3 ? 5 : stage + 1;
         }
     }
 
     function wait(uint256 time) external {
         vm.warp(vm.getBlockTimestamp() + bound(time, 1, 10 minutes));
+    }
+
+    /// @dev Long enough for proposals and handovers to come due, and for some to expire.
+    function waitDays(uint256 time) external {
+        vm.warp(vm.getBlockTimestamp() + bound(time, 1 days, 4 days));
+    }
+
+    // ---------------------------------------------------------------- maintenance of the Hedera side
+
+    function pause(bool on) external {
+        vm.prank(on ? _pauser : controller.defaultAdmin());
+        if (on) controller.pauseBridge();
+        else controller.unpauseBridge();
+    }
+
+    /// @dev Lowered at once, raised by proposal. Within the range of the amounts that are under way.
+    function mintLimit(uint256 limit) external {
+        limit = bound(limit, 1, 2_000 * UNIT);
+        uint256 current = controller.getMaxBridgeMintAmount();
+        if (limit == current) return;
+        vm.prank(controller.defaultAdmin());
+        if (limit < current) controller.setMaxBridgeMintAmount(limit);
+        else controller.proposeMaxBridgeMintAmount(limit);
+    }
+
+    function bridgeFee(uint256 fee) external {
+        fee = bound(fee, 0, 200);
+        uint256 current = controller.getBridgeFee();
+        if (fee == current) return;
+        vm.prank(controller.defaultAdmin());
+        if (fee < current) controller.setBridgeFee(fee);
+        else controller.proposeBridgeFee(fee);
+    }
+
+    function removeOrProposeBridge() external {
+        bool removed = controller.getBridgeMinter() == address(0);
+        vm.prank(controller.defaultAdmin());
+        if (removed) controller.proposeBridgeMinter(address(hedera));
+        else controller.clearBridgeMinter();
+    }
+
+    function changeValidators() external {
+        Bridge.ValidatorConfig memory next;
+        (next.groupB, next.groupA) = hedera.validators();
+        (next.quorumA, next.quorumB) = (2, 2);
+        vm.chainId(HEDERA);
+        vm.prank(hedera.defaultAdmin());
+        hedera.proposeValidators(next);
+    }
+
+    function beginHandover(bool ofTheBridge) external {
+        address current = ofTheBridge ? hedera.defaultAdmin() : controller.defaultAdmin();
+        address next = current == admin ? _secondAdmin : admin;
+        vm.prank(current);
+        if (ofTheBridge) hedera.beginDefaultAdminTransfer(next);
+        else controller.beginDefaultAdminTransfer(next);
+    }
+
+    /// @dev Anything that waits: the four kinds of proposal and the two handovers. Each either takes
+    ///      effect or is refused because it is not there, not ready, or expired.
+    function activate() external {
+        for (uint256 which; which < 6; ++which) {
+            _activate(which);
+        }
+    }
+
+    function _activate(uint256 which) private {
+        vm.chainId(HEDERA);
+        bytes4 result;
+        if (which == 0) result = attempt(address(controller), abi.encodeCall(controller.activateBridgeMinter, ()));
+        if (which == 1) {
+            result = attempt(address(controller), abi.encodeCall(controller.activateMaxBridgeMintAmount, ()));
+        }
+        if (which == 2) result = attempt(address(controller), abi.encodeCall(controller.activateBridgeFee, ()));
+        if (which == 3) result = attempt(address(hedera), abi.encodeCall(hedera.activateValidators, ()));
+        if (which >= 4) {
+            Bridge target = which == 4 ? Bridge(address(controller)) : hedera;
+            (address next,) = target.pendingDefaultAdmin();
+            if (next == address(0)) return;
+            vm.prank(next);
+            result = attempt(address(target), abi.encodeCall(target.acceptDefaultAdminTransfer, ()));
+        }
+        assertTrue(
+            result == OK || result == Controller.ProposalNotReady.selector
+                || result == Controller.ProposalExpired.selector || result == Controller.NoPendingBridgeMinter.selector
+                || result == Controller.NoPendingMaxBridgeMintAmount.selector
+                || result == Controller.NoPendingBridgeFee.selector || result == Bridge.NoPendingValidators.selector
+                || result == IAccessControlDefaultAdminRules.AccessControlEnforcedDefaultAdminDelay.selector,
+            string.concat("activation ", vm.toString(which), " failed with ", vm.toString(result))
+        );
+    }
+
+    /// @dev The fee treasury or a recipient leaves the token, or comes back.
+    function associate(bool treasury, bool on) external {
+        address account = treasury ? fees : bob;
+        if (token.associated(account) == on) return;
+        vm.prank(account);
+        if (on) token.associate();
+        else token.dissociate();
     }
 
     function check() external view {
@@ -870,6 +1034,13 @@ contract PairHandler is PairFixture {
         assertEq(hedera.totalMinted() + ethereum.totalMinted(), completed, "completed");
         assertEq(hedera.totalRefunded() + ethereum.totalRefunded(), refunded, "refunded");
         assertEq(token.balanceOf(address(controller)), 0, "controller holds nothing");
+        // The treasury holds the fees of the mints on Hedera and nothing else, and the fee stays in bounds.
+        assertEq(token.balanceOf(fees), feesCollected, "fees");
+        assertLe(controller.getBridgeFee(), 200, "fee bound");
+        // One administrator each, always one of the two.
+        address a = controller.defaultAdmin();
+        address b = hedera.defaultAdmin();
+        assertTrue((a == admin || a == _secondAdmin) && (b == admin || b == _secondAdmin), "administrators");
     }
 }
 
@@ -878,15 +1049,29 @@ contract PairInvariantTest is Test {
 
     function setUp() public {
         _handler = new PairHandler();
-        bytes4[] memory selectors = new bytes4[](3);
-        selectors[0] = PairHandler.lock.selector;
-        selectors[1] = PairHandler.step.selector;
-        selectors[2] = PairHandler.wait.selector;
+        // Transfers move about three times as often as maintenance happens.
+        bytes4[] memory selectors = new bytes4[](24);
+        for (uint256 i; i < 4; ++i) {
+            selectors[i] = PairHandler.lock.selector;
+            selectors[4 + i] = PairHandler.wait.selector;
+        }
+        for (uint256 i; i < 7; ++i) {
+            selectors[8 + i] = PairHandler.step.selector;
+        }
+        selectors[15] = PairHandler.waitDays.selector;
+        selectors[16] = PairHandler.pause.selector;
+        selectors[17] = PairHandler.mintLimit.selector;
+        selectors[18] = PairHandler.bridgeFee.selector;
+        selectors[19] = PairHandler.removeOrProposeBridge.selector;
+        selectors[20] = PairHandler.changeValidators.selector;
+        selectors[21] = PairHandler.beginHandover.selector;
+        selectors[22] = PairHandler.activate.selector;
+        selectors[23] = PairHandler.associate.selector;
         targetSelector(FuzzSelector({addr: address(_handler), selectors: selectors}));
         targetContract(address(_handler));
     }
 
-    function invariantTransfersInAnyOrderKeepEveryTotal() public view {
+    function invariantTransfersAndMaintenanceInAnyOrderKeepEveryTotal() public view {
         _handler.check();
     }
 }
