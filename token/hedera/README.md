@@ -141,7 +141,7 @@ npm ci --ignore-scripts && forge build
 node --test deploy/*.test.mjs   # the deployment scripts, against Anvil
 ```
 
-The live test shortens `CONFIG_DELAY` to two seconds in a temporary copy, because a real node's clock cannot
+The live test shortens `CONFIG_DELAY` to ten seconds in a temporary copy, because a real node's clock cannot
 be moved. Nothing else is changed. GitHub runs all three on every push and pull request.
 
 ## Deploy

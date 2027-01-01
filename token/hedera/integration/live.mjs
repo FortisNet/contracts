@@ -2,7 +2,8 @@
 //
 // The unit tests use a mock of the Hedera Token Service; this proves the mock's assumptions against
 // the network's own code. A live clock cannot be warped, so it compiles a temporary copy of the
-// source with CONFIG_DELAY shortened to 2 seconds. Nothing else is changed.
+// source with CONFIG_DELAY shortened to 10 seconds. Nothing else is changed. Ten, so that a slow machine still
+// makes its "too early" attempt inside the delay.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,7 +46,7 @@ try {
     if (!text.includes(from)) throw new Error(`Cannot patch ${file}`);
     fs.writeFileSync(file, text.replace(from, to));
   };
-  patch(path.join(copy, 'src/FortisNetTokenController.sol'), 'CONFIG_DELAY = 2 days', 'CONFIG_DELAY = 2 seconds');
+  patch(path.join(copy, 'src/FortisNetTokenController.sol'), 'CONFIG_DELAY = 2 days', 'CONFIG_DELAY = 10 seconds');
   patch(path.join(copy, 'src/BridgeHarness.sol'), '../../src/', './');
   patch(path.join(copy, 'foundry.toml'), '"../evm"', JSON.stringify(fs.realpathSync(path.join(work, 'evm'))));
   execFileSync('forge', ['build', '--silent', 'src'], { cwd: copy, stdio: ['ignore', 'ignore', 'inherit'] });
@@ -254,7 +255,7 @@ r = await call(admin, 'proposeBridgeFee', [200]);
 check('a 2% bridge fee is proposed', r.ok, revertName(r));
 r = await call(bob, 'activateBridgeFee');
 check('and waits out the delay', !r.ok && revertName(r).startsWith('ProposalNotReady'), revertName(r));
-await sleep(4000);
+await sleep(12_000);
 r = await call(bob, 'activateBridgeMinter');
 check('bridge minter appointed', r.ok, revertName(r));
 r = await call(bob, 'activateChain', [SOURCE_CHAIN]);
@@ -346,7 +347,7 @@ const real = await send(alice, null, concat([realBridgeBytecode, realBridgeI.enc
 check('InterledgerBridgeHedera deploys and associates itself', real.ok, `${revertName(real)} gas ${real.gasUsed}`);
 const onBridge = (from, fn, a = [], o) => send(from, real.address, realBridgeI.encodeFunctionData(fn, a), o);
 await call(admin, 'proposeBridgeMinter', [real.address]);
-await sleep(4000);
+await sleep(12_000);
 r = await call(bob, 'activateBridgeMinter');
 check('it is appointed minter', r.ok, revertName(r));
 const party = (address) => zeroPadValue(address, 32);
@@ -383,7 +384,7 @@ bobBefore = await balance(bob.address);
 const refunded = await lock(6, 600);
 check('lock moves the exact amount into the bridge', refunded.result.ok && (await balance(real.address)) === 10n * XFN
   && bobBefore - (await balance(bob.address)) === 10n * XFN, revertName(refunded.result));
-await sleep(8000);
+await sleep(16_000);
 r = await onBridge(alice, 'refundDeposit', [refunded.id]);
 check('refund returns the exact deposit', r.ok && (await balance(bob.address)) === bobBefore, revertName(r));
 const outbound = await lock(300, 600);
@@ -435,7 +436,7 @@ check('it inherits nothing before it is paired', !r.ok && revertName(r).startsWi
 r = await send(admin, heir.address, realBridgeI.encodeFunctionData('setCounterpart', [party(Wallet.createRandom().address), remoteToken]));
 check('it is paired with a new bridge on the other chain', r.ok, revertName(r));
 await call(admin, 'proposeBridgeMinter', [heir.address]);
-await sleep(4000);
+await sleep(12_000);
 r = await call(bob, 'activateBridgeMinter');
 check('it is appointed minter', r.ok, revertName(r));
 r = await onBridge(alice, 'mintFromBurn', [stranded, strandedEvidence, await burnProof(real.address)]);
