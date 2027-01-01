@@ -51,6 +51,8 @@ pub enum Error {
     ProposalExpired = 21,
     NotAuthorizedRole = 22,
     InvalidProposal = 23,
+    /// A higher bridge fee is announced two days ahead with a proposal.
+    FeeRaiseNeedsProposal = 24,
 }
 
 /// A change that must be announced two days before it takes effect.
@@ -65,6 +67,8 @@ pub enum Proposal {
     MaxBridgeMint(u128),
     /// Register a counterpart chain with its account layout. Permanent.
     Chain(u64, u32),
+    /// A higher bridge fee, in basis points. Transfers on their way get two days to finish at the old fee.
+    BridgeFee(u32),
 }
 
 /// One proposal of each kind can wait at a time, and one for each chain.
@@ -75,6 +79,7 @@ pub enum Slot {
     BridgeMinter,
     MaxBridgeMint,
     Chain(u64),
+    BridgeFee,
 }
 
 #[contracttype]
@@ -384,6 +389,18 @@ impl Controller {
                 }
                 Slot::Chain(*id)
             }
+            Proposal::BridgeFee(fee_bps) => {
+                if *fee_bps > MAX_FEE_BPS {
+                    panic_with_error!(&env, Error::FeeTooHigh);
+                }
+                if *fee_bps <= config.bridge_fee_bps {
+                    panic_with_error!(&env, Error::InvalidProposal);
+                }
+                if config.treasury.is_none() {
+                    panic_with_error!(&env, Error::TreasuryRequired);
+                }
+                Slot::BridgeFee
+            }
         };
         let ready_at = env.ledger().timestamp() + CONFIG_DELAY;
         keep(&env, &Key::Pending(slot.clone()), &Pending { proposal: proposal.clone(), ready_at });
@@ -396,9 +413,14 @@ impl Controller {
     }
 
     /// Withdraw a waiting proposal. Administrator or pauser: cancelling only takes away something that was
-    /// never granted.
+    /// never granted. A handover is the administrator's alone to withdraw, or a pauser could keep the
+    /// administration where it is.
     pub fn cancel(env: Env, caller: Address, slot: Slot) {
-        require_admin_or_pauser(&env, &load(&env), &caller);
+        let config = load(&env);
+        require_admin_or_pauser(&env, &config, &caller);
+        if slot == Slot::Admin && caller != config.admin {
+            panic_with_error!(&env, Error::NotAuthorizedRole);
+        }
         take_pending(&env, &slot);
         ProposalCancelled { slot }.publish(&env);
     }
@@ -439,6 +461,13 @@ impl Controller {
             }
             Proposal::MaxBridgeMint(limit) => config.max_bridge_mint = limit,
             Proposal::Chain(id, kind) => keep(&env, &Key::Chain(id), &kind),
+            Proposal::BridgeFee(fee_bps) => {
+                // The treasury may have been taken away since the proposal.
+                if config.treasury.is_none() {
+                    panic_with_error!(&env, Error::TreasuryRequired);
+                }
+                config.bridge_fee_bps = fee_bps;
+            }
         }
         save(&env, &config);
         Activated { slot, proposal }.publish(&env);
@@ -463,12 +492,16 @@ impl Controller {
         });
     }
 
-    /// Set the fee on bridge mints, in basis points, and who receives it. Administrator only. The treasury must
-    /// have a trustline whenever the fee is not zero, or bridge mints fail until this is called again.
+    /// Lower the fee on bridge mints, in basis points, or keep it, and name who receives it. Administrator only.
+    /// A higher fee takes a proposal, `Proposal::BridgeFee`, so that it is known two days ahead. The treasury
+    /// must have a trustline whenever the fee is not zero, or bridge mints fail until this is called again.
     pub fn set_bridge_fee(env: Env, fee_bps: u32, treasury: Option<Address>) {
         change(&env, |config| {
             if fee_bps > MAX_FEE_BPS {
                 panic_with_error!(&env, Error::FeeTooHigh);
+            }
+            if fee_bps > config.bridge_fee_bps {
+                panic_with_error!(&env, Error::FeeRaiseNeedsProposal);
             }
             if fee_bps > 0 && treasury.is_none() {
                 panic_with_error!(&env, Error::TreasuryRequired);

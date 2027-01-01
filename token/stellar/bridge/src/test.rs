@@ -78,6 +78,13 @@ impl World {
     fn now(&self) -> u64 {
         self.env.ledger().timestamp()
     }
+    /// Names the treasury and raises the bridge fee, which takes two days.
+    fn raise_fee(&self, fee_bps: u32, treasury: &Address) {
+        self.controller.set_bridge_fee(&self.controller.config().bridge_fee_bps, &Some(treasury.clone()));
+        self.controller.propose(&ControllerProposal::BridgeFee(fee_bps));
+        self.wait(2 * DAY);
+        self.controller.activate(&ControllerSlot::BridgeFee);
+    }
     fn wait(&self, seconds: u64) {
         self.env.ledger().set_timestamp(self.now() + seconds);
     }
@@ -364,7 +371,7 @@ fn receives_from_the_other_chain() {
     let w = World::new();
     let bob = w.asset.holder(&w.env, 3);
     let treasury = w.asset.holder(&w.env, 4);
-    w.controller.set_bridge_fee(&200, &Some(treasury.clone()));
+    w.raise_fee(200, &treasury);
     w.env.set_auths(&[]);
     let transfer = w.incoming(&bob, 0);
     assert_eq!(w.mint(&transfer, 9, &[1, 2], &[1, 2]), Err(Error::InvalidState));
@@ -451,14 +458,14 @@ fn a_recipient_who_cannot_receive_is_refused_before_the_source_burn() {
 fn registration_refuses_what_the_controller_would_not_mint_now() {
     let w = World::new();
     let (bob, treasury) = (w.asset.holder(&w.env, 3), account(&w.env, 4));
+    w.raise_fee(100, &treasury);
     let transfer = w.incoming(&bob, 0);
+    // While the fee has nowhere to go.
+    assert_eq!(w.register(&transfer), Err(Error::MintingClosed));
     // While mints are paused.
     w.controller.pause(&w.admin);
     assert_eq!(w.register(&transfer), Err(Error::MintingClosed));
     w.controller.unpause();
-    // While the fee has nowhere to go.
-    w.controller.set_bridge_fee(&100, &Some(treasury.clone()));
-    assert_eq!(w.register(&transfer), Err(Error::MintingClosed));
     w.asset.trust(&w.env, &treasury, i64::MAX);
     // More than one mint may carry.
     let mut large = w.incoming(&bob, 1);
@@ -592,6 +599,10 @@ fn governance_is_restricted() {
     w.bridge.propose(&Proposal::Validators(validators(env)));
     assert_eq!(flat(w.bridge.try_cancel(&w.admin, &Slot::Validators)), Err(Error::NotAuthorizedRole));
     w.bridge.cancel(&guardian, &Slot::Validators);
+    // A handover is the administrator's alone to withdraw.
+    w.bridge.propose(&Proposal::Admin(account(env, 7)));
+    assert_eq!(flat(w.bridge.try_cancel(&guardian, &Slot::Admin)), Err(Error::NotAuthorizedRole));
+    w.bridge.cancel(&next, &Slot::Admin);
 
     env.set_auths(&[]);
     let calls: List<bool> = std::vec![
@@ -636,7 +647,7 @@ fn the_old_bridge_cannot_mint_once_replaced() {
 fn the_new_bridge_mints_what_was_burned_for_the_old_one() {
     let w = World::new();
     let (bob, treasury) = (w.asset.holder(&w.env, 3), w.asset.holder(&w.env, 4));
-    w.controller.set_bridge_fee(&200, &Some(treasury.clone()));
+    w.raise_fee(200, &treasury);
     let transfer = w.incoming(&bob, 0);
     let id = w.register(&transfer).unwrap();
     let next = w.replace();

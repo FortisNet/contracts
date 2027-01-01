@@ -52,6 +52,13 @@ impl World {
     fn wait(&self, seconds: u64) {
         self.env.ledger().set_timestamp(self.env.ledger().timestamp() + seconds);
     }
+    /// Names the treasury and raises the bridge fee, which takes two days.
+    fn raise_fee(&self, fee_bps: u32, treasury: &Address) {
+        self.controller.set_bridge_fee(&self.controller.config().bridge_fee_bps, &Some(treasury.clone()));
+        self.controller.propose(&Proposal::BridgeFee(fee_bps));
+        self.wait(2 * DAY);
+        self.controller.activate(&Slot::BridgeFee);
+    }
     /// Balance in protocol units; fails if it is not a whole number of them.
     fn balance(&self, who: &Address) -> u128 {
         let balance = token::TokenClient::new(&self.env, &self.asset.token).balance(who) as u128;
@@ -249,8 +256,9 @@ fn bridge_fee_goes_to_the_treasury() {
     let (w, _) = World::with_bridge();
     let (bob, treasury) = (w.asset.holder(&w.env, 2), w.asset.holder(&w.env, 3));
     assert_eq!(flat(w.controller.try_set_bridge_fee(&201, &Some(treasury.clone()))), Err(Error::FeeTooHigh));
+    w.raise_fee(200, &treasury);
+    // While there is a fee, there is a treasury.
     assert_eq!(flat(w.controller.try_set_bridge_fee(&1, &None)), Err(Error::TreasuryRequired));
-    w.controller.set_bridge_fee(&200, &Some(treasury.clone()));
     assert_eq!(w.mint(1, 1, &bob, 100 * XFN, 99 * XFN), Err(Error::MinimumNotMet));
     assert_eq!(w.mint(1, 1, &bob, 100 * XFN, 98 * XFN), Ok((98 * XFN, 2 * XFN)));
     assert_eq!((w.balance(&bob), w.balance(&treasury)), (98 * XFN, 2 * XFN));
@@ -258,6 +266,54 @@ fn bridge_fee_goes_to_the_treasury() {
     assert_eq!(w.mint(2, 2, &bob, 49, 0), Ok((49, 0)));
     assert_eq!(w.mint(3, 3, &treasury, 100 * XFN, 0), Ok((100 * XFN, 0)));
     assert_eq!(w.controller.supply(), GENESIS + 200 * XFN + 49);
+}
+
+#[test]
+fn a_higher_bridge_fee_is_announced_two_days_ahead() {
+    let (w, _) = World::with_bridge();
+    let (c, bob, treasury) = (&w.controller, w.asset.holder(&w.env, 2), w.asset.holder(&w.env, 3));
+    let proposed = |fee_bps: u32| flat(c.try_propose(&Proposal::BridgeFee(fee_bps)));
+    // Not at once, and not without a treasury to pay.
+    assert_eq!(flat(c.try_set_bridge_fee(&1, &Some(treasury.clone()))), Err(Error::FeeRaiseNeedsProposal));
+    assert_eq!(proposed(100), Err(Error::TreasuryRequired));
+    c.set_bridge_fee(&0, &Some(treasury.clone()));
+    assert_eq!(proposed(201), Err(Error::FeeTooHigh));
+    assert_eq!(proposed(0), Err(Error::InvalidProposal), "a proposal only raises");
+    proposed(100).unwrap();
+    // Until it is activated, transfers are minted at the old fee.
+    w.wait(2 * DAY - 1);
+    assert_eq!(flat(c.try_activate(&Slot::BridgeFee)), Err(Error::ProposalNotReady));
+    assert_eq!(w.mint(1, 1, &bob, 100 * XFN, 100 * XFN), Ok((100 * XFN, 0)));
+    w.wait(1);
+    c.activate(&Slot::BridgeFee);
+    assert_eq!(c.config().bridge_fee_bps, 100);
+    assert_eq!(w.mint(2, 2, &bob, 100 * XFN, 0), Ok((99 * XFN, XFN)));
+    // Lowering, and keeping it while the treasury changes, work at once.
+    assert_eq!(proposed(100), Err(Error::InvalidProposal));
+    c.set_bridge_fee(&100, &Some(bob.clone()));
+    c.set_bridge_fee(&50, &Some(treasury.clone()));
+    assert_eq!(flat(c.try_set_bridge_fee(&51, &Some(treasury.clone()))), Err(Error::FeeRaiseNeedsProposal));
+    // A raise whose treasury was taken away in the meantime is not carried out; the pauser can withdraw one.
+    c.set_bridge_fee(&0, &Some(treasury.clone()));
+    proposed(100).unwrap();
+    c.set_bridge_fee(&0, &None);
+    w.wait(2 * DAY);
+    assert_eq!(flat(c.try_activate(&Slot::BridgeFee)), Err(Error::TreasuryRequired));
+    let pauser = account(&w.env, 4);
+    c.set_pauser(&pauser);
+    c.cancel(&pauser, &Slot::BridgeFee);
+    assert_eq!(c.pending(&Slot::BridgeFee), None);
+}
+
+#[test]
+fn only_the_administrator_withdraws_a_handover() {
+    let w = World::new();
+    let (next, pauser) = (account(&w.env, 2), account(&w.env, 3));
+    w.controller.set_pauser(&pauser);
+    w.controller.propose(&Proposal::Admin(next));
+    assert_eq!(flat(w.controller.try_cancel(&pauser, &Slot::Admin)), Err(Error::NotAuthorizedRole));
+    w.controller.cancel(&w.admin, &Slot::Admin);
+    assert_eq!(w.controller.pending(&Slot::Admin), None);
 }
 
 #[test]
@@ -270,11 +326,11 @@ fn says_what_a_bridge_could_mint_now() {
     assert_eq!(c.mintable_by(&minter), 0, "paused");
     c.unpause();
     // A fee whose treasury has no trustline would make every mint fail. Without a fee the treasury is not paid.
-    c.set_bridge_fee(&100, &Some(treasury.clone()));
+    w.raise_fee(100, &treasury);
     assert_eq!(c.mintable_by(&minter), 0, "the fee has nowhere to go");
     c.set_bridge_fee(&0, &Some(treasury.clone()));
     assert_eq!(c.mintable_by(&minter), DEFAULT_MAX_BRIDGE_MINT);
-    c.set_bridge_fee(&100, &Some(treasury.clone()));
+    w.raise_fee(100, &treasury);
     w.asset.trust(&w.env, &treasury, i64::MAX);
     assert_eq!(c.mintable_by(&minter), DEFAULT_MAX_BRIDGE_MINT);
     c.lower_max_bridge_mint(&XFN);

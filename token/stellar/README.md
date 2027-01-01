@@ -38,7 +38,7 @@ locked for good. After that the controller's code is the only way to create XFN.
 | Supply | At most 2,000,000,000 XFN, enforced by the controller |
 | Can be frozen or taken back | No. The issuer is locked with these flags off |
 | Upgradeable | No. Neither contract has an owner key or a way to replace its code |
-| Bridge fee | 0 by default, at most 2%, taken from bridge mints |
+| Bridge fee | 0 by default, at most 2%, taken from bridge mints. Raising it takes two days |
 | Issuer account | Locked after deployment: nobody can sign for it, so its flags and its home domain never change |
 | Name, description and logo | From `https://token.fortisnet.io/.well-known/stellar.toml`, which the issuer's home domain names. See [Metadata](#metadata) |
 
@@ -54,15 +54,23 @@ use or pass on these powers.
 
 | Role | Can | Held by |
 | --- | --- | --- |
-| Administrator | Propose and activate: a bridge, a chain, a higher limit for one mint, a new administrator, each after two days. At once: lower that limit, remove the bridge, set the bridge fee up to 2% and its treasury, appoint the pauser, unpause, send out assets that reached the controller by mistake | One account or contract; handed over in two steps, and the new one accepts in person |
-| Pauser | Pause bridge mints and cancel waiting proposals. Never unpause or change anything | The administrator at first |
+| Administrator | Propose and activate: a bridge, a chain, a higher limit for one mint, a new administrator, a higher bridge fee up to 2%, each after two days. At once: lower that limit, remove the bridge, lower the bridge fee, name its treasury, appoint the pauser, unpause, send out assets that reached the controller by mistake | One account or contract; handed over in two steps, and the new one accepts in person |
+| Pauser | Pause bridge mints and cancel waiting proposals, except a handover of the administration. Never unpause or change anything | The administrator at first |
 | Bridge | Mint what was burned on the other chain, once for each burn, and burn what is sent there | One contract at a time, appointed by proposal |
 | Bridge administrator | Propose new validators or a new bridge administrator after two days, pair the bridge once, appoint the guardian, send out XFN that reached the bridge without `lock` | One account or contract |
-| Bridge guardian | Cancel the bridge's waiting proposals | The bridge administrator at first |
+| Bridge guardian | Cancel the bridge's waiting proposal of new validators | The bridge administrator at first |
 | Anyone | `mint_genesis` once, to the recipient fixed at deployment; activate a proposal that is due; finish a transfer with valid certificates; refund a transfer after its deadline | |
 
 Nobody can mint outside these rules, raise the cap, freeze a holder or take XFN back: not the administrator, and not
-the issuer, which is locked. On a handover the administrator that leaves keeps nothing: its waiting proposals are
+the issuer, which is locked.
+
+What gives more power or takes more from holders waits two days: a bridge, a chain, a higher limit, a higher fee, a
+new administrator. What only takes away works at once: pausing, removing the bridge, lowering the limit or the fee.
+A fee is raised with `propose` and `Proposal::BridgeFee`, after the treasury is named with `set_bridge_fee`; the two
+days give transfers that are on their way time to finish at the old fee. They are notice, not a guarantee: a
+transfer that is still open when the raise takes effect is minted at the new fee, or not at all if that leaves less
+than the minimum its sender set. Only the administrator can withdraw a handover; a pauser that could would be able
+to keep the administration where it is. On a handover the administrator that leaves keeps nothing: its waiting proposals are
 void, and the pause role moves with it unless another pauser was appointed.
 
 ## Metadata
@@ -88,7 +96,9 @@ It says: code `XFN`, the issuer, the name `FortisNet Token`, the description eve
 2,000,000,000 XFN, not anchored to another asset, and the logo `https://token.fortisnet.io/assets/xfn-token.png`.
 The logo is a PNG, as SEP-1 asks, and is the file the Algorand asset uses, which never changes. Publish the file
 from the token-page repository before deploying: on the public network `deploy.mjs` refuses to set the home domain
-or lock the issuer until the website serves it.
+or lock the issuer until the website serves it. `--live` also fetches the logo and compares it with the known file.
+The scripts accept a Stellar address only with its checksum, so a mistyped issuer is refused, not written into
+the file.
 
 ## Differences from the EVM token
 
@@ -147,14 +157,14 @@ stellar contract build --optimize --locked
 | --- | --- |
 | `controller/src/test.rs`, `bridge/src/test.rs`, `protocol/src/test.rs` | The contracts in the SDK's simulator: every rule of the controller and the bridge, with real signatures, and the protocol's hashes against the vectors the EVM bridge computes |
 | `deploy/metadata.test.mjs` | The info file, and that it is accepted only when a website serves exactly it to any other website |
-| `integration/live.mjs` | The compiled contracts on a real Stellar network in Docker, deployed by `deploy.mjs` and checked by `verify.mjs`: the locked issuer, trustlines, both directions of the bridge with the largest validator groups, a bridge replacement, and the refusals above |
+| `integration/live.mjs` | The compiled contracts on a real Stellar network in Docker, deployed by `deploy.mjs` and checked by `verify.mjs`: the locked issuer, trustlines, both directions of the bridge with the largest validator groups, a bridge replacement, the refusals above, and XFN in one of the network's own liquidity pools: a deposit, a swap each way and a withdrawal |
 
 The unit tests reach every line, branch and function of the three contracts' code:
 
 | | Lines | Branches | Functions |
 | --- | --- | --- | --- |
-| Controller | 382 of 382 | 118 of 118 | 45 of 45 |
-| Bridge | 478 of 478 | 152 of 152 | 44 of 44 |
+| Controller | 403 of 403 | 132 of 132 | 45 of 45 |
+| Bridge | 478 of 478 | 154 of 154 | 44 of 44 |
 | Protocol | 124 of 124 | 10 of 10 | 18 of 18 |
 
 To measure it again:
@@ -199,11 +209,16 @@ node deploy/verify.mjs mainnet
 node deploy/verify.mjs mainnet --admin G... --bridge C...   # fail unless these are the administrator and the bridge
 ```
 
-[`deploy/verify.mjs`](deploy/verify.mjs) reads only and needs no key. It takes the addresses from
-`deploy/deployments.json`, builds the contracts here and compares them with the code on the network, and checks what
-is permanent: the locked issuer, its flags and home domain, the info file on the website, who administers the asset,
-and that no more XFN exists than the controller has minted. It shows, without judging them, the administrator, the
-pauser, the bridge, the pause, the limit, the fee and the supply.
+[`deploy/verify.mjs`](deploy/verify.mjs) reads only and needs no key. It takes the addresses and the hash of the
+code from `deploy/deployments.json` and checks what is permanent: that the code on the network is the recorded one,
+the locked issuer, its flags and home domain, the info file and logo on the website, who administers the asset, and
+that no more XFN exists than the controller has minted. It shows, without judging them, the administrator, the
+pauser, the bridge, the pause, the limit, the fee and the supply: what the controller counts in six decimals, and
+what exists on the ledger in Stellar's seven.
+
+The contracts cannot be upgraded, so the recorded hash is the measure for good. The script also builds this checkout
+and says whether it gives the same code. Years on it may not, because the repository has moved on; the record names
+the commit, the compiler and the CLI that do. `--no-build` skips that step and needs no Rust.
 
 Then the administrator:
 
@@ -274,6 +289,17 @@ transfer again, which restores the record and is then refused by it.
 There is nothing to fund ahead of time, unlike on Hedera: the rent is paid by whoever uses the contract, in the fee
 of their transaction. The locked issuer account needs no upkeep.
 
+`verify.mjs` only simulates calls, and a simulation extends no lease. To extend one without using the contract,
+anyone can run `stellar contract extend --id C... --ledgers-to-extend N --source-account NAME`, which pays for it.
+
+## Liquidity pools
+
+XFN is a classic asset, so it trades on Stellar's order book and in its built-in liquidity pools as it is: a pool
+needs nothing from the controller, and the controller cannot stop, change or drain one. Whoever adds to a pool needs
+a trustline to the pool's shares as well as to XFN. XFN in a pool counts as existing; `verify.mjs` includes it. The
+live test deposits XFN and XLM into a pool, swaps each way and withdraws. Pools of other protocols, built as Soroban
+contracts, hold XFN through its asset contract; none has been tried.
+
 ## Known limits
 
 - These contracts have had an internal review and tests on a local Stellar network. They have not had an independent
@@ -288,5 +314,9 @@ of their transaction. The locked issuer account needs no upkeep.
   Registration refuses new transfers in that state; one that was registered before waits.
 - Recipients of a bridge transfer are accounts, never contracts, and there is no memo: an exchange's shared deposit
   account cannot be a recipient.
+- Registration sees that the recipient has a trustline, not how much room it has: the asset contract reports a
+  balance and no limit. A trustline that is too full delays the mint until the recipient raises its limit. Whoever
+  relays transfers, or a wallet that starts one, can read the limit, the balance and the buying liabilities from
+  Horizon and should warn before the transfer is sent.
 - `supply` counts what the controller minted less what the bridge burned. XFN that holders burn themselves is not
   subtracted, so it is an upper bound, and `verify.mjs` shows the XFN in existence beside it.

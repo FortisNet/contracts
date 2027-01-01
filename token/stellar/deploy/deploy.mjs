@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { HOME_DOMAIN, checkLive } from './metadata.mjs';
+import { HOME_DOMAIN, checkLive, isAccount, isContract } from './metadata.mjs';
 
 const PROJECT = path.resolve(import.meta.dirname, '..');
 const REPOSITORY = path.resolve(PROJECT, '../..');
@@ -72,7 +72,7 @@ export function readOptions(argv) {
   if (!['token', 'bridge'].includes(kind) || !Object.hasOwn(NETWORKS, networkName ?? '') || rest.length) {
     refuse('Usage: deploy.mjs <token|bridge> <testnet|mainnet> --admin <address> [options]');
   }
-  if (!/^[GC][A-Z2-7]{55}$/.test(values.admin ?? '')) refuse('--admin must be an account (G...) or contract (C...)');
+  if (!isAccount(values.admin) && !isContract(values.admin)) refuse('--admin must be an account (G...) or contract (C...), typed exactly');
   for (const name of kind === 'token' ? ['issuer', 'deployer'] : ['deployer']) {
     if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/.test(values[name] ?? '') || /^S[A-Z2-7]{55}$/.test(values[name])) {
       refuse(`--${name} must be the name of a Stellar CLI identity`);
@@ -183,7 +183,9 @@ function record(options, key, entry) {
 function sourceState(options) {
   const changed = run('git', ['-C', REPOSITORY, 'status', '--porcelain', '--', 'token/stellar', ':!token/stellar/deploy/deployments.json']);
   if (changed && options.networkName === 'mainnet') refuse('Commit the contract sources first, so the deployed code can be traced to a commit');
-  return { commit: run('git', ['-C', REPOSITORY, 'rev-parse', 'HEAD']), dirtyTree: changed !== '' };
+  // With the commit, what it takes to build the same Wasm again years later.
+  const tools = { rust: run('rustc', ['--version']), stellarCli: run('stellar', ['--version']).split('\n')[0] };
+  return { commit: run('git', ['-C', REPOSITORY, 'rev-parse', 'HEAD']), dirtyTree: changed !== '', tools };
 }
 
 /** Builds the contracts and returns the path and hash of one of them. */

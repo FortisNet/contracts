@@ -5,37 +5,50 @@
 //   node deploy/verify.mjs mainnet --admin G... --bridge C...   fail unless these are the administrator and bridge
 //   node deploy/verify.mjs mainnet --bridge none                fail if any bridge can mint
 //
-// It takes the addresses from deployments.json, builds the contracts here and compares them with the code on the
-// network, and reads back everything that is permanent: the locked issuer and its flags and home domain, who
+// It takes the addresses and the code's hash from deployments.json and reads back everything that is permanent:
+// that the code on the network is the recorded one, the locked issuer and its flags and home domain, who
 // administers the asset, and that no more XFN exists than the controller has minted. What governance can change
 // is shown as it is now, without judging it.
 //
-// It needs Node.js 22+, Rust and the Stellar CLI 30+. The CLI only simulates calls here, which needs an account
-// that exists but no signature: the issuer account serves, locked as it is.
+// The contracts cannot be upgraded, so the recorded hash stays the measure for good. The script also builds this
+// checkout and says whether it gives the same code; years on it may not, because the repository has moved on, and
+// the record names the commit that does. --no-build skips that and needs no Rust.
+//
+// It needs Node.js 22+ and the Stellar CLI 30+. The CLI only simulates calls here, which needs an account that
+// exists but no signature: the issuer account serves, locked as it is.
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   DeployError, NETWORKS, build, horizon, isLocked, issued, read, recorded, report, show, stellar,
 } from './deploy.mjs';
-import { HOME_DOMAIN, checkLive } from './metadata.mjs';
+import { HOME_DOMAIN, checkLive, isAccount, isContract } from './metadata.mjs';
 
 const UNIT = 1_000_000n;
 const MAX_SUPPLY = 2_000_000_000n * UNIT;
 const refuse = (message) => { throw new DeployError(message); };
-const xfn = (units) => `${(Number(BigInt(units)) / Number(UNIT)).toLocaleString('en-US', { maximumFractionDigits: 6 })} XFN`;
+/** An amount with `decimals` places, exactly: the protocol counts in 6, Stellar in 7. */
+function amount(units, decimals) {
+  const text = BigInt(units).toString().padStart(decimals + 1, '0');
+  const whole = text.slice(0, -decimals).replace(/\B(?=(\d{3})+$)/g, ',');
+  return `${whole}.${text.slice(-decimals)} XFN`;
+}
+const xfn = (units) => amount(units, 6);
+const stellarXfn = (units) => amount(units, 7);
 
 function readOptions(argv) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, strict: true,
     options: {
-      admin: { type: 'string' }, bridge: { type: 'string' }, wasm: { type: 'string' },
+      admin: { type: 'string' }, bridge: { type: 'string' }, wasm: { type: 'string' }, 'no-build': { type: 'boolean', default: false },
       records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
     },
   });
   const [networkName, ...rest] = positionals;
   if (!Object.hasOwn(NETWORKS, networkName ?? '') || rest.length) refuse('Usage: verify.mjs <testnet|mainnet> [--admin G...] [--bridge C...|none]');
   if (values.wasm && networkName !== 'local') refuse('--wasm is only for tests');
+  if (values.admin && !isAccount(values.admin) && !isContract(values.admin)) refuse('--admin must be an account (G...) or contract (C...), typed exactly');
+  if (values.bridge && values.bridge !== 'none' && !isContract(values.bridge)) refuse('--bridge must be a contract (C...), typed exactly, or none');
   return { ...values, networkName, network: NETWORKS[networkName] };
 }
 
@@ -54,9 +67,12 @@ export async function main(argv) {
   const [existing, supply] = [await issued(options, issuer), BigInt(config.supply)];
   const published = options.networkName !== 'mainnet' || await checkLive(issuer).then(() => true, (error) => error.message);
 
+  const code = (contract) => stellar(options, 'contract', 'info', 'hash', '--contract-id', contract);
+  const onNetwork = { controller: code(controller), ...(bridge?.address ? { bridge: code(bridge.address) } : {}) };
+
   console.log('What is checked');
   const checks = [
-    ['the controller\'s code is exactly this build', stellar(options, 'contract', 'info', 'hash', '--contract-id', controller) === build(options, 'controller').hash],
+    ['the controller\'s code is the one in the records', Boolean(entry.wasmHash) && onNetwork.controller === entry.wasmHash],
     ['nobody can sign for the issuer', isLocked(account)],
     ['XFN cannot be frozen or taken back', Object.values(account.flags).every((on) => !on)],
     [`the issuer's home domain is ${HOME_DOMAIN}`, account.home_domain === HOME_DOMAIN],
@@ -76,12 +92,22 @@ export async function main(argv) {
   if (bridge?.address) {
     const state = read(options, bridge.address, 'config');
     checks.push(
-      ['the recorded bridge\'s code is exactly this build', stellar(options, 'contract', 'info', 'hash', '--contract-id', bridge.address) === build(options, 'bridge').hash],
+      ['the recorded bridge\'s code is the one in the records', Boolean(bridge.wasmHash) && onNetwork.bridge === bridge.wasmHash],
       ['the recorded bridge uses this controller and asset', state.controller === controller && state.token === token],
     );
   }
   let failed = false;
   try { report(checks); } catch (error) { if (!(error instanceof DeployError)) throw error; failed = true; }
+
+  if (!options['no-build']) {
+    console.log('\nWhether this checkout builds that code');
+    const same = Object.entries(onNetwork).map(([name, hash]) => [name, build(options, name).hash === hash]);
+    for (const [name, ok] of same) console.log(`  ${ok ? 'yes ' : 'NO  '} the ${name}`);
+    if (same.some(([, ok]) => !ok)) {
+      console.log(`  The source has changed since the deployment. To build the deployed code, check out commit ${entry.commit}`
+        + `${bridge?.commit && bridge.commit !== entry.commit ? ` (the bridge: ${bridge.commit})` : ''}.`);
+    }
+  }
 
   console.log('\nWhat may change, as it is now');
   show([
@@ -92,7 +118,9 @@ export async function main(argv) {
     ['Bridge fee', config.bridge_fee_bps ? `${config.bridge_fee_bps / 100}% to ${config.treasury}` : '0%'],
     ['Genesis supply', config.pending_genesis === '0' ? `${xfn(entry.genesisSupply)}, minted` : `${xfn(config.pending_genesis)}, NOT minted yet`],
     ['Minted', `${xfn(supply)} of ${xfn(MAX_SUPPLY)}, by the controller's count`],
-    ['In existence', `${xfn(existing / 10n)}; the difference is what holders burned themselves`],
+    // Stellar counts in seven decimals; the controller and the bridge in six.
+    ['In existence', `${stellarXfn(existing)} on the ledger`],
+    ['Burned by holders', `${stellarXfn(supply * 10n - existing)}, which the controller's count does not subtract`],
   ]);
   if (failed) refuse('\nThis is not the XFN of this repository, or it is not in order. Do not rely on it.');
   console.log('\nEvery check passed.');

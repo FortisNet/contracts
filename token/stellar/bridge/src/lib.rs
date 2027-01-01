@@ -593,10 +593,10 @@ impl Bridge {
         Proposed { slot, proposal, ready_at }.publish(&env);
     }
 
-    /// Withdraw a waiting proposal. Administrator or guardian.
+    /// Withdraw a waiting proposal. Administrator or guardian; a handover is the administrator's alone to withdraw.
     pub fn cancel(env: Env, caller: Address, slot: Slot) {
         let config = load(&env);
-        if caller != config.admin && caller != config.guardian {
+        if caller != config.admin && (caller != config.guardian || slot == Slot::Admin) {
             panic_with_error!(&env, Error::NotAuthorizedRole);
         }
         caller.require_auth();
