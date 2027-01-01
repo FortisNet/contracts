@@ -284,7 +284,9 @@ then stays empty for good and only the memo carries the link.
 lasting as the website: `metadata/hedera.json` and `metadata/xfn-token.svg` are what is published, and
 `node deploy/metadata.mjs --live` checks that the website serves exactly them. Beside the description, the logos
 and the website, the file names FortisNet's X handle and Telegram link under `properties`, which exchanges such as
-SaucerSwap show with the token. The link is in two places. The memo
+SaucerSwap show with the token. It also carries `name`, `image` and `type`, which belong to the schema for NFTs
+([HIP-412](https://hips.hedera.com/hip/hip-412)): HashScan checks every token's metadata against that one, and shows
+a note and no logo without them. The link is in two places. The memo
 carries it from the token's creation, as HIP-405 first described. The `metadata` field
 ([HIP-646](https://hips.hedera.com/hip/hip-646)) is where wallets, explorers and exchanges look today; a contract
 cannot set it ([HIP-1028](https://hips.hedera.com/hip/hip-1028) is deferred), so the deployer sets it with the admin
