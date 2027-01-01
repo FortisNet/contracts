@@ -118,8 +118,10 @@ Until those handovers, this one key is the whole of the governance. Keep a copy 
 | 97 HBAR sent to the controller for renewals | [`0.0.11004648@1798836510.715471991`](https://hashscan.io/mainnet/transaction/1798836515.946315104) | 97 HBAR and the fee |
 
 [`deploy/deployments.json`](deploy/deployments.json) holds the record, and `node deploy/verify.mjs mainnet` checks
-all of it against the network; it needs no key. The controller's source is not yet published on Sourcify, which
-HashScan reads: `verify.mjs` compares the code on the network with this repository's build instead.
+all of it against the network; it needs no key. The controller's source is published on
+[Sourcify](https://repo.sourcify.dev/295/0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14) as an exact match since
+1 January 2027, so [HashScan](https://hashscan.io/mainnet/contract/0.0.11004723/source) shows the contract as
+verified, with its source.
 
 ### Renewal
 
