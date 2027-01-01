@@ -12,6 +12,9 @@
 // its treasury and replace the supply key. At deployment it is the key of deploy/.env. It is meant to be moved
 // to a multisig soon and removed in the end; once removed it can never be set again.
 //
+// This script does not repair a token. Moving the treasury and the supply key to a new contract is a different
+// transaction with its own conditions; see "Repairing with it" in ../README.md.
+//
 // `metadata` is signed by the key of deploy/.env and takes effect at once. `handover` and `remove` need several
 // people, so they make a scheduled transaction: it waits on the network, for up to a week where the network
 // allows, and runs by itself when enough keys have signed. A handover needs the key that holds the token now and

@@ -6,8 +6,8 @@
 //   node deploy/renewal.mjs mainnet --years 30      plan for another number of years
 //
 // Hedera means to charge rent for keeping a token and a contract, every 90 days, from the account the token names:
-// the controller. The controller holds no HBAR after deployment, and the token has no key that could name another
-// payer. Hedera does not collect this rent today. This script puts HBAR there ahead of time, so that the first
+// the controller. The controller holds no HBAR after deployment. Only the token's admin key, while there is one,
+// could name another payer. Hedera does not collect this rent today. This script puts HBAR there ahead of time, so that the first
 // years are paid whenever collection starts.
 //
 // It sends only what is missing, so running it again sends nothing. The transfer is a native Hedera transfer,

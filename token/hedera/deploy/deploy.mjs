@@ -3,19 +3,28 @@
 //
 //   node deploy/wallet.mjs                                   make the account that pays, once
 //   node deploy/deploy.mjs controller testnet                check everything, send nothing
-//   node deploy/deploy.mjs controller testnet --broadcast    deploy, associate and mint the genesis supply
+//   node deploy/deploy.mjs controller testnet --broadcast    deploy, associate, mint the genesis supply and set
+//                                                            the token's metadata field
 //   node deploy/deploy.mjs bridge testnet --remote-chain 11155111 \
 //     --validators-a 0x...,0x... --quorum-a 2 --validators-b 0x...,0x... --quorum-b 2
 //   For a bridge that replaces another, add --predecessor and --predecessor-counterpart; see "Replacing the bridge".
 //
-// Nothing here can be undone on chain: the token, its keys and the genesis amount are permanent. So the
-// script only plans unless given --broadcast, refuses to deploy a second time by accident, and afterwards
+// Nothing here can be undone on chain: the token, its cap, the keys it lacks and the genesis amount are permanent.
+// So the script only plans unless given --broadcast, refuses to deploy a second time by accident, and afterwards
 // reads every permanent setting back from the network instead of trusting that it was sent.
 //
 // The account that pays is the one in .env next to this script, which `node deploy/wallet.mjs` makes. Without
 // --admin it is also the administrator, and then the script associates it with the token and mints the genesis
 // supply. With --account or --keystore, Foundry signs with an encrypted keystore instead and the script never
 // sees a key. It needs Foundry and Node.js 22+; run `npm ci` once.
+//
+// The token's admin key is the key of the account that pays: the network takes no other. The script then sets the
+// token's metadata field with it. --token-admin-key none creates the token without an admin key; with a keystore,
+// --token-admin-key names the deployer's compressed public key. Moving and removing the key is token-admin.mjs.
+//
+// Other options: --genesis <XFN>, --replace (deploy again on a network that has a record), --check <address> (check
+// and record a contract that exists, sending nothing), --controller <address> (for a bridge), --verify (publish the
+// source), --records FILE. HEDERA_RPC_URL and HEDERA_MIRROR_URL choose other endpoints.
 import child from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,7 +64,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------- input
 
-// XFN_DEPLOY_ENV names another file than deploy/.env, for the tests.
+/**
+ * Reads and checks the command line. Returns the options with the network, the administrator, the deployer, the
+ * genesis amount in base units, the token's admin key and, for a bridge, its validators and predecessor. Refuses
+ * anything unclear. XFN_DEPLOY_ENV names another file than deploy/.env, for the tests.
+ */
 export function readOptions(argv, wallet = () => readWallet(process.env.XFN_DEPLOY_ENV || undefined)) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, strict: true,
@@ -185,10 +198,11 @@ export function creationHbar({ cent_equivalent: cents, hbar_equivalent: hbar }) 
   return Math.ceil((2 * CREATION_FEE_CENTS * hbar) / cents);
 }
 
-/** Everything about the native token that can never be changed. Returns [label, passed] pairs. */
 /**
- * `adminKey` is the compressed public key the token was created with, "0x" if it was created without one, and
- * undefined to leave the admin key unchecked: it may have been moved or removed since.
+ * Everything about the native token that nobody but the holder of its admin key can change, and nobody at all once
+ * that key is removed. Returns [label, passed] pairs. `adminKey` is the compressed public key the token was created
+ * with, "0x" if it was created without one, and undefined to leave the admin key unchecked: it may have been moved
+ * or removed since.
  */
 export function tokenChecks(token, controllerId, adminKey) {
   const number = BigInt(controllerId.split('.')[2]);
@@ -204,7 +218,7 @@ export function tokenChecks(token, controllerId, adminKey) {
       token.supply_type === 'FINITE' && String(token.max_supply) === String(MAX_SUPPLY * UNIT)],
     ['no KYC, freeze, wipe, pause or metadata key', absent.every((key) => token[key] === null)],
     ...admin,
-    ['only the controller can change the supply', contractKeyNumber(token.supply_key) === number],
+    ['the supply key is the controller\'s alone', contractKeyNumber(token.supply_key) === number],
     ['no transfer fee, and no key that could add one', token.fee_schedule_key === null
       && !token.custom_fees?.fixed_fees?.length && !token.custom_fees?.fractional_fees?.length],
     ['the memo links to the metadata', token.memo === METADATA_URL],
@@ -235,6 +249,7 @@ function run(command, args, { network, prompt = false } = {}) {
   return result.stdout.trim();
 }
 
+/** One JSON-RPC call to the relay. Refuses with the relay's own message, without any private endpoint in it. */
 export async function rpc(network, method, params = []) {
   const response = await fetch(rpcUrl(network), {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20_000),
@@ -263,13 +278,16 @@ async function eventually(read, what) {
   return refuse(`${what} did not appear within a minute`);
 }
 
+/** Reads a contract with `cast call`. Returns the decoded values as a list. */
 export const view = (network, to, signature, ...args) =>
   JSON.parse(run('cast', ['call', to, signature, ...args, '--json'], { network }));
+/** The build of a contract: its ABI, bytecode and metadata. Run `forge build` first. */
 export const artifactOf = (name) => JSON.parse(fs.readFileSync(path.join(PROJECT, 'out', `${name}.sol`, `${name}.json`), 'utf8'));
 const tokenIdOf = (address) => `0.0.${BigInt(address)}`;
 
 // ---------------------------------------------------------------- records
 
+/** The deployment records, by network; empty when there is no file yet. */
 export const readRecords = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
 
 /** Stores `entry`, keeping an entry it replaces under `previous`. */
@@ -285,6 +303,7 @@ function record(options, entry, { replaces = false } = {}) {
   fs.renameSync(temporary, options.records);
 }
 
+/** The commit the sources are at, and whether anything the contracts are built from differs from it. */
 function sourceState() {
   const git = (...args) => run('git', ['-C', REPOSITORY, ...args]);
   const changed = git('status', '--porcelain', '--', 'token/hedera', 'token/evm/src', 'token/evm/lib',
@@ -294,6 +313,10 @@ function sourceState() {
 
 // ---------------------------------------------------------------- before
 
+/**
+ * Everything that can be checked before sending: the network, an earlier deployment, the administrator's account,
+ * the metadata, the build, and what it costs at most. Sends nothing. Returns the plan.
+ */
 async function preflight(options) {
   const { network, networkName, kind } = options;
   for (const folder of [PROJECT, REPOSITORY]) {
@@ -322,7 +345,8 @@ async function preflight(options) {
   if (!same(admin.evm_address, options.admin)) refuse(`Use the administrator's own EVM address, ${admin.evm_address}`);
   const adminIsContract = (await rpc(network, 'eth_getCode', [options.admin, 'latest'])).length > 2;
 
-  // The token's link to its metadata is permanent, so what it points to has to be right before the token exists.
+  // The token's link to its metadata is there from creation and permanent once the admin key is removed, so what it
+  // points to has to be right before the token exists.
   if (kind === 'controller') {
     try { checkLocal(); } catch (error) { refuse(error.message); }
     if (networkName === 'mainnet' && options.broadcast) {
@@ -357,8 +381,10 @@ async function preflight(options) {
   return plan;
 }
 
+/** HBAR with two decimals, from the relay's 18-decimal unit. */
 export const hbar = (wei) => (Number(wei / 10n ** 14n) / 10_000).toFixed(2);
 
+/** Shows what would be sent, or for --check what is expected, row by row. */
 function printPlan(options, plan) {
   const rows = [
     ['network', `${options.networkName} (chain ${options.network.chainId})`],
@@ -387,11 +413,16 @@ function printPlan(options, plan) {
 
 // ---------------------------------------------------------------- after
 
+/** Prints each check and refuses if any failed. */
 export async function report({ checks }) {
   for (const [label, passed] of checks) console.log(`  ${passed ? 'ok  ' : 'FAIL'} ${label}`);
   if (checks.some(([, passed]) => !passed)) refuse('The deployed contract is not what was intended. Do not use it.');
 }
 
+/**
+ * Reads the controller's token from the mirror node and checks it with `tokenChecks`. `adminKey` as there. Waits
+ * for the mirror node, which runs a few seconds behind.
+ */
 export async function inspectToken(network, controller, adminKey) {
   const contract = await eventually(() => mirror(network, `contracts/${controller}`), 'The controller');
   const [token] = view(network, controller, 'token()(address)');
@@ -403,6 +434,12 @@ export async function inspectToken(network, controller, adminKey) {
 export const hasNoOutsideKey = (contract) =>
   contract.admin_key === null || contractKeyNumber(contract.admin_key) === BigInt(contract.contract_id.split('.')[2]);
 
+/**
+ * Reads a deployed contract back from the network and compares it with what was intended: its code and its
+ * administrator; for the controller the token, the genesis supply, a bridge fee of zero and no bridge appointed; for
+ * the bridge its controller and token, its chains, its validators and quorums, and the bridge it replaces. Returns
+ * the checks and the details that go into the records.
+ */
 export async function inspect(options, plan, address) {
   const { network } = options;
   const code = await eventually(async () => {
@@ -476,6 +513,7 @@ async function signerOf(options) {
   return { signer: new Wallet(options.wallet.key, provider), next: () => ({ type: 0, gasPrice, nonce: nonce++ }) };
 }
 
+/** Deploys with the key of .env. Returns the contract's address and the transaction. */
 async function broadcastWithWallet(options, plan) {
   const artifact = artifactOf(CONTRACTS[options.kind]);
   const { signer, next } = await signerOf(options);
@@ -529,6 +567,7 @@ async function finishMetadata(options, details) {
   } finally { client.close(); }
 }
 
+/** Deploys with `forge create` and an encrypted keystore, whose password Foundry asks for. */
 function broadcast(options, plan) {
   const name = CONTRACTS[options.kind];
   const signer = options.account ? ['--account', options.account] : ['--keystore', path.resolve(options.keystore)];
@@ -540,6 +579,7 @@ function broadcast(options, plan) {
   return { address: result.deployedTo, txHash: result.transactionHash };
 }
 
+/** On mainnet, asks for the word "mainnet" in the terminal. Refuses without a terminal. */
 async function confirmMainnet(options) {
   if (options.networkName !== 'mainnet') return;
   if (!process.stdin.isTTY) refuse('A mainnet deployment has to be confirmed in a terminal');
@@ -573,6 +613,7 @@ async function verifySource(options, address, txHash) {
   return console.log(`  ok   source verified (${job.contract.match})`);
 }
 
+/** What is left to do by hand after this deployment, as lines to print. */
 function nextSteps(options, address, details) {
   if (options.kind === 'controller') {
     const minted = BigInt(view(options.network, address, 'pendingGenesisSupply()(uint256)')[0]) === 0n;
@@ -596,11 +637,17 @@ function nextSteps(options, address, details) {
     `On the controller, propose the other chain and this bridge: proposeChain(${options.remoteChain}, <type>), proposeBridgeMinter(${address})`,
     `On the other chain's token: proposeChain(${chain}, 1), proposeBridgeMinter(<its bridge>)`,
     'Two days later, call activateChain and activateBridgeMinter on both sides',
+    'If the other side is the hub: open its route with proposeRoute and activateRoute instead of deploying a bridge '
+      + 'there, and declare Hedera\'s genesis supply in it once, as limits.addedSupply',
     'Pair each bridge once, with setCounterpart(bridge, token). For the other side, Hedera is ' +
       `(0x${address.slice(2).toLowerCase().padStart(64, '0')}, 0x${view(options.network, address, 'token()(address)')[0].slice(2).toLowerCase().padStart(64, '0')})`,
   ];
 }
 
+/**
+ * The command line: plan, and with --broadcast deploy, read back, record, and finish genesis and metadata; with
+ * --check only read back and record. A pending record is written before sending and replaced after the checks.
+ */
 export async function main(argv) {
   const options = readOptions(argv);
   if (options.help) {

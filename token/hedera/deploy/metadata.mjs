@@ -4,8 +4,9 @@
 //   node deploy/metadata.mjs          The files in ../metadata are in order and the controller links to them
 //   node deploy/metadata.mjs --live   And the website serves exactly these files, to any other website
 //
-// The token's memo holds the link to ../metadata/hedera.json, and the token has no admin key, so the link can never
-// change. Hedera keeps no hash of the file. What it says stays true only as long as the website serves this file.
+// The token's memo and its metadata field hold the link to ../metadata/hedera.json. The link can change only while
+// the token has an admin key, and never once that key is removed. Hedera keeps no hash of the file. What it says
+// stays true only as long as the website serves this file.
 import fs from 'node:fs';
 
 const here = (name) => new URL(name, import.meta.url);

@@ -1,6 +1,8 @@
-// Tests of deploy.mjs: its checks on their own, and whole deployments against Anvil with the test suite's mock
-// of the token service. The mirror node is a small fake, in the format the public one uses.
-// Run `forge build` first, then `node --test deploy/`.
+// Tests of the scripts in this folder: the checks of deploy.mjs on their own, then whole deployments against Anvil
+// with the test suite's mock of the token service, followed by verify.mjs, renewal.mjs and token-admin.mjs on what
+// was deployed. The mirror node is a small fake, in the format the public one uses. What the scripts send as native
+// Hedera transactions cannot run here; integration/live.mjs sends those to a real node.
+// Run `forge build` first, then `npm test`.
 import assert from 'node:assert/strict';
 import child from 'node:child_process';
 import fs from 'node:fs';
@@ -240,7 +242,7 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
 
   // A token that is not what was intended is reported and never recorded as checked.
   state.token.supply_key = contractKey('0a0318ea07');
-  expect(await run(...controller, ...sign), 1, /FAIL only the controller can change the supply[^]*Do not use it/);
+  expect(await run(...controller, ...sign), 1, /FAIL the supply key is the controller's alone[^]*Do not use it/);
   state.token = { ...goodToken(), fee_schedule_key: CONTROLLER_KEY };
   expect(await run(...controller, '--check', saved().controller.address), 1, /FAIL no transfer fee, and no key that could add one/);
   state.token.supply_key = contractKey('0a0318ea07');
@@ -276,7 +278,7 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
   assert.equal(saved().bridge.controller, address);
   const swapped = BRIDGE.map((value) => (value === `${V(4)},${V(5)}` ? `${V(4)},${V(6)}` : value));
   expect(await run(...swapped, '--check', bridge), 1, /FAIL validator groups/);
-  expect(await run(...BRIDGE, '--controller', bridge, '--replace'), 1, /FAIL only the controller can change the supply/);
+  expect(await run(...BRIDGE, '--controller', bridge, '--replace'), 1, /FAIL the supply key is the controller's alone/);
 
   // A bridge that replaces the first one.
   const replacing = [...BRIDGE, '--predecessor', PARTY(bridge), '--predecessor-counterpart', PARTY(V(9))];
