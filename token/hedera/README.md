@@ -150,9 +150,37 @@ with it all minting and burning.
 ## Running it
 
 **What the administrator can and cannot do.** It cannot mint, take or freeze XFN, nor change the token or the
-contracts. It decides which bridge may mint, and everything it grants takes two days: a bridge, a chain, a higher
-limit, a higher bridge fee, a new administrator. What only takes away works at once: pausing, removing the bridge,
-lowering the limit or the fee.
+contracts. It decides which bridge may mint. What adds to what a bridge can do waits two days; what only takes away
+works at once; and a few settings that mint nothing are immediate too:
+
+| Action | When it takes effect |
+| --- | --- |
+| Appoint a bridge, register a chain, raise the mint limit, raise the bridge fee | Two days after the proposal, within a week, by anyone's call |
+| Hand the administration over | Accepted by the new administrator, two days after it was begun |
+| Pause bridge mints, remove the bridge, lower the mint limit, lower the bridge fee, cancel a proposal | At once |
+| Unpause bridge mints | At once, by the administrator only |
+| Grant or revoke the pause role and the recovery role | At once |
+| Set the fee treasury | At once |
+| Recover HBAR or tokens sent to the controller by mistake | At once, by the recovery role |
+
+The last three are immediate by design. The pause role can only stop mints and cancel proposals. The fee treasury only
+decides where a fee already in force is paid. The recovery role cannot touch XFN in anyone's account, but it can take
+out all HBAR the controller holds, which is what pays for renewals: give it to nobody but the governance.
+
+**After a handover.** The administrator that leaves loses its pause and recovery roles, and the new one is given
+neither: nothing is granted that it did not ask for. So a handover is finished only when this has been gone through,
+and `node deploy/verify.mjs mainnet --admin <new administrator>` shows the first line:
+
+| What | Should be |
+| --- | --- |
+| Administrator | The intended multisig or timelock, and no handover still begun |
+| Pause role | Granted to the emergency account; the old administrator holds it no longer |
+| Recovery role | Granted to the governance account; without a holder, nothing can be recovered |
+| Bridge | The approved bridge, or none |
+| Fee treasury | The intended account, associated with the token |
+| Proposals | None waiting: the handover voided the old administrator's, so make them again if still wanted |
+| Controller HBAR | Still there, and enough by the estimate |
+| Old administrator | Holds no role |
 
 **Transfers on their way.** A transfer that is burned on the other chain is minted here later, and cannot be refunded
 there. Until the cause is undone it is not minted while the bridge is paused or removed, while the limit for one mint
@@ -177,10 +205,21 @@ years the balance pays for and warns below five. Anyone can add HBAR with a nati
 refused, because the controller has no `receive` function. `recoverHbar` lets the recovery role take the HBAR out
 again, so keep that role with the administrator.
 
+The years are an estimate and a reserve, not a term that is paid for. Hedera may set another price for a token,
+charge for a contract's storage as well, or treat a contract that is a token's treasury differently when it starts
+collecting. Look at the figure again whenever Hedera changes its rules on rent, and top up then.
+
+**Checking it, on any day.** `node deploy/verify.mjs mainnet` needs no key. It checks what can never change: the
+controller's code, the token's name, cap, keys, memo and fees, who the genesis supply went to, and that no more XFN
+exists than the cap. It shows what governance may change, without judging it: the administrator, the bridge, the
+pause, the fee, the supply, the renewal reserve and the expiry dates the network reports. `--admin ADDRESS` and
+`--bridge ADDRESS` (or `--bridge none`) make it fail if those are not the ones you expect, and `--json` prints the
+same for a monitor.
+
 **The single key at the start.** Until the handover, the key in `deploy/.env` is the whole of the governance. Hand
 over to a multisig soon, and before a bridge is appointed.
 
-## Connect a bridge## Connect a bridge
+## Connect a bridge
 
 A bridge serves one counterpart chain, and the controller has one bridge minter, so Hedera connects to one chain
 in this version. The example uses Ethereum (chain ID 1). The two sides use the same protocol, and the EVM side
@@ -247,3 +286,8 @@ After that:
 - The limit for one bridge mint is not a limit over time, as on every other chain. `pauseBridge` is the control for
   a bridge that misbehaves.
 - The metadata file is not anchored on the ledger: the token holds its link, not its hash.
+- How wallets and exchanges take up the token's name and logo is not confirmed. The token has no admin or metadata
+  key, its treasury is the controller, and it is created inside the controller's constructor, so no person's account
+  is its treasury or admin. Services that ask the token's owner to connect a wallet, as SaucerSwap does through
+  DaVinci Pics for tokens without those keys, may need another proof. Ask them before deploying on mainnet: the
+  token's keys cannot be changed afterwards.

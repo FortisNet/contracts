@@ -27,6 +27,8 @@ const CONTRACT_CENTS = 2.6;
 const TOKEN_CENTS = 2.6;
 const PERIOD_DAYS = 90;
 const CENTS_A_YEAR = ((CONTRACT_CENTS + TOKEN_CENTS) * 365) / PERIOD_DAYS;
+/** The assumption every figure here rests on, for the reports. */
+export const ASSUMPTION = `${CONTRACT_CENTS} US cents per ${PERIOD_DAYS} days each for the contract and the token`;
 /** What this script fills the controller up to. */
 export const TARGET_YEARS = 20;
 /** Below this, verify.mjs warns. */
@@ -84,9 +86,13 @@ export async function plan(networkName, records, years) {
 
 const describe = (p) => [
   `XFN's controller on ${p.networkName}: ${p.contractId} (${p.address})`,
-  `  Holds             ${hbar(p.balance)} HBAR, ${inYears(yearsCovered(p.balance, p.rate))} of renewals at today's price`,
+  `  Holds             ${hbar(p.balance)} HBAR, ${inYears(yearsCovered(p.balance, p.rate))} of renewals by estimate`,
   `  ${String(p.years).padEnd(3)} years need    ${p.target} HBAR, at ${(p.rate.cent_equivalent / p.rate.hbar_equivalent).toFixed(2)} cents for 1 HBAR`,
   `  To send           ${p.send ? `${p.send} HBAR` : 'nothing: it holds enough'}`,
+  '',
+  `  An estimate, not a term that is paid for. It assumes ${ASSUMPTION}:`,
+  '  Hedera\'s published price for a contract, and none is published for a token. Hedera collects neither today,',
+  '  and may price them differently or charge for storage when it starts. The HBAR needed moves with its price.',
 ];
 
 async function confirmMainnet(p) {
@@ -147,7 +153,7 @@ export async function main(argv) {
     balance = BigInt(await rpc(p.network, 'eth_getBalance', [p.address, 'latest']));
   }
   if (balance === p.balance) refuse('The controller\'s balance has not changed after a minute. Look the transaction up before sending again.');
-  console.log(`The controller holds ${hbar(balance)} HBAR now, ${inYears(yearsCovered(balance, p.rate))} of renewals at today's price.`);
+  console.log(`The controller holds ${hbar(balance)} HBAR now, ${inYears(yearsCovered(balance, p.rate))} of renewals by estimate.`);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) {

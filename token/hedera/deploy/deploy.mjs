@@ -243,7 +243,7 @@ async function eventually(read, what) {
 
 export const view = (network, to, signature, ...args) =>
   JSON.parse(run('cast', ['call', to, signature, ...args, '--json'], { network }));
-const artifactOf = (name) => JSON.parse(fs.readFileSync(path.join(PROJECT, 'out', `${name}.sol`, `${name}.json`), 'utf8'));
+export const artifactOf = (name) => JSON.parse(fs.readFileSync(path.join(PROJECT, 'out', `${name}.sol`, `${name}.json`), 'utf8'));
 const tokenIdOf = (address) => `0.0.${BigInt(address)}`;
 
 // ---------------------------------------------------------------- records
@@ -368,7 +368,7 @@ export async function report({ checks }) {
   if (checks.some(([, passed]) => !passed)) refuse('The deployed contract is not what was intended. Do not use it.');
 }
 
-async function inspectToken(network, controller) {
+export async function inspectToken(network, controller) {
   const contract = await eventually(() => mirror(network, `contracts/${controller}`), 'The controller');
   const [token] = view(network, controller, 'token()(address)');
   const entity = await eventually(() => mirror(network, `tokens/${tokenIdOf(token)}`), 'The token');
@@ -376,7 +376,7 @@ async function inspectToken(network, controller) {
 }
 
 /** Whether nobody holds a key that could delete or replace the contract. */
-const hasNoOutsideKey = (contract) =>
+export const hasNoOutsideKey = (contract) =>
   contract.admin_key === null || contractKeyNumber(contract.admin_key) === BigInt(contract.contract_id.split('.')[2]);
 
 export async function inspect(options, plan, address) {

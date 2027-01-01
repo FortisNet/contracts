@@ -26,7 +26,7 @@ const goodToken = () => ({
   max_supply: '2000000000000000', total_supply: '0', treasury_account_id: '0.0.1001', deleted: false,
   admin_key: null, kyc_key: null, freeze_key: null, wipe_key: null, pause_key: null, metadata_key: null,
   supply_key: CONTROLLER_KEY, fee_schedule_key: null, custom_fees: { fixed_fees: [], fractional_fees: [] },
-  memo: 'https://token.fortisnet.io/hedera',
+  memo: 'https://token.fortisnet.io/hedera', auto_renew_account: '0.0.1001', expiry_timestamp: 1806537600000000000,
 });
 
 test('decodes contract keys exactly as the public mirror node reports them', () => {
@@ -66,6 +66,16 @@ test('works out the HBAR that renewals need', () => {
   assert.equal(yearsCovered(0n, rate), 0);
   assert.deepEqual([0, 0.9, 1, 1.9, 20.05].map(inYears), ['less than a year', 'less than a year', 'about 1 year', 'about 1 year', 'about 20 years']);
   assert.throws(() => renewalHbar(20, { cent_equivalent: 0, hbar_equivalent: 30000 }), /exchange rate/);
+});
+
+test('the contracts fit under the size limit, with room to spare', () => {
+  // A contract of more than 24,576 bytes cannot be deployed. The bridge is close, so a change that takes it
+  // within 1,024 bytes of the limit fails here, while there is still room to decide what to move out.
+  for (const name of ['FortisNetTokenController', 'InterledgerBridgeHedera']) {
+    const code = JSON.parse(fs.readFileSync(path.join(PROJECT, 'out', `${name}.sol`, `${name}.json`), 'utf8')).deployedBytecode.object;
+    const size = (code.length - 2) / 2;
+    assert.ok(size <= 24_576 - 1_024, `${name} is ${size} bytes, ${24_576 - size} under the limit`);
+  }
 });
 
 test('sends twice the creation fee at the current rate', () => {
@@ -271,12 +281,37 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
 
   // Anyone can check it afterwards, without a key.
   state.token.total_supply = '10000000000000';
-  const verify = (file = records) => new Promise((resolve) => {
-    child.execFile(process.execPath, [path.join(PROJECT, 'deploy/verify.mjs'), 'local', '--records', file], {
+  const verify = (file = records, ...more) => new Promise((resolve) => {
+    child.execFile(process.execPath, [path.join(PROJECT, 'deploy/verify.mjs'), 'local', '--records', file, ...more], {
       env: { PATH: process.env.PATH, HOME: process.env.HOME, HEDERA_RPC_URL: rpcUrl, HEDERA_MIRROR_URL: `http://127.0.0.1:${mirror.address().port}` },
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
   });
-  expect(await verify(), 0, /ok {3}genesis supply is already minted[^]*none appointed: nobody can mint[^]*In existence +10000000 XFN/);
+  expect(await verify(), 0, /ok {3}the genesis supply was minted[^]*as at deployment[^]*none appointed: nobody can mint[^]*In existence +10000000 XFN[^]*Token expires +2027-04-01/);
+
+  // It is for any day of the token's life: what bridges minted and holders burned since is no fault.
+  state.token.total_supply = '10499999000000';
+  expect(await verify(), 0, /ok {3}no more XFN exists than the cap[^]*In existence +10499999 XFN/);
+  // Who governs and which bridge mints are shown, and compared only with what the caller expects.
+  expect(await verify(records, '--admin', own, '--bridge', 'none'), 0, /ok {3}the administrator is 0x[^]*ok {3}no bridge can mint/);
+  expect(await verify(records, '--admin', ADMIN), 1, /FAIL the administrator is 0xad/);
+  expect(await verify(records, '--bridge', V(7)), 1, /FAIL the bridge is 0x7777/);
+  expect(await verify(records, '--bridge', 'nobody'), 1, /EVM address or "none"/);
+  const asData = await verify(records, '--json', '--bridge', 'none');
+  const data = JSON.parse(asData.output);
+  assert.equal(asData.code, 0);
+  assert.equal(data.ok, true);
+  assert.ok(data.checks.length > 12 && data.checks.every((check) => check.passed));
+  assert.deepEqual(
+    [data.state.administrator.toLowerCase(), data.state.bridge, data.state.bridgePaused, data.state.bridgeFeeBps, data.state.genesisMinted, data.state.totalSupply],
+    [own.toLowerCase(), null, false, 0, true, '10499999000000'],
+  );
+  // What can never change is still checked: more than the cap, or another account paying for the renewal.
+  state.token.total_supply = '2000000000000001';
+  expect(await verify(), 1, /FAIL no more XFN exists than the cap/);
+  state.token.total_supply = '10000000000000';
+  state.token.auto_renew_account = '0.0.5';
+  expect(await verify(), 1, /FAIL the controller pays for the token's renewal/);
+  state.token.auto_renew_account = '0.0.1001';
 
   // The controller pays for renewals. Too little HBAR is a warning, not a failure, and renewal.mjs says what is missing.
   const renewal = (...args) => new Promise((resolve) => {
