@@ -6,8 +6,9 @@ XFN on Hedera is a native [Hedera Token Service](https://docs.hedera.com/learn/c
 (HTS) token. It has a token ID, works in every Hedera wallet, and transfers at native cost and speed.
 It also has an EVM address with the ERC-20 interface, so Solidity contracts and MetaMask can use it.
 
-`FortisNetTokenController` creates the token and is the only account that can change its supply. Holders use
-the token. Only burning, governance and the bridge use the controller.
+`FortisNetTokenController` creates the token and holds its supply key. Holders use the token. Only burning,
+governance and the bridge use the controller. For a time after deployment the token also has an admin key, which is
+outside the controller and stronger than it: see [The token's admin key](#the-tokens-admin-key).
 `InterledgerBridgeHedera` connects it to an `InterledgerBridge` on an EVM chain.
 
 ```text
@@ -16,8 +17,9 @@ src/InterledgerBridgeHedera.sol    Moves XFN between Hedera and one other chain
 test/                              Foundry tests against a mock of HTS
 integration/                       The same rules checked on a real Hedera consensus node
 deploy/                            Deployment scripts: the deployer's account, the deployment, the check of the
-                                   published metadata, `verify.mjs`, which checks the token without a key, and
-                                   `renewal.mjs`, which gives the controller the HBAR that pays for renewals
+                                   published metadata, `verify.mjs`, which checks the token without a key,
+                                   `renewal.mjs`, which gives the controller the HBAR that pays for renewals, and
+                                   `token-admin.mjs`, which moves and removes the token's admin key
 metadata/                          The token's HIP-405 file and logo, for token.fortisnet.io
 lib/hiero-contracts/               Official HTS interface files
 ```
@@ -38,20 +40,65 @@ simpler and cheaper.
 | --- | --- |
 | Name, symbol, decimals | `FortisNet Token`, `XFN`, 6 |
 | Supply | Finite, at most 2,000,000,000 XFN, enforced by the network |
-| Admin, KYC, freeze, wipe, pause, fee-schedule, metadata keys | None. HTS never lets a missing key be added later |
+| KYC, freeze, wipe, pause, fee-schedule, metadata keys | None. HTS never lets a missing key be added later |
 | Supply key | The controller contract, as a `contractId` key |
+| Admin key | The deployer's key at first, then a multisig, then none. Once removed it can never be set again |
 | HTS treasury account | The controller contract |
 | Transfer fee | None, and never: without a fee-schedule key nobody can add one. A transfer costs the network's own fee in HBAR and nothing else |
-| Description and logo | [HIP-405](https://hips.hedera.com/hip/hip-405): the token's memo links to `https://token.fortisnet.io/hedera` |
+| Description and logo | [HIP-405](https://hips.hedera.com/hip/hip-405): the token's memo and its metadata field both link to `https://token.fortisnet.io/hedera` |
 
-Nobody can rename, delete, pause or freeze the token, take a holder's balance, or charge a fee on its transfers.
-The supply key works only while the controller's own code runs. The controller is not upgradeable.
+Nobody can pause or freeze the token, take a holder's balance, or charge a fee on its transfers: not the
+controller's administrator, and not the admin key either, because those keys do not exist and cannot be added. The
+supply key works only while the controller's own code runs. The controller is not upgradeable.
 
-**Metadata.** Hedera keeps no hash of the metadata file, only the link, and the link can never change. What the
-file says is therefore only as lasting as the website: `metadata/hedera.json` and `metadata/xfn-token.svg` are what
-is published, and `node deploy/metadata.mjs --live` checks that the website serves exactly them. Contracts cannot
-set the newer `metadata` field of a token yet ([HIP-1028](https://hips.hedera.com/hip/hip-1028) is deferred), so the
-link is in the memo, as HIP-405 describes.
+### The token's admin key
+
+A Hedera token can have an admin key, and XFN is created with one: the key of the account that deploys it. It is not
+a role in the controller. It is a key on the token itself, and it is stronger than the controller.
+
+| | |
+| --- | --- |
+| What it is for | Setting the token's metadata field, which a contract cannot do, and repairing the token if the controller proved faulty: moving the supply key and the treasury to a new controller |
+| What its holder can do | Rename or delete the token, change its memo and metadata field, move its treasury, replace the supply key and so mint without the controller, and name another account to pay for renewal |
+| What it can never do | Raise the cap of 2,000,000,000 XFN, or add a freeze, wipe, pause, KYC or fee-schedule key |
+| Who holds it | The key of `deploy/.env` at deployment; then a multisig; in the end nobody |
+
+So while the admin key exists, every rule of the controller holds only as long as the holders of that key leave the
+token alone. That is the price of being able to repair it. It is paid down in two steps, both with
+[`deploy/token-admin.mjs`](deploy/token-admin.mjs):
+
+```sh
+node deploy/token-admin.mjs status mainnet      # the admin key and the metadata field, as they are
+node deploy/token-admin.mjs handover mainnet --keys KEY,KEY,KEY --threshold 2 --broadcast
+node deploy/token-admin.mjs remove mainnet --broadcast
+XFN_SIGNER_KEY=... node deploy/token-admin.mjs sign mainnet 0.0.SCHEDULE --payer 0.0.ACCOUNT
+```
+
+1. **To a multisig, soon.** `handover` moves the key to a threshold of Hedera keys, such as 2 of 3 people. Hedera
+   has this built in; it needs no contract. Do it before a liquidity pool is opened or a bridge is appointed: until
+   then one key on one machine could mint up to the cap.
+2. **Removed, in the end.** `remove` takes the admin key off the token. Nobody can change the token afterwards, and
+   no admin key can ever be set again. Do it once the controller has run long enough, and been reviewed well enough,
+   that nobody expects to replace it.
+
+Both need several people, so they are made as a scheduled transaction: it waits on the network, for up to a week, and
+runs by itself once enough keys have signed. A handover needs the key that holds the token now and enough of the new
+keys to meet their threshold, so nobody becomes an admin without agreeing. A removal needs the keys that hold the
+token now. Each signer runs `sign` with their own key, or sends a ScheduleSign for that schedule with another tool.
+
+`node deploy/verify.mjs mainnet` shows the admin key and warns while it is a single key. Add `--token-admin KEY` (as
+`status` prints it) or `--token-admin none` to have it fail when the key is not the one you expect.
+
+A token that should have no admin key from the start is deployed with `--token-admin-key none`. Its metadata field
+then stays empty for good and only the memo carries the link.
+
+**Metadata.** Hedera keeps no hash of the metadata file, only the link. What the file says is therefore only as
+lasting as the website: `metadata/hedera.json` and `metadata/xfn-token.svg` are what is published, and
+`node deploy/metadata.mjs --live` checks that the website serves exactly them. The link is in two places. The memo
+carries it from the token's creation, as HIP-405 first described. The `metadata` field
+([HIP-646](https://hips.hedera.com/hip/hip-646)) is where wallets, explorers and exchanges look today; a contract
+cannot set it ([HIP-1028](https://hips.hedera.com/hip/hip-1028) is deferred), so the deployer sets it with the admin
+key right after the token is created. Once the admin key is removed, neither can change.
 
 ## Differences from the EVM token
 
@@ -111,9 +158,11 @@ it comes from. It shows the address; send HBAR to it, which creates its account 
 npm ci --ignore-scripts
 node deploy/wallet.mjs
 node deploy/deploy.mjs controller testnet               # check everything and show the plan; sends nothing
-node deploy/deploy.mjs controller testnet --broadcast   # deploy, check, associate and mint the genesis supply
+node deploy/deploy.mjs controller testnet --broadcast   # deploy, check, associate, mint the genesis supply and
+                                                        # set the token's metadata field
 node deploy/verify.mjs testnet                          # afterwards, by anyone: reads only and needs no key
 node deploy/renewal.mjs testnet --broadcast             # give the controller HBAR for 20 years of renewals
+node deploy/token-admin.mjs handover testnet --keys KEY,KEY,KEY --threshold 2 --broadcast   # admin key to a multisig
 ```
 
 [`deploy/deploy.mjs`](deploy/deploy.mjs) needs Node.js 22+ and Foundry. Before sending, it checks the network, the
@@ -130,8 +179,14 @@ as a `TimelockController` run by a multisig; one that starts as a single key han
 `beginDefaultAdminTransfer` and, two days later, `acceptDefaultAdminTransfer`. With `--account NAME` or
 `--keystore FILE`, Foundry signs with an encrypted keystore instead of the `.env` key.
 
-**Metadata.** The token's memo is a link to `metadata/hedera.json` on token.fortisnet.io, and it is permanent. So the
-file and the logo have to be online before the token exists: a mainnet deployment checks that the website serves
+**The token's admin key at deployment.** It is the deployer's own key: the network refuses a token whose admin key
+did not sign its creation. The account of `deploy/.env` gives its key by itself, and the script then sets the token's
+metadata field with it. With a keystore the script never sees the key, so name it with `--token-admin-key` (the
+deployer's compressed public key) and set the metadata field afterwards with the tool that holds the key, or pass
+`--token-admin-key none`. Then move the key to a multisig; see [The token's admin key](#the-tokens-admin-key).
+
+**Metadata.** The token's memo and metadata field link to `metadata/hedera.json` on token.fortisnet.io, and the link
+is permanent once the admin key is removed. So the file and the logo have to be online before the token exists: a mainnet deployment checks that the website serves
 exactly the files in `metadata/`, to any website, and stops if it does not. `node deploy/metadata.mjs --live` runs
 the same check.
 
@@ -149,8 +204,9 @@ with it all minting and burning.
 
 ## Running it
 
-**What the administrator can and cannot do.** It cannot mint, take or freeze XFN, nor change the token or the
-contracts. It decides which bridge may mint. What adds to what a bridge can do waits two days; what only takes away
+**What the administrator can and cannot do.** This is the controller's administrator, not the holder of the
+[token's admin key](#the-tokens-admin-key), which is a separate key with its own handover. It cannot mint, take or
+freeze XFN, nor change the token or the contracts. It decides which bridge may mint. What adds to what a bridge can do waits two days; what only takes away
 works at once; and a few settings that mint nothing are immediate too:
 
 | Action | When it takes effect |
@@ -181,6 +237,7 @@ and `node deploy/verify.mjs mainnet --admin <new administrator>` shows the first
 | Proposals | None waiting: the handover voided the old administrator's, so make them again if still wanted |
 | Controller HBAR | Still there, and enough by the estimate |
 | Old administrator | Holds no role |
+| Token's admin key | Not touched by this handover: it moves on its own, with `token-admin.mjs handover` |
 
 **Transfers on their way.** A transfer that is burned on the other chain is minted here later, and cannot be refunded
 there. Until the cause is undone it is not minted while the bridge is paused or removed, while the limit for one mint
@@ -209,15 +266,16 @@ The years are an estimate and a reserve, not a term that is paid for. Hedera may
 charge for a contract's storage as well, or treat a contract that is a token's treasury differently when it starts
 collecting. Look at the figure again whenever Hedera changes its rules on rent, and top up then.
 
-**Checking it, on any day.** `node deploy/verify.mjs mainnet` needs no key. It checks what can never change: the
-controller's code, the token's name, cap, keys, memo and fees, who the genesis supply went to, and that no more XFN
-exists than the cap. It shows what governance may change, without judging it: the administrator, the bridge, the
-pause, the fee, the supply, the renewal reserve and the expiry dates the network reports. `--admin ADDRESS` and
-`--bridge ADDRESS` (or `--bridge none`) make it fail if those are not the ones you expect, and `--json` prints the
-same for a monitor.
+**Checking it, on any day.** `node deploy/verify.mjs mainnet` needs no key. It checks the controller's code, the
+token's name, cap, memo and fees, its keys other than the admin key, who the genesis supply went to, and that no more
+XFN exists than the cap. It shows, without judging them, the token's admin key, the administrator, the bridge, the
+pause, the fee, the supply, the renewal reserve and the expiry dates the network reports. `--admin ADDRESS`,
+`--bridge ADDRESS` (or `--bridge none`) and `--token-admin KEY` (or `--token-admin none`) make it fail if those are
+not the ones you expect, and `--json` prints the same for a monitor.
 
-**The single key at the start.** Until the handover, the key in `deploy/.env` is the whole of the governance. Hand
-over to a multisig soon, and before a bridge is appointed.
+**The single key at the start.** Until the handovers, the key in `deploy/.env` is the whole of the governance, twice:
+it administers the controller and it is the token's admin key. These are two handovers. Make both to a multisig
+soon, and before a liquidity pool is opened or a bridge is appointed.
 
 ## Connect a bridge
 
@@ -286,8 +344,10 @@ After that:
 - The limit for one bridge mint is not a limit over time, as on every other chain. `pauseBridge` is the control for
   a bridge that misbehaves.
 - The metadata file is not anchored on the ledger: the token holds its link, not its hash.
-- How wallets and exchanges take up the token's name and logo is not confirmed. The token has no admin or metadata
-  key, its treasury is the controller, and it is created inside the controller's constructor, so no person's account
-  is its treasury or admin. Services that ask the token's owner to connect a wallet, as SaucerSwap does through
-  DaVinci Pics for tokens without those keys, may need another proof. Ask them before deploying on mainnet: the
-  token's keys cannot be changed afterwards.
+- While the token has an admin key, its holders can rename or delete it and mint without the controller, up to the
+  cap. See [The token's admin key](#the-tokens-admin-key) for how that ends.
+- That wallets and exchanges take the name and logo from the token's metadata field is their own documentation's
+  word, SaucerSwap's among them; it has not been tried with this token. Try it on testnet, and ask SaucerSwap whether
+  an `https` link is accepted there, before mainnet.
+- Scheduled transactions that wait for a week were tried on a local Hedera node. If a network allows only the
+  default of half an hour, the signers have to sign within that time.

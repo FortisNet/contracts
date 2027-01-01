@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { Contract, ContractFactory, JsonRpcProvider, Wallet } from 'ethers';
+import { Contract, ContractFactory, JsonRpcProvider, SigningKey, Wallet } from 'ethers';
 import { METADATA_URL, checkLive, checkLocal } from './metadata.mjs';
 import { readWallet } from './wallet.mjs';
 
@@ -60,7 +60,7 @@ export function readOptions(argv, wallet = () => readWallet(process.env.XFN_DEPL
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, strict: true,
     options: {
-      admin: { type: 'string' }, genesis: { type: 'string', default: DEFAULT_GENESIS },
+      admin: { type: 'string' }, genesis: { type: 'string', default: DEFAULT_GENESIS }, 'token-admin-key': { type: 'string' },
       controller: { type: 'string' }, 'remote-chain': { type: 'string' },
       'validators-a': { type: 'string' }, 'validators-b': { type: 'string' },
       'quorum-a': { type: 'string' }, 'quorum-b': { type: 'string' },
@@ -103,6 +103,19 @@ export function readOptions(argv, wallet = () => readWallet(process.env.XFN_DEPL
       refuse(`--genesis is in whole XFN, from 0 to ${MAX_SUPPLY}`);
     }
     options.genesisUnits = BigInt(values.genesis) * UNIT;
+    // The token's admin key is the deployer's own compressed public key: the network takes no other. The account
+    // of .env gives its own. With a keystore the script never sees the key, so it has to be named, or "none".
+    const named = values['token-admin-key'];
+    if (named === 'none') options.tokenAdminKey = '0x';
+    else if (named !== undefined) {
+      if (!/^0x0[23][0-9a-fA-F]{64}$/.test(named)) refuse('--token-admin-key is the deployer\'s compressed public key (0x02 or 0x03 and 32 bytes), or "none"');
+      options.tokenAdminKey = named.toLowerCase();
+    } else if (options.wallet) options.tokenAdminKey = SigningKey.computePublicKey(options.wallet.key, true).toLowerCase();
+    // A contract that is only checked may have had its admin key moved or removed since: left unchecked if not named.
+    else if (!values.check) refuse('Give --token-admin-key: the deployer\'s compressed public key, or "none" for a token without an admin key. Only the account of deploy/.env gives its own');
+    if (options.wallet && named && named !== 'none' && options.tokenAdminKey !== SigningKey.computePublicKey(options.wallet.key, true).toLowerCase()) {
+      refuse('--token-admin-key is not the key of deploy/.env: the network would refuse the token');
+    }
     return options;
   }
   if (!/^[1-9]\d*$/.test(values['remote-chain'] ?? '') || BigInt(values['remote-chain']) >= 2n ** 64n) {
@@ -173,15 +186,24 @@ export function creationHbar({ cent_equivalent: cents, hbar_equivalent: hbar }) 
 }
 
 /** Everything about the native token that can never be changed. Returns [label, passed] pairs. */
-export function tokenChecks(token, controllerId) {
+/**
+ * `adminKey` is the compressed public key the token was created with, "0x" if it was created without one, and
+ * undefined to leave the admin key unchecked: it may have been moved or removed since.
+ */
+export function tokenChecks(token, controllerId, adminKey) {
   const number = BigInt(controllerId.split('.')[2]);
-  const absent = ['admin_key', 'kyc_key', 'freeze_key', 'wipe_key', 'pause_key', 'metadata_key'];
+  const absent = ['kyc_key', 'freeze_key', 'wipe_key', 'pause_key', 'metadata_key'];
+  const admin = adminKey === undefined ? []
+    : [adminKey === '0x' ? ['no admin key: nobody can change the token', token.admin_key === null]
+      : ['the admin key is the deployer\'s', token.admin_key?._type === 'ECDSA_SECP256K1'
+        && String(token.admin_key.key).toLowerCase() === adminKey.slice(2)]];
   return [
     ['token is FortisNet Token, XFN, 6 decimals',
       token.name === 'FortisNet Token' && token.symbol === 'XFN' && String(token.decimals) === '6'],
     ['network enforces a 2,000,000,000 XFN cap',
       token.supply_type === 'FINITE' && String(token.max_supply) === String(MAX_SUPPLY * UNIT)],
-    ['no admin, KYC, freeze, wipe, pause or metadata key', absent.every((key) => token[key] === null)],
+    ['no KYC, freeze, wipe, pause or metadata key', absent.every((key) => token[key] === null)],
+    ...admin,
     ['only the controller can change the supply', contractKeyNumber(token.supply_key) === number],
     ['no transfer fee, and no key that could add one', token.fee_schedule_key === null
       && !token.custom_fees?.fixed_fees?.length && !token.custom_fees?.fractional_fees?.length],
@@ -312,7 +334,7 @@ async function preflight(options) {
   run('forge', ['build', 'src']);
   const plan = { source, adminIsContract, gas: (kind === 'controller' && network.controllerGas) || GAS[kind], hbar: 0 };
   if (kind === 'controller') {
-    plan.args = [options.admin, String(options.genesisUnits)];
+    plan.args = [options.admin, String(options.genesisUnits), options.tokenAdminKey];
     plan.hbar = creationHbar((await mirror(network, 'network/exchangerate')).current_rate);
   } else {
     const recorded = readRecords(options.records)[networkName]?.controller;
@@ -348,7 +370,9 @@ function printPlan(options, plan) {
   ];
   if (options.kind === 'controller') {
     rows.push(['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN to the administrator, permanent`],
-      ['metadata', `${METADATA_URL}, permanent`]);
+      ['metadata', `${METADATA_URL}, in the memo and the metadata field`],
+      ['token admin key', options.tokenAdminKey === '0x' ? 'none: nobody can ever change the token'
+        : `${options.tokenAdminKey}, the deployer's: can change the token until it is removed`]);
   } else {
     rows.push(['controller', plan.controller], ['remote chain', options.remoteChain],
       ['validators A', `${options.quorumA} of ${options.groupA.join(', ')}`],
@@ -368,11 +392,11 @@ export async function report({ checks }) {
   if (checks.some(([, passed]) => !passed)) refuse('The deployed contract is not what was intended. Do not use it.');
 }
 
-export async function inspectToken(network, controller) {
+export async function inspectToken(network, controller, adminKey) {
   const contract = await eventually(() => mirror(network, `contracts/${controller}`), 'The controller');
   const [token] = view(network, controller, 'token()(address)');
   const entity = await eventually(() => mirror(network, `tokens/${tokenIdOf(token)}`), 'The token');
-  return { token, tokenId: entity.token_id, entity, contract, checks: tokenChecks(entity, contract.contract_id) };
+  return { token, tokenId: entity.token_id, entity, contract, checks: tokenChecks(entity, contract.contract_id, adminKey) };
 }
 
 /** Whether nobody holds a key that could delete or replace the contract. */
@@ -392,7 +416,7 @@ export async function inspect(options, plan, address) {
   checks.push(['administrator is the intended one', same(read('defaultAdmin()(address)')[0], options.admin)]);
 
   if (options.kind === 'controller') {
-    const { token, tokenId, entity, contract, checks: found } = await inspectToken(network, address);
+    const { token, tokenId, entity, contract, checks: found } = await inspectToken(network, address, options.tokenAdminKey);
     const pending = BigInt(read('pendingGenesisSupply()(uint256)')[0]);
     const minted = pending === 0n && options.genesisUnits !== 0n;
     checks.push(
@@ -405,7 +429,7 @@ export async function inspect(options, plan, address) {
       ['the bridge fee is zero', BigInt(read('getBridgeFee()(uint256)')[0]) === 0n],
       ['no bridge can mint yet', same(read('getBridgeMinter()(address)')[0], ZERO)],
     );
-    return { checks, details: { token, tokenId, contractId: contract.contract_id, genesisSupply: String(options.genesisUnits) } };
+    return { checks, details: { token, tokenId, contractId: contract.contract_id, genesisSupply: String(options.genesisUnits), tokenAdminKey: options.tokenAdminKey === '0x' ? null : options.tokenAdminKey } };
   }
 
   const contract = await eventually(() => mirror(network, `contracts/${address}`), 'The bridge');
@@ -455,7 +479,7 @@ async function signerOf(options) {
 async function broadcastWithWallet(options, plan) {
   const artifact = artifactOf(CONTRACTS[options.kind]);
   const { signer, next } = await signerOf(options);
-  const args = options.kind === 'controller' ? [options.admin, options.genesisUnits]
+  const args = options.kind === 'controller' ? [options.admin, options.genesisUnits, options.tokenAdminKey]
     : [options.admin, plan.controller, options.remoteChain,
       [options.groupA, options.groupB, options.quorumA, options.quorumB], options.predecessor, options.predecessorCounterpart];
   const contract = await new ContractFactory(artifact.abi, artifact.bytecode.object, signer)
@@ -484,6 +508,25 @@ async function finishGenesis(options, address, details) {
   sent.genesisTransaction = (await (await controller.mintGenesis({ ...next(), gasLimit: 1_000_000 })).wait()).hash;
   if (pending() !== 0n) refuse('The genesis supply was not minted');
   return sent;
+}
+
+/**
+ * Sets the token's metadata field, which a contract cannot do, with the admin key of .env. Looks at the network
+ * first, so it is safe to run again. Returns nothing where it does not apply: no admin key, a keystore, or the
+ * local test chain, which has no native transactions.
+ */
+async function finishMetadata(options, details) {
+  if (!options.wallet || options.tokenAdminKey === '0x' || options.networkName === 'local') return {};
+  const { clientOf, metadataOf, setTokenMetadata } = await import('./token-admin.mjs');
+  const read = () => mirror(options.network, `tokens/${details.tokenId}`);
+  if (metadataOf(await read()) === METADATA_URL) return {};
+  const { client, key } = await clientOf(options.networkName, options.wallet);
+  try {
+    const sent = await setTokenMetadata(client, details.tokenId, key);
+    if (sent.status !== 'SUCCESS') refuse(`Setting the metadata field ended as ${sent.status} in ${sent.id}`);
+    await eventually(async () => metadataOf(await read()) === METADATA_URL, 'The metadata field');
+    return { metadataTransaction: sent.id };
+  } finally { client.close(); }
 }
 
 function broadcast(options, plan) {
@@ -540,6 +583,11 @@ function nextSteps(options, address, details) {
       ]),
       ...(options.adminIsSingleKey ? ['Hand the administration over to a multisig: beginDefaultAdminTransfer, then acceptDefaultAdminTransfer two days later'] : []),
       'Grant BRIDGE_MINTER_PAUSE_ROLE to an emergency account, then revoke it from the administrator',
+      ...(options.tokenAdminKey === '0x' ? [] : [
+        `See that the token's metadata field is set, and set it if not: node deploy/token-admin.mjs metadata ${options.networkName} --broadcast`,
+        `Move the token's admin key to a multisig: node deploy/token-admin.mjs handover ${options.networkName} --keys ... --threshold 2 --broadcast`,
+        `Remove the admin key when the token needs no more repair: node deploy/token-admin.mjs remove ${options.networkName} --broadcast`,
+      ]),
       `Give the controller HBAR for 20 years of renewals: node deploy/renewal.mjs ${options.networkName} --broadcast`,
     ];
   }
@@ -597,8 +645,15 @@ export async function main(argv) {
   if (options.kind === 'controller' && !options.check) {
     const sent = await finishGenesis(options, entry.address, details);
     if (sent.genesisTransaction) {
-      record(options, { ...entry, ...sent });
+      entry = { ...entry, ...sent };
+      record(options, entry);
       console.log(`\nMinted ${BigInt(options.genesis).toLocaleString('en-US')} XFN to the administrator\n  transaction ${sent.genesisTransaction}`);
+    }
+    const metadata = await finishMetadata(options, details);
+    if (metadata.metadataTransaction) {
+      entry = { ...entry, ...metadata };
+      record(options, entry);
+      console.log(`\nSet the token's metadata field to ${METADATA_URL}\n  transaction ${metadata.metadataTransaction}`);
     }
   }
   if (options.verify) await verifySource(options, entry.address, entry.txHash);

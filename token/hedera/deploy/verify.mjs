@@ -3,19 +3,21 @@
 //
 //   node deploy/verify.mjs mainnet
 //   node deploy/verify.mjs mainnet --admin 0x... --bridge 0x...   also check who governs and which bridge mints
+//   node deploy/verify.mjs mainnet --token-admin none             also check that nobody can change the token
 //   node deploy/verify.mjs mainnet --bridge none --json           for a monitor
 //
 // It takes the controller from the deployment records and asks the network for everything else. It is meant
 // for any day of the token's life, not only the day it was deployed, so it keeps two things apart:
 //
-//   What can never change, and is checked: the controller's code, that nobody holds a key to it, the token's
-//   name, cap, keys, memo and fees, who the genesis supply went to, and that no more XFN exists than the cap.
-//   On mainnet also that the website serves the metadata.
+//   What is checked: the controller's code, that nobody holds a key to it, the token's name, cap, keys other
+//   than the admin key, memo and fees, who the genesis supply went to, and that no more XFN exists than the
+//   cap. On mainnet also that the website serves the metadata. Nobody can change these while the token has no
+//   admin key; while it has one, its holder can, and this is how it would show.
 //
-//   What governance may change, and is shown: the administrator, the bridge, the pause, the fee and its
-//   treasury, the mint limit, the supply, and the HBAR that pays for renewals. These are not judged, because
-//   a bridge, a fee or a new administrator is ordinary operation. Give --admin or --bridge to have them
-//   compared with what you expect.
+//   What is shown: the token's admin key, the administrator, the bridge, the pause, the fee and its treasury,
+//   the mint limit, the supply, and the HBAR that pays for renewals. These are not judged, because a bridge,
+//   a fee or a new administrator is ordinary operation. Give --admin, --bridge or --token-admin (a key as
+//   `token-admin.mjs status` prints it, or "none") to have them compared with what you expect.
 //
 // HEDERA_RPC_URL and HEDERA_MIRROR_URL choose other endpoints.
 import fs from 'node:fs';
@@ -25,7 +27,9 @@ import {
   DeployError, NETWORKS, artifactOf, hasNoOutsideKey, hbar, inspectToken, mirror, readRecords, rpc, sameCode, view,
 } from './deploy.mjs';
 import { checkLive } from './metadata.mjs';
+import { METADATA_URL } from './metadata.mjs';
 import { ASSUMPTION, WARN_YEARS, exchangeRate, inYears, yearsCovered } from './renewal.mjs';
+import { describeKey, metadataOf } from './token-admin.mjs';
 
 const UNIT = 1_000_000n;
 const CAP = 2_000_000_000n * UNIT;
@@ -39,7 +43,8 @@ const day = (seconds) => new Date(Number(seconds) * 1000).toISOString().slice(0,
 
 /**
  * Returns what to show, whether everything permanent is as it should be, and the same as data.
- * `expected.admin` and `expected.bridge` (an address, or "none") are compared with the current ones if given.
+ * `expected.admin`, `expected.bridge` (an address, or "none") and `expected['token-admin']` (a key in hex, or
+ * "none") are compared with the current ones if given.
  */
 export async function verify(networkName, records, expected = {}) {
   const network = NETWORKS[networkName];
@@ -73,6 +78,7 @@ export async function verify(networkName, records, expected = {}) {
       pending === 0n || pending === genesis],
     ['no more XFN exists than the cap', total <= CAP],
     ['the bridge fee is within its limit of 2%', fee <= MAX_FEE],
+    ['the metadata field is empty or links to the metadata', ['', METADATA_URL].includes(metadataOf(entity))],
   );
   if (networkName === 'mainnet') {
     const problems = await checkLive();
@@ -82,6 +88,13 @@ export async function verify(networkName, records, expected = {}) {
   if (expected.bridge) {
     const none = expected.bridge === 'none';
     checks.push([none ? 'no bridge can mint' : `the bridge is ${expected.bridge}`, same(minter, none ? ZERO : expected.bridge)]);
+  }
+
+  const tokenAdmin = describeKey(entity.admin_key);
+  if (expected['token-admin']) {
+    const none = expected['token-admin'] === 'none';
+    checks.push([none ? 'the token has no admin key: nobody can change it' : 'the token\'s admin key is the expected one',
+      none ? !tokenAdmin : tokenAdmin?.hex === expected['token-admin'].toLowerCase().replace(/^0x/, '')]);
   }
 
   const paused = String(read('isBridgePaused()(bool)')) === 'true';
@@ -97,10 +110,13 @@ export async function verify(networkName, records, expected = {}) {
   const lines = [
     `XFN on ${networkName}: token ${tokenId} (${token}), controller ${contract.contract_id} (${entry.address})`,
     '',
-    'What can never change',
+    'What is checked',
     ...checks.map(line),
     '',
-    'What governance may change, as it is now',
+    'What may change, as it is now',
+    `  Token admin key   ${tokenAdmin ? `${tokenAdmin.kind}: ${tokenAdmin.hex}` : 'none: nobody can change the token'}`,
+    ...(tokenAdmin ? ['                    its holder can rename or delete the token, move its treasury and replace the supply key'] : []),
+    `  Metadata field    ${metadataOf(entity) || 'not set'}`,
     `  Administrator     ${admin}${same(admin, entry.admin) ? ', as at deployment' : ', handed over since deployment'}`,
     ...(same(nextAdmin, ZERO) ? [] : [`  Handover begun    to ${nextAdmin}`]),
     `  Bridge            ${same(minter, ZERO) ? 'none appointed: nobody can mint' : minter}`,
@@ -117,12 +133,15 @@ export async function verify(networkName, records, expected = {}) {
   // Not a failure: Hedera does not collect renewals today, and the token is what the repository describes.
   const warnings = years < WARN_YEARS
     ? [`The controller holds under ${WARN_YEARS} years of renewals by estimate. Add HBAR with: node deploy/renewal.mjs ${networkName}`] : [];
+  if (tokenAdmin?.single) warnings.push('One key alone can change the token. Move the admin key to a multisig: node deploy/token-admin.mjs handover');
+  if (tokenAdmin && metadataOf(entity) === '') warnings.push(`The metadata field is not set. Set it with: node deploy/token-admin.mjs metadata ${networkName}`);
   for (const warning of warnings) lines.push('', `  WARNING  ${warning}`);
   const ok = checks.every(([, passed]) => passed);
   const data = {
     network: networkName, ok, controller: entry.address, controllerId: contract.contract_id, token, tokenId,
     checks: checks.map(([label, passed]) => ({ label, passed })),
     state: {
+      tokenAdminKey: tokenAdmin?.hex ?? null, tokenAdminKeyIsSingle: tokenAdmin?.single ?? null, metadataField: metadataOf(entity),
       administrator: admin, administratorAtDeployment: entry.admin, pendingAdministrator: same(nextAdmin, ZERO) ? null : nextAdmin,
       bridge: same(minter, ZERO) ? null : minter, bridgePaused: paused, bridgeFeeBps: Number(fee),
       feeTreasury: same(treasury, ZERO) ? null : treasury, maxBridgeMint: String(limit), genesisSupply: String(genesis),
@@ -144,15 +163,19 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename
         records: { type: 'string', default: path.join(import.meta.dirname, 'deployments.json') },
         admin: { type: 'string' },
         bridge: { type: 'string' },
+        'token-admin': { type: 'string' },
         json: { type: 'boolean', default: false },
       },
     });
     if (positionals.length !== 1 || !Object.hasOwn(NETWORKS, positionals[0])) {
-      refuse('Usage: verify.mjs <testnet|mainnet> [--admin ADDRESS] [--bridge ADDRESS|none] [--json] [--records FILE]');
+      refuse('Usage: verify.mjs <testnet|mainnet> [--admin ADDRESS] [--bridge ADDRESS|none] [--token-admin KEY|none] [--json] [--records FILE]');
     }
     const address = /^0x[0-9a-fA-F]{40}$/;
     if (values.admin && !address.test(values.admin)) refuse('--admin takes an EVM address');
     if (values.bridge && values.bridge !== 'none' && !address.test(values.bridge)) refuse('--bridge takes an EVM address or "none"');
+    if (values['token-admin'] && values['token-admin'] !== 'none' && !/^(0x)?[0-9a-fA-F]{64,}$/.test(values['token-admin'])) {
+      refuse('--token-admin takes a key in hex, as token-admin.mjs status prints it, or "none"');
+    }
     const { lines, ok, data } = await verify(positionals[0], values.records, values);
     console.log(values.json ? JSON.stringify(data, null, 2) : lines.join('\n'));
     if (!ok) {

@@ -24,6 +24,8 @@ abstract contract ControllerFixture is Test {
     uint128 internal constant UNIT = 10 ** 6;
     uint256 internal constant GENESIS = 10_000_000 * UNIT;
     uint256 internal constant PAID = 100 * 10 ** 8;
+    /// @dev A compressed secp256k1 public key, as the deployer gives its own.
+    bytes internal constant TOKEN_ADMIN_KEY = hex"02b1bf61085c9f4e0a4d1e3c6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b";
 
     Controller internal controller;
     HtsTokenMock internal token;
@@ -56,7 +58,7 @@ abstract contract ControllerFixture is Test {
     function _deploy(uint256 supply) internal returns (Controller) {
         vm.deal(deployer, PAID);
         vm.prank(deployer);
-        return new Controller{value: PAID}(admin, supply);
+        return new Controller{value: PAID}(admin, supply, TOKEN_ADMIN_KEY);
     }
 
     function _openBridge() internal {
@@ -104,7 +106,7 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         IHts.HederaToken memory d = HTS.definition(address(token));
         assertEq(d.name, "FortisNet Token");
         assertEq(d.symbol, "XFN");
-        // Where HIP-405 has wallets look for the description and logos. Permanent: there is no admin key.
+        // Where HIP-405 has wallets look for the description and logos.
         assertEq(d.memo, "https://token.fortisnet.io/hedera");
         assertEq(token.decimals(), 6);
         assertTrue(d.tokenSupplyType);
@@ -116,16 +118,49 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         assertEq(d.expiry.autoRenewPeriod, 90 days);
     }
 
-    /// @dev Only the supply key (bit 4), a plain contractId key. Without a fee-schedule key (bit 5) the token can
-    ///      never be given a transfer fee.
+    /// @dev The supply key (bit 4), a plain contractId key, and the admin key (bit 0), the deployer's own.
+    ///      Without a fee-schedule key (bit 5) the token can never be given a transfer fee, and the other
+    ///      keys can never be added either.
     function testTokenKeys() public view {
         IHts.TokenKey[] memory keys = HTS.definition(address(token)).tokenKeys;
-        assertEq(keys.length, 1);
+        assertEq(keys.length, 2);
         assertEq(keys[0].keyType, 16);
         assertEq(keys[0].key.contractId, address(controller));
         assertEq(keys[0].key.delegatableContractId, address(0));
         assertFalse(keys[0].key.inheritAccountKey);
         assertEq(keys[0].key.ed25519.length + keys[0].key.ECDSA_secp256k1.length, 0);
+        assertEq(keys[1].keyType, 1);
+        assertEq(keys[1].key.ECDSA_secp256k1, TOKEN_ADMIN_KEY);
+        assertEq(keys[1].key.contractId, address(0));
+        assertEq(keys[1].key.delegatableContractId, address(0));
+        assertFalse(keys[1].key.inheritAccountKey);
+        assertEq(keys[1].key.ed25519.length, 0);
+    }
+
+    /// @dev Without an admin key the token is immutable from the start: the supply key is its only key.
+    function testTokenWithoutAnAdminKey() public {
+        vm.deal(deployer, PAID);
+        vm.prank(deployer);
+        Controller plain = new Controller{value: PAID}(admin, GENESIS, "");
+        IHts.TokenKey[] memory keys = HTS.definition(plain.token()).tokenKeys;
+        assertEq(keys.length, 1);
+        assertEq(keys[0].keyType, 16);
+        assertEq(keys[0].key.contractId, address(plain));
+    }
+
+    /// @dev Only a compressed secp256k1 public key: 33 bytes that start with 0x02 or 0x03.
+    function testTokenAdminKeyMustBeACompressedPublicKey() public {
+        bytes memory uncompressed = abi.encodePacked(hex"04", bytes32(uint256(1)), bytes32(uint256(2)));
+        bytes memory wrongPrefix = abi.encodePacked(hex"05", bytes32(uint256(1)));
+        bytes[4] memory bad = [abi.encodePacked(bytes32(uint256(1))), uncompressed, wrongPrefix, bytes(hex"02")];
+        vm.deal(deployer, PAID);
+        vm.startPrank(deployer);
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(Controller.InvalidTokenAdminKey.selector);
+            new Controller{value: PAID}(admin, 0, bad[i]);
+        }
+        new Controller{value: PAID}(admin, 0, abi.encodePacked(hex"03", bytes32(uint256(1))));
+        vm.stopPrank();
     }
 
     function testConstructorRefundsUnusedHbar() public view {
@@ -136,11 +171,11 @@ contract FortisNetTokenControllerTest is ControllerFixture {
     function testConstructorRejectsBadInput() public {
         uint256 cap = controller.MAX_SUPPLY();
         vm.expectRevert(abi.encodeWithSelector(Controller.CapExceeded.selector, cap + 1, cap));
-        new Controller(admin, cap + 1);
+        new Controller(admin, cap + 1, TOKEN_ADMIN_KEY);
         vm.expectRevert(_htsFailure(IHts.createFungibleToken.selector, Codes.INSUFFICIENT_TX_FEE));
-        new Controller(admin, 0);
+        new Controller(admin, 0, TOKEN_ADMIN_KEY);
         vm.expectRevert();
-        new Controller(address(0), 0);
+        new Controller(address(0), 0, TOKEN_ADMIN_KEY);
     }
 
     function testGenesisOnceToTheOriginalAdministrator() public {

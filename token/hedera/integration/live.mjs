@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as H from '@hiero-ledger/sdk';
 import { sendHbar } from '../deploy/renewal.mjs';
+import { scheduleAdminKey, scheduleState, setTokenMetadata, signSchedule, thresholdKey } from '../deploy/token-admin.mjs';
 import { AbiCoder, Interface, Wallet, concat, id as keccakText, keccak256, sha256, toBeHex, zeroPadValue } from 'ethers';
 
 const NODE = process.env.HEDERA_NODE ?? '127.0.0.1:50211';
@@ -124,11 +125,24 @@ const view = async (contractId, iface, fn, args = []) => {
 const [admin, alice, bob, feeAccount, closed] = await Promise.all([
   account('admin', 0), account('alice', -1), account('bob', -1), account('fees', 0), account('closed', 0),
 ]);
-const poor = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, 0])]),
+// The token's admin key is the deployer's own compressed public key; alice deploys.
+const compressed = (account) => `0x${Buffer.from(account.key.publicKey.toBytesRaw()).toString('hex')}`;
+const ownKey = compressed(alice);
+const poor = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, 0, ownKey])]),
   { gas: 8_000_000n, hbar: 0 });
 check('deployment without the creation fee reverts', !poor.ok, revertName(poor));
 
-const args = controllerI.encodeDeploy([admin.address, GENESIS]);
+// An admin key has to sign the creation of its token, so nobody can be made admin of a token without knowing.
+const foreign = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, 0, compressed(bob)])]),
+  { gas: 8_000_000n, hbar: 200 });
+check('a token cannot be created with someone else\'s key as admin key', !foreign.ok, revertName(foreign));
+const plain = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, 0, '0x'])]), { gas: 5_500_000n, hbar: 200 });
+const plainToken = plain.ok ? H.TokenId.fromString(`0.0.${BigInt((await view(plain.contractId, controllerI, 'token'))[0])}`) : null;
+const plainInfo = plainToken && await new H.TokenInfoQuery().setTokenId(plainToken).execute(client);
+check('without an admin key the token is immutable from the start', plain.ok && plainInfo.adminKey == null
+  && (await native(new H.TokenUpdateTransaction().setTokenId(plainToken).setTokenMemo('x'), alice.key)) === 'TOKEN_IS_IMMUTABLE', revertName(plain));
+
+const args = controllerI.encodeDeploy([admin.address, GENESIS, ownKey]);
 // The gas limits of these two deployments are the ones the README tells deployers to use.
 const deployed = await send(alice, null, concat([bytecode, args]), { gas: 5_500_000n, hbar: 200 });
 check('controller deploys and creates the token in its constructor', deployed.ok, revertName(deployed));
@@ -152,8 +166,9 @@ const isController = (key) => key?.toString().includes(controllerId.toString())
   || (key instanceof H.ContractId && key.num.equals(controllerId.num));
 check('name, symbol, decimals', `${info.name}|${info.symbol}|${info.decimals}` === 'FortisNet Token|XFN|6');
 check('finite supply capped at 2bn', info.supplyType === H.TokenSupplyType.Finite && BigInt(info.maxSupply.toString()) === MAX_SUPPLY);
-check('no admin, KYC, freeze, wipe, pause or metadata key',
-  [info.adminKey, info.kycKey, info.freezeKey, info.wipeKey, info.pauseKey, info.metadataKey].every((k) => k == null));
+check('no KYC, freeze, wipe, pause or metadata key',
+  [info.kycKey, info.freezeKey, info.wipeKey, info.pauseKey, info.metadataKey].every((k) => k == null));
+check('the admin key is the deployer\'s', info.adminKey?.toString() === alice.key.publicKey.toString());
 check('the supply key is the controller', isController(info.supplyKey));
 check('no fee-schedule key and no fee: transfers can never be charged', info.feeScheduleKey == null && info.customFees.length === 0);
 check('the memo links to the metadata', info.tokenMemo === 'https://token.fortisnet.io/hedera', info.tokenMemo);
@@ -182,14 +197,15 @@ const sdkTransfer = (from, to, amount) => native(new H.TransferTransaction()
   .addTokenTransfer(tokenId, to.id, H.Long.fromString(amount.toString())), from.key);
 check('native mint signed by the administrator is refused', (await native(new H.TokenMintTransaction().setTokenId(tokenId).setAmount(1), admin.key)) === 'INVALID_SIGNATURE');
 for (const [label, tx, want] of [
-  ['rename', new H.TokenUpdateTransaction().setTokenId(tokenId).setTokenName('X'), 'TOKEN_IS_IMMUTABLE'],
-  ['delete', new H.TokenDeleteTransaction().setTokenId(tokenId), 'TOKEN_IS_IMMUTABLE'],
+  // The controller's administrator is not the token's admin key, and has no say over the token itself.
+  ['rename', new H.TokenUpdateTransaction().setTokenId(tokenId).setTokenName('X'), 'INVALID_SIGNATURE'],
+  ['delete', new H.TokenDeleteTransaction().setTokenId(tokenId), 'INVALID_SIGNATURE'],
   ['freeze', new H.TokenFreezeTransaction().setTokenId(tokenId).setAccountId(alice.id), 'TOKEN_HAS_NO_FREEZE_KEY'],
   ['pause', new H.TokenPauseTransaction().setTokenId(tokenId), 'TOKEN_HAS_NO_PAUSE_KEY'],
   ['wipe', new H.TokenWipeTransaction().setTokenId(tokenId).setAccountId(admin.id).setAmount(1), 'TOKEN_HAS_NO_WIPE_KEY'],
 ]) {
   const got = await native(tx, admin.key);
-  check(`${label} is impossible`, got === want, got);
+  check(`${label} by the controller's administrator is impossible`, got === want, got);
 }
 const before = await supply();
 await send(alice, zeroPadValue('0x0167', 20), htsI.encodeFunctionData('mintToken', [token, 1, []]));
@@ -288,7 +304,7 @@ for (const [label, to] of [
 const unusedCode = await new H.AccountInfoQuery().setAccountId(H.AccountId.fromEvmAddress(0, 0, unused)).execute(client).then(() => 'exists', () => 'absent');
 check('checkDelivery changes neither supply nor accounts', (await supply()) === supplyBefore && unusedCode === 'absent', unusedCode);
 
-const full = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, MAX_SUPPLY])]), { gas: 8_000_000n, hbar: 200 });
+const full = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, MAX_SUPPLY, ownKey])]), { gas: 8_000_000n, hbar: 200 });
 const fullToken = (await view(full.contractId, controllerI, 'token'))[0];
 const overCap = async () => delivery(bob.address, 1n, full.address);
 check('below the cap a mint is possible', (await overCap()) === 22);
@@ -454,6 +470,62 @@ r = await call(admin, 'recoverERC20', [token, bob.address, XFN]);
 check('XFN sent by mistake is recoverable', r.ok && (await balance(bob.address)) - bobBefore === XFN, revertName(r));
 const contractInfo = await new H.ContractInfoQuery().setContractId(controllerId).execute(client);
 check('nobody outside holds an admin key on the controller contract', contractInfo.adminKey == null || isController(contractInfo.adminKey), String(contractInfo.adminKey));
+
+// ---------------------------------------------------------------- the token's admin key
+// With the functions of deploy/token-admin.mjs: the metadata field, the move to a multisig, and the removal.
+const METADATA_URL = 'https://token.fortisnet.io/hedera';
+const deployerClient = H.Client.forNetwork({ [NODE]: new H.AccountId(3) }).setOperator(alice.id, alice.key);
+const outcome = (promise) => promise.then((sent) => sent.status, (error) => error.status?.toString() ?? String(error));
+const metadata = async () => Buffer.from((await tokenInfo()).metadata ?? []).toString();
+check('the metadata field starts empty: a contract cannot set it', (await metadata()) === '');
+// Through the main client: the account that pays signs every transaction it sends, and here that is the deployer.
+check('nobody else sets the metadata field', (await outcome(setTokenMetadata(client, tokenId, bob.key))) === 'INVALID_SIGNATURE');
+check('the deployer sets it to the link of the metadata', (await outcome(setTokenMetadata(deployerClient, tokenId, alice.key))) === 'SUCCESS'
+  && (await metadata()) === METADATA_URL, await metadata());
+
+const members = [H.PrivateKey.generateED25519(), H.PrivateKey.generateED25519(), H.PrivateKey.generateECDSA()];
+const multisig = thresholdKey(members.map((key) => key.publicKey), 2);
+const alone = await native(new H.TokenUpdateTransaction().setTokenId(tokenId).setAdminKey(multisig), alice.key);
+check('the deployer alone cannot name new admin keys: they have to sign too', alone === 'INVALID_SIGNATURE', alone);
+let scheduled = await scheduleAdminKey(deployerClient, tokenId, multisig, `handover ${Date.now()}`);
+let waits = await scheduleState(deployerClient, scheduled.scheduleId);
+check('a handover to 2 of 3 is scheduled and waits for days', !waits.executed && waits.expires - Date.now() > 6 * 86_400_000,
+  waits.expires?.toISOString());
+check('the deployer signed it by making it', (await signSchedule(deployerClient, scheduled.scheduleId, alice.key)) === 'NO_NEW_VALID_SIGNATURES');
+check('a stranger\'s signature does not count', (await signSchedule(deployerClient, scheduled.scheduleId, bob.key)) === 'NO_NEW_VALID_SIGNATURES');
+check('one member signs, and it still waits', (await signSchedule(deployerClient, scheduled.scheduleId, members[0])) === 'SUCCESS'
+  && !(await scheduleState(deployerClient, scheduled.scheduleId)).executed);
+check('the second member signs, and it runs', (await signSchedule(deployerClient, scheduled.scheduleId, members[2])) === 'SUCCESS'
+  && (await scheduleState(deployerClient, scheduled.scheduleId)).executed);
+check('the admin key is the 2 of 3', (await tokenInfo()).adminKey instanceof H.KeyList && (await tokenInfo()).adminKey.threshold === 2);
+check('the deployer\'s key no longer changes the token',
+  (await native(new H.TokenUpdateTransaction().setTokenId(tokenId).setTokenMemo('x'), alice.key)) === 'INVALID_SIGNATURE');
+check('nor does one member alone',
+  (await native(new H.TokenUpdateTransaction().setTokenId(tokenId).setTokenMemo('x'), members[1])) === 'INVALID_SIGNATURE');
+check('the controller still holds the supply key', isController((await tokenInfo()).supplyKey));
+
+scheduled = await scheduleAdminKey(deployerClient, tokenId, null, `removal ${Date.now()}`);
+check('a removal is scheduled; the deployer\'s signature no longer counts',
+  (await signSchedule(deployerClient, scheduled.scheduleId, alice.key)) === 'NO_NEW_VALID_SIGNATURES');
+check('two members sign the removal, and it runs', (await signSchedule(deployerClient, scheduled.scheduleId, members[1])) === 'SUCCESS'
+  && (await signSchedule(deployerClient, scheduled.scheduleId, members[2])) === 'SUCCESS'
+  && (await scheduleState(deployerClient, scheduled.scheduleId)).executed);
+const final = await tokenInfo();
+check('the token has no admin key any more', final.adminKey == null, String(final.adminKey));
+check('the metadata field and the memo stay as they were', Buffer.from(final.metadata ?? []).toString() === METADATA_URL
+  && final.tokenMemo === METADATA_URL);
+for (const [label, tx] of [
+  ['change its metadata', new H.TokenUpdateTransaction().setTokenId(tokenId).setMetadata(Buffer.from('y'))],
+  ['rename it', new H.TokenUpdateTransaction().setTokenId(tokenId).setTokenName('X')],
+  ['delete it', new H.TokenDeleteTransaction().setTokenId(tokenId)],
+]) {
+  const late = await native(tx, members[0], members[1]);
+  check(`the former admins cannot ${label}`, late === 'TOKEN_IS_IMMUTABLE', late);
+}
+const back = await native(new H.TokenUpdateTransaction().setTokenId(tokenId).setAdminKey(alice.key.publicKey), alice.key, members[0], members[1]);
+check('and no admin key can be set again', back === 'TOKEN_IS_IMMUTABLE', back);
+check('the controller holds the supply key as before', isController(final.supplyKey));
+deployerClient.close();
 
 client.close();
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');

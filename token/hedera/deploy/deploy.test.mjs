@@ -9,6 +9,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { PrivateKey } from '@hiero-ledger/sdk';
+import { SigningKey } from 'ethers';
 import { contractKeyNumber, creationHbar, readOptions, sameCode, tokenChecks } from './deploy.mjs';
 import { inYears, renewalHbar, yearsCovered } from './renewal.mjs';
 import { makeWallet, readWallet } from './wallet.mjs';
@@ -39,7 +41,7 @@ test('decodes contract keys exactly as the public mirror node reports them', () 
 });
 
 test('accepts only a token whose permanent settings are all right', () => {
-  const failed = (change) => tokenChecks({ ...goodToken(), ...change }, '0.0.1001').filter(([, ok]) => !ok).length;
+  const failed = (change, adminKey = '0x') => tokenChecks({ ...goodToken(), ...change }, '0.0.1001', adminKey).filter(([, ok]) => !ok).length;
   assert.equal(failed({}), 0);
   const other = contractKey('0a0318ea07');
   for (const change of [{ symbol: 'XFM' }, { decimals: '8' }, { supply_type: 'INFINITE' }, { max_supply: '0' },
@@ -49,6 +51,23 @@ test('accepts only a token whose permanent settings are all right', () => {
     { memo: 'https://fortisnet.io' }, { treasury_account_id: '0.0.5' }, { deleted: true }, { metadata_key: undefined }]) {
     assert.equal(failed(change), 1, JSON.stringify(change));
   }
+});
+
+test('checks the admin key the token was created with, or leaves it to the reader', () => {
+  const failed = (change, adminKey) => tokenChecks({ ...goodToken(), ...change }, '0.0.1001', adminKey).filter(([, ok]) => !ok).length;
+  const key = `0x02${'ab'.repeat(32)}`;
+  const held = { admin_key: { _type: 'ECDSA_SECP256K1', key: `02${'AB'.repeat(32)}` } };
+  assert.equal(failed(held, key), 0);
+  for (const change of [{}, { admin_key: { _type: 'ECDSA_SECP256K1', key: `03${'ab'.repeat(32)}` } },
+    { admin_key: { _type: 'ED25519', key: 'ab'.repeat(32) } }, { admin_key: CONTROLLER_KEY }]) {
+    assert.equal(failed(change, key), 1, JSON.stringify(change));
+  }
+  // Created without one: any admin key is wrong.
+  assert.equal(failed(held, '0x'), 1);
+  // Later the key may have been moved or removed, so a check that is not given one says nothing about it.
+  assert.equal(failed(held, undefined), 0);
+  assert.equal(failed({}, undefined), 0);
+  assert.equal(tokenChecks(goodToken(), '0.0.1001').length + 1, tokenChecks(goodToken(), '0.0.1001', '0x').length);
 });
 
 test('compares code byte for byte, except immutable values', () => {
@@ -84,7 +103,7 @@ test('sends twice the creation fee at the current rate', () => {
 });
 
 test('refuses unsafe or unclear input', () => {
-  const controller = ['controller', 'testnet', '--admin', ADMIN];
+  const controller = ['controller', 'testnet', '--admin', ADMIN, '--token-admin-key', 'none'];
   const nobody = () => undefined;
   const own = () => ({ key: `0x${'11'.repeat(32)}`, address: V(3) });
   assert.equal(readOptions(controller, nobody).genesisUnits, 10_000_000_000_000n);
@@ -94,7 +113,18 @@ test('refuses unsafe or unclear input', () => {
   assert.equal(readOptions(['controller', 'testnet', '--broadcast'], own).wallet.address, V(3));
   assert.equal(readOptions([...controller, '--broadcast'], own).deployer, V(3));
   assert.equal(readOptions([...controller, '--broadcast', '--account', 'a'], own).wallet, undefined);
-  assert.equal(readOptions(['controller', 'testnet', '--broadcast', '--account', 'a'], own).admin, V(3));
+  assert.equal(readOptions(['controller', 'testnet', '--broadcast', '--account', 'a', '--token-admin-key', 'none'], own).admin, V(3));
+  // The token's admin key is the deployer's own public key: the account of .env gives it, a keystore has to name it.
+  const ownKey = SigningKey.computePublicKey(`0x${'11'.repeat(32)}`, true);
+  assert.equal(readOptions(['controller', 'testnet'], own).tokenAdminKey, ownKey);
+  assert.equal(readOptions(['controller', 'testnet', '--token-admin-key', ownKey.toUpperCase().replace('0X', '0x')], own).tokenAdminKey, ownKey);
+  assert.equal(readOptions(['controller', 'testnet', '--token-admin-key', 'none'], own).tokenAdminKey, '0x');
+  assert.equal(readOptions([...controller.slice(0, 4), '--account', 'a', '--token-admin-key', ownKey], nobody).tokenAdminKey, ownKey);
+  for (const argv of [['controller', 'testnet', '--admin', ADMIN], ['controller', 'testnet', '--admin', ADMIN, '--account', 'a'],
+    ['controller', 'testnet', '--token-admin-key', `0x02${'ab'.repeat(32)}`], ['controller', 'testnet', '--token-admin-key', `0x04${'ab'.repeat(32)}`],
+    ['controller', 'testnet', '--token-admin-key', '0x02ab'], ['controller', 'testnet', '--token-admin-key', '']]) {
+    assert.throws(() => readOptions(argv, argv.includes('--admin') ? nobody : own), /token-admin-key|admin key/, argv.join(' '));
+  }
   const replace = (from, to) => BRIDGE.map((value) => (value === from ? to : value));
   assert.match(readOptions(BRIDGE, nobody).predecessor, /^0x0{64}$/);
   assert.equal(readOptions([...BRIDGE, '--predecessor', PARTY(V(8)), '--predecessor-counterpart', `0x${'9'.repeat(64)}`], nobody).predecessor,
@@ -189,7 +219,7 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
   });
   const sign = ['--broadcast', '--keystore', keystore, '--password-file', password];
-  const controller = ['controller', 'local', '--admin', ADMIN];
+  const controller = ['controller', 'local', '--admin', ADMIN, '--token-admin-key', 'none'];
   const expect = (result, code, pattern) => {
     assert.equal(result.code, code, result.output);
     assert.match(result.output, pattern);
@@ -268,11 +298,16 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
   // With the account of .env: it pays, administers, is associated with the token and receives the genesis supply.
   const own = makeWallet(envFile);
   state.adminAddress = own;
+  // Its token has an admin key: the key of .env, which is what the network would report.
+  const ownKey = SigningKey.computePublicKey(readWallet(envFile).key, true).slice(2);
+  state.token.admin_key = { _type: 'ECDSA_SECP256K1', key: ownKey };
   expect(await run('controller', 'local', '--replace'), 1, new RegExp(`pays +${own}[^]*the account that pays[^]*needs .* HBAR and has 0\\.00`));
   expect(await run('controller', 'local', '--broadcast', '--replace'), 1, /needs .* HBAR and has 0\.00/);
   await rpc('anvil_setBalance', own, `0x${(10n ** 21n).toString(16)}`);
   expect(await run('controller', 'local', '--replace'), 0, /Nothing was sent/);
-  expect(await run('controller', 'local', '--broadcast', '--replace'), 0, /Minted 10,000,000 XFN to the administrator[^]*Hand the administration over/);
+  expect(await run('controller', 'local', '--replace'), 0, new RegExp(`token admin key +0x${ownKey}, the deployer's`));
+  expect(await run('controller', 'local', '--broadcast', '--replace'), 0,
+    /ok {3}the admin key is the deployer's[^]*Minted 10,000,000 XFN to the administrator[^]*Hand the administration over[^]*token-admin\.mjs metadata local[^]*token-admin\.mjs handover local[^]*token-admin\.mjs remove local/);
   const third = saved().controller;
   assert.notEqual(third.address, address);
   assert.equal(third.admin, own);
@@ -287,6 +322,56 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
   });
   expect(await verify(), 0, /ok {3}the genesis supply was minted[^]*as at deployment[^]*none appointed: nobody can mint[^]*In existence +10000000 XFN[^]*Token expires +2027-04-01/);
+
+  // The token's admin key is shown with what it can do, and so is a metadata field that is still empty.
+  expect(await verify(), 0, new RegExp(`Token admin key +one ECDSA key: ${ownKey}[^]*replace the supply key[^]*Metadata field +not set[^]*`
+    + 'WARNING {2}One key alone can change the token[^]*WARNING {2}The metadata field is not set'));
+  expect(await verify(records, '--token-admin', ownKey), 0, /ok {3}the token's admin key is the expected one/);
+  expect(await verify(records, '--token-admin', 'none'), 1, /FAIL the token has no admin key/);
+  expect(await verify(records, '--token-admin', 'nobody'), 1, /a key in hex/);
+  // token-admin.mjs plans each change of the admin key and sends nothing unless told to. What it sends are native
+  // Hedera transactions, which the local chain does not have: integration/live.mjs sends those to a real node.
+  const tokenAdmin = (...args) => new Promise((resolve) => {
+    child.execFile(process.execPath, [path.join(PROJECT, 'deploy/token-admin.mjs'), ...args, '--records', records], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, HEDERA_RPC_URL: rpcUrl, HEDERA_MIRROR_URL: `http://127.0.0.1:${mirror.address().port}`, XFN_DEPLOY_ENV: envFile },
+    }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
+  });
+  const members = [PrivateKey.generateED25519(), PrivateKey.generateED25519(), PrivateKey.generateECDSA()].map((key) => key.publicKey.toStringDer());
+  expect(await tokenAdmin('status', 'local'), 0, new RegExp(`Admin key +one ECDSA key: ${ownKey}[^]*Metadata field +not set[^]*Memo +https://token\\.fortisnet\\.io/hedera`));
+  expect(await tokenAdmin('metadata', 'local'), 0, /Plan: set the metadata field to https:\/\/token\.fortisnet\.io\/hedera[^]*Nothing was sent/);
+  expect(await tokenAdmin('metadata', 'local', '--broadcast'), 1, /need testnet or mainnet/);
+  expect(await tokenAdmin('handover', 'local', '--keys', members.join(','), '--threshold', '2'), 0,
+    new RegExp(`Plan: move the admin key to 2 of these 3 keys:[^]*${members[2]}[^]*Nothing was sent`));
+  expect(await tokenAdmin('handover', 'local', '--keys', members.join(','), '--threshold', '2', '--broadcast'), 1, /need testnet or mainnet/);
+  for (const [keys, threshold, why] of [[members.join(','), '1', /--threshold is from 2 to 3/], [members.join(','), '4', /--threshold is from 2 to 3/],
+    [members[0], '2', /two or more different/], [`${members[0]},${members[0]}`, '2', /two or more different/],
+    [`${members[0]},nonsense`, '2', /Not a Hedera public key/], ['', '2', /two or more different/]]) {
+    expect(await tokenAdmin('handover', 'local', '--keys', keys, '--threshold', threshold), 1, why);
+  }
+  expect(await tokenAdmin('remove', 'local'), 0, /Plan: remove the admin key for good[^]*no key can be set again[^]*Nothing was sent/);
+  expect(await tokenAdmin('sign', 'local', '0.0.77'), 1, /XFN_SIGNER_KEY/);
+  for (const args of [[], ['status'], ['status', 'nowhere'], ['erase', 'local'], ['sign', 'local'], ['status', 'local', '0.0.77']]) {
+    expect(await tokenAdmin(...args), 1, /Usage: token-admin\.mjs/);
+  }
+
+  state.token.metadata = Buffer.from('https://example.org/other').toString('base64');
+  expect(await verify(), 1, /FAIL the metadata field is empty or links to the metadata/);
+  state.token.metadata = Buffer.from('https://token.fortisnet.io/hedera').toString('base64');
+  // Moved to a multisig, and then removed: from then on nobody can change the token.
+  state.token.admin_key = contractKey('32080a0208021202'.padEnd(80, 'a'));
+  const moved = await verify(records, '--token-admin', ownKey);
+  expect(moved, 1, /Token admin key +several keys[^]*Metadata field +https:\/\/token\.fortisnet\.io\/hedera[^]*FAIL|FAIL the token's admin key is the expected one/);
+  assert.doesNotMatch(moved.output, /One key alone|metadata field is not set/);
+  expect(await tokenAdmin('metadata', 'local'), 0, /The metadata field is set already/);
+  expect(await tokenAdmin('status', 'local'), 0, /Admin key +several keys \(a list or threshold key\)/);
+  state.token.metadata = '';
+  expect(await tokenAdmin('metadata', 'local'), 1, /no longer a single key/);
+  state.token.metadata = Buffer.from('https://token.fortisnet.io/hedera').toString('base64');
+  state.token.admin_key = null;
+  expect(await tokenAdmin('remove', 'local'), 1, /Admin key +none: nobody can change the token[^]*has no admin key/);
+  const removed = await verify(records, '--token-admin', 'none');
+  expect(removed, 0, /ok {3}the token has no admin key: nobody can change it[^]*Token admin key +none: nobody can change the token/);
+  assert.doesNotMatch(removed.output, /replace the supply key/);
 
   // It is for any day of the token's life: what bridges minted and holders burned since is no fault.
   state.token.total_supply = '10499999000000';
@@ -330,6 +415,7 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
   const enough = await verify();
   expect(enough, 0, /Controller HBAR +95\.00, about 20 years of renewals/);
   assert.doesNotMatch(enough.output, /WARNING/);
+  assert.equal(JSON.parse((await verify(records, '--json')).output).state.tokenAdminKey, null);
   state.token.fee_schedule_key = CONTROLLER_KEY;
   expect(await verify(), 1, /FAIL no transfer fee[^]*not what the repository describes/);
 });

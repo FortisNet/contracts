@@ -16,12 +16,21 @@ import {ChainTypes} from "xfn-evm/ChainTypes.sol";
 /// @notice Creates XFN as a native Hedera Token Service (HTS) token and is the only account able to
 ///         change its supply. Holders use the HTS token at `token()`, not this contract: it has a
 ///         Hedera token ID, native transfers, and an ERC-20 interface.
-/// @dev The token is created without admin, KYC, freeze, wipe, pause or fee-schedule keys, and HTS
-///      keys absent at creation can never be added. So nobody can freeze, seize, pause, rename or
-///      delete it, and it can never charge a fee on transfers. Its supply key is this contract's
-///      `contractId` key: it works only while this contract's own code runs, and, unlike
-///      `delegatableContractId`, not through a delegatecall. The contract is not upgradeable, so its
-///      code is the complete list of what that key can do.
+/// @dev The token is created without KYC, freeze, wipe, pause, metadata or fee-schedule keys, and HTS
+///      keys absent at creation can never be added. So nobody can freeze, seize or pause it, and it can
+///      never charge a fee on transfers. Its supply key is this contract's `contractId` key: it works
+///      only while this contract's own code runs, and, unlike `delegatableContractId`, not through a
+///      delegatecall. The contract is not upgradeable, so its code is the complete list of what that
+///      key can do.
+///
+///      The token may be created with an admin key: the deployer's own. It is there to set the
+///      token's metadata field, which a contract cannot set, and to repair the token should this
+///      contract prove faulty. It is outside this contract and stronger than it: its holder can
+///      rename or delete the token, move its treasury and replace the supply key, and so mint
+///      without this contract, though never above the cap. It can be moved to a multisig and
+///      removed for good with native Hedera transactions; once removed, it can never be set again
+///      and what the paragraph above says holds for everything. Read the token's `admin_key` on a
+///      mirror node to see which of the two it is.
 ///
 ///      HTS mints to, and burns from, the token's treasury account only. This contract is that
 ///      account; it holds XFN only within a transaction, so any balance at rest was sent by mistake.
@@ -58,10 +67,12 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
 
     /// @dev The HTS system contract.
     address private constant HTS = address(0x167);
-    /// @dev HTS key-type bit 4 is the supply key. No other key is set, so none can ever be.
+    /// @dev HTS key-type bit 4 is the supply key.
     uint256 private constant SUPPLY_KEY = 1 << 4;
+    /// @dev HTS key-type bit 0 is the admin key. No key but these two is set, so no other can ever be.
+    uint256 private constant ADMIN_KEY = 1 << 0;
     /// @dev Where the token's metadata is published, as HIP-405 asks: its description and logos.
-    ///      Permanent, because the token has no admin key.
+    ///      Permanent once the token has no admin key.
     string private constant METADATA_URL = "https://token.fortisnet.io/hedera";
     int64 private constant AUTO_RENEW_PERIOD = 90 days;
 
@@ -169,6 +180,7 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     error InvalidBridgeMintLimit(uint256 requestedLimit);
     error InvalidChainId(uint64 chainId);
     error InvalidChainType(uint8 chainType);
+    error InvalidTokenAdminKey();
     error MinimumRecipientAmountNotMet(uint256 recipientAmount, uint256 minimumRecipientAmount);
     error NoPendingBridgeFee();
     error NoPendingBridgeMinter();
@@ -246,8 +258,19 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     /// @param admin Governance account (a TimelockController run by a multisig).
     /// @param initialSupply Genesis supply in base units, minted to `admin` by `mintGenesis`. Zero if
     ///        all supply on Hedera arrives through the bridge.
-    constructor(address admin, uint256 initialSupply) payable AccessControlDefaultAdminRules(ADMIN_DELAY, admin) {
+    /// @param tokenAdminKey The token's admin key: the deployer's compressed secp256k1 public key, 33
+    ///        bytes. The network takes it only if the account that sends this deployment holds it.
+    ///        Empty creates the token without an admin key, immutable from the start.
+    constructor(address admin, uint256 initialSupply, bytes memory tokenAdminKey)
+        payable
+        AccessControlDefaultAdminRules(ADMIN_DELAY, admin)
+    {
         if (initialSupply > MAX_SUPPLY) revert CapExceeded(initialSupply, MAX_SUPPLY);
+        // 0x02 or 0x03, then the x coordinate.
+        if (
+            tokenAdminKey.length != 0
+                && (tokenAdminKey.length != 33 || (tokenAdminKey[0] != 0x02 && tokenAdminKey[0] != 0x03))
+        ) revert InvalidTokenAdminKey();
 
         genesisRecipient = admin;
         pendingGenesisSupply = initialSupply;
@@ -257,7 +280,7 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         // Log the initial limit so the limit's history can be rebuilt from events alone.
         emit MaxBridgeMintAmountUpdated(0, DEFAULT_MAX_BRIDGE_MINT_AMOUNT);
 
-        token = _createToken();
+        token = _createToken(tokenAdminKey);
         emit TokenCreated(token);
 
         uint256 change = address(this).balance;
@@ -265,7 +288,7 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     }
 
     /// @dev Supply starts at zero: `admin` cannot be associated with a token that does not exist yet.
-    function _createToken() private returns (address created) {
+    function _createToken(bytes memory tokenAdminKey) private returns (address created) {
         IHederaTokenService.HederaToken memory definition;
         definition.name = "FortisNet Token";
         definition.symbol = "XFN";
@@ -273,9 +296,14 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         definition.treasury = address(this);
         definition.tokenSupplyType = true; // FINITE
         definition.maxSupply = int64(uint64(MAX_SUPPLY));
-        definition.tokenKeys = new IHederaTokenService.TokenKey[](1);
+        bool withAdminKey = tokenAdminKey.length != 0;
+        definition.tokenKeys = new IHederaTokenService.TokenKey[](withAdminKey ? 2 : 1);
         definition.tokenKeys[0].keyType = SUPPLY_KEY;
         definition.tokenKeys[0].key.contractId = address(this);
+        if (withAdminKey) {
+            definition.tokenKeys[1].keyType = ADMIN_KEY;
+            definition.tokenKeys[1].key.ECDSA_secp256k1 = tokenAdminKey;
+        }
         definition.expiry.autoRenewAccount = address(this);
         definition.expiry.autoRenewPeriod = AUTO_RENEW_PERIOD;
 
