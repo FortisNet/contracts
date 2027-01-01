@@ -22,4 +22,6 @@ from unreviewed results.
 
 The reviewed entries are OpenZeppelin custom error names and public DER
 test vectors in the vendored dependencies, and the names of the Algorand
-contracts' stored fields, which the compiled files hold in base64.
+contracts' stored fields, which the compiled files hold in base64, and the public
+key of the account that deployed XFN on Hedera, which the ledger shows as
+the token's admin key.
