@@ -194,11 +194,15 @@ The genesis supply is 10,000,000 XFN. It is fixed at deployment and adds to what
 `node deploy/wallet.mjs` makes the account that pays and writes it to `deploy/.env`, which only you can read and which
 is not part of the repository: its private key, which a wallet such as HashPack or MetaMask imports, and the 24 words
 it comes from. It shows the address; send HBAR to it, which creates its account on Hedera. It never overwrites a
-`.env` that is there.
+`.env` that is there. `node deploy/wallet.mjs --account` asks the network whether the account exists and shows both of
+its names, the `0x` address and the account ID; an account that HBAR has just made has no key on record until it
+sends its first transaction, which is in order.
 
 ```sh
 npm ci --ignore-scripts
 node deploy/wallet.mjs
+node deploy/wallet.mjs --account mainnet                # has the account been made yet? its 0x address, its
+                                                        # Hedera account ID (0.0.…) and the HBAR it holds
 node deploy/deploy.mjs controller testnet               # check everything and show the plan; sends nothing
 node deploy/deploy.mjs controller testnet --broadcast   # deploy, check, associate, mint the genesis supply and
                                                         # set the token's metadata field

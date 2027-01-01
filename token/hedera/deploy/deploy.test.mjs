@@ -12,10 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { PrivateKey } from '@hiero-ledger/sdk';
-import { SigningKey } from 'ethers';
+import { SigningKey, Wallet } from 'ethers';
 import { contractKeyNumber, creationHbar, readOptions, sameCode, tokenChecks } from './deploy.mjs';
 import { inYears, renewalHbar, yearsCovered } from './renewal.mjs';
-import { makeWallet, readWallet } from './wallet.mjs';
+import { describeAccount, makeWallet, readWallet } from './wallet.mjs';
 
 const PROJECT = path.resolve(import.meta.dirname, '..');
 const ADMIN = `0x${'ad'.repeat(20)}`;
@@ -160,6 +160,26 @@ test('the wallet script writes an account once, for its owner alone', () => {
   fs.writeFileSync(file, before.replace(/^XFN_DEPLOYER_KEY=.*$/m, `XFN_DEPLOYER_KEY=0x${'11'.repeat(32)}`));
   assert.throws(() => readWallet(file), /different accounts/);
   fs.rmSync(path.dirname(file), { recursive: true });
+});
+
+test('the wallet script says whether the account exists, and whether it is the account of the key', () => {
+  const wallet = { key: `0x${'11'.repeat(32)}`, address: new Wallet(`0x${'11'.repeat(32)}`).address };
+  const key = SigningKey.computePublicKey(wallet.key, true).slice(2);
+  const found = { id: '0.0.1234', evmAddress: wallet.address.toLowerCase(), tinybars: 2_000_000_001n, keyType: 'ECDSA_SECP256K1', key };
+  assert.deepEqual(describeAccount(wallet, null), { ok: false, lines: [describeAccount(wallet, null).lines[0]] });
+  assert.match(describeAccount(wallet, null).lines[0], /No account yet/);
+  const good = describeAccount(wallet, found);
+  assert.equal(good.ok, true);
+  assert.deepEqual(good.lines.slice(0, 2), ['Account ID   0.0.1234', 'Holds        20.00000001 HBAR']);
+  // Made by a transfer of HBAR and not used yet: the network has no key for it so far.
+  const fresh = describeAccount(wallet, { ...found, keyType: null, key: null });
+  assert.equal(fresh.ok, true);
+  assert.match(fresh.lines[2], /none on record yet/);
+  for (const other of [{ evmAddress: ADMIN }, { keyType: 'ED25519' }, { key: `02${'22'.repeat(32)}` }]) {
+    const bad = describeAccount(wallet, { ...found, ...other });
+    assert.equal(bad.ok, false);
+    assert.match(bad.lines.at(-1), /^FAIL .*Do not deploy with it/);
+  }
 });
 
 // ---------------------------------------------------------------- whole deployments
