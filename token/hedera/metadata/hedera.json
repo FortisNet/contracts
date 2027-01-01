@@ -5,5 +5,9 @@
   "lightLogoType": "image/svg+xml",
   "darkLogo": "https://token.fortisnet.io/assets/xfn-token.svg",
   "darkLogoType": "image/svg+xml",
-  "website": "https://token.fortisnet.io"
+  "website": "https://token.fortisnet.io",
+  "properties": {
+    "twitter": "fortisnet",
+    "telegram": "https://t.me/FortisNet"
+  }
 }

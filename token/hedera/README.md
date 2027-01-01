@@ -75,6 +75,7 @@ XFN is live on Hedera since 1 January 2027, deployed from the release
 | Contract ID | [`0.0.11004723`](https://hashscan.io/mainnet/contract/0.0.11004723) |
 | EVM address | `0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14` |
 | Contract | `FortisNetTokenController`, not upgradeable; nobody holds a key that could change or delete it |
+| Source | verified, an exact match: see [Verified source](#verified-source) |
 | Administrator | the deployer's account, below |
 | Bridge | none appointed, so nothing more can be minted |
 | Bridge mints | not paused, at most 1,000,000 XFN in one mint |
@@ -118,10 +119,32 @@ Until those handovers, this one key is the whole of the governance. Keep a copy 
 | 97 HBAR sent to the controller for renewals | [`0.0.11004648@1798836510.715471991`](https://hashscan.io/mainnet/transaction/1798836515.946315104) | 97 HBAR and the fee |
 
 [`deploy/deployments.json`](deploy/deployments.json) holds the record, and `node deploy/verify.mjs mainnet` checks
-all of it against the network; it needs no key. The controller's source is published on
-[Sourcify](https://repo.sourcify.dev/295/0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14) as an exact match since
-1 January 2027, so [HashScan](https://hashscan.io/mainnet/contract/0.0.11004723/source) shows the contract as
-verified, with its source.
+all of it against the network; it needs no key.
+
+### Verified source
+
+The controller's code is public and verified: anyone can read the Solidity source of the contract that controls the
+token, and be sure it is the code that runs on Hedera.
+
+| | |
+| --- | --- |
+| Source on HashScan | <https://hashscan.io/mainnet/contract/0.0.11004723/source> |
+| Source on Sourcify | <https://repo.sourcify.dev/295/0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14> |
+| Result | exact match, of the creation code and of the runtime code, since 1 January 2027 |
+| Contract | `FortisNetTokenController`, built with Solidity 0.8.37 for the Cancun EVM, optimizer on with 800 runs |
+
+What "verified" means here: [Sourcify](https://sourcify.dev), an independent service, compiled the source of this
+repository with the same compiler and settings and got, byte for byte, the code that is on the network at
+`0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14`. An exact match also covers the compiler's metadata, so the files shown
+are the very files that were compiled, comments included. HashScan, Hedera's explorer, reads that result and shows
+the contract as verified, with its source files and its functions.
+
+The token itself, `0.0.11004724`, is a native Hedera token and has no code of its own to verify: its rules are the
+network's, and its settings are what [Token on mainnet](#token-on-mainnet) lists. Everything that is particular to
+XFN, which is who may mint and burn and under what limits, is in the controller, and that is the verified code.
+
+It was published with `node deploy/deploy.mjs controller mainnet --check ADDRESS --verify`, which sends nothing to
+Hedera, and anyone can repeat the comparison with `node deploy/verify.mjs mainnet`.
 
 ### Renewal
 
@@ -259,7 +282,9 @@ then stays empty for good and only the memo carries the link.
 
 **Metadata.** Hedera keeps no hash of the metadata file, only the link. What the file says is therefore only as
 lasting as the website: `metadata/hedera.json` and `metadata/xfn-token.svg` are what is published, and
-`node deploy/metadata.mjs --live` checks that the website serves exactly them. The link is in two places. The memo
+`node deploy/metadata.mjs --live` checks that the website serves exactly them. Beside the description, the logos
+and the website, the file names FortisNet's X handle and Telegram link under `properties`, which exchanges such as
+SaucerSwap show with the token. The link is in two places. The memo
 carries it from the token's creation, as HIP-405 first described. The `metadata` field
 ([HIP-646](https://hips.hedera.com/hip/hip-646)) is where wallets, explorers and exchanges look today; a contract
 cannot set it ([HIP-1028](https://hips.hedera.com/hip/hip-1028) is deferred), so the deployer sets it with the admin
