@@ -91,6 +91,8 @@ pub struct Config {
     /// May pause the bridge and cancel proposals. Can never unpause or change anything.
     pub pauser: Address,
     pub token: Address,
+    /// The account that issues the asset. It is locked, and XFN sent to it is destroyed, so it is never a recipient.
+    pub issuer: Address,
     pub genesis_recipient: Address,
     /// Zero once the genesis supply is minted.
     pub pending_genesis: u128,
@@ -191,6 +193,7 @@ impl Controller {
         if asset.symbol() != String::from_str(&env, "XFN") || asset.decimals() != 7 {
             panic_with_error!(&env, Error::InvalidToken);
         }
+        let issuer = issuer_of(&env, &asset.name());
         if genesis_supply > MAX_SUPPLY {
             panic_with_error!(&env, Error::CapExceeded);
         }
@@ -201,6 +204,7 @@ impl Controller {
                 genesis_recipient: admin.clone(),
                 admin,
                 token,
+                issuer,
                 pending_genesis: genesis_supply,
                 supply: 0,
                 bridge_minter: None,
@@ -255,7 +259,7 @@ impl Controller {
         if gross_amount > config.max_bridge_mint {
             panic_with_error!(&env, Error::AmountAboveLimit);
         }
-        if recipient == env.current_contract_address() || recipient == config.token {
+        if never_a_recipient(&env, &config, &recipient) {
             panic_with_error!(&env, Error::InvalidRecipient);
         }
         let zero = BytesN::from_array(&env, &[0; 32]);
@@ -469,7 +473,7 @@ impl Controller {
             if fee_bps > 0 && treasury.is_none() {
                 panic_with_error!(&env, Error::TreasuryRequired);
             }
-            if treasury == Some(env.current_contract_address()) || treasury.as_ref() == Some(&config.token) {
+            if treasury.as_ref().is_some_and(|treasury| never_a_recipient(&env, config, treasury)) {
                 panic_with_error!(&env, Error::InvalidRecipient);
             }
             config.bridge_fee_bps = fee_bps;
@@ -517,6 +521,27 @@ impl Controller {
     /// Account layout of a registered chain; zero if it is not registered.
     pub fn chain_type(env: Env, chain_id: u64) -> u32 {
         chain_type(&env, chain_id)
+    }
+    /// The most `bridge` could mint in one transfer as things stand, or zero if it could mint nothing: it is not
+    /// the appointed bridge, mints are paused, or a fee is set whose treasury cannot hold XFN. A bridge asks
+    /// this before it lets a transfer be burned on the other chain, where it could no longer be refunded.
+    pub fn mintable_by(env: Env, bridge: Address) -> u128 {
+        let config = load(&env);
+        let fee_payable = match &config.treasury {
+            Some(treasury) => holds_xfn(&env, &config, treasury),
+            None => true,
+        };
+        if config.paused || config.bridge_minter != Some(bridge) || (config.bridge_fee_bps > 0 && !fee_payable) {
+            return 0;
+        }
+        config.max_bridge_mint
+    }
+    /// Whether a bridge mint to `recipient` can be delivered: an account needs a trustline to XFN, and the
+    /// controller, the asset contract and the issuer are never recipients. A trustline whose limit is too low is
+    /// not seen here; such a mint fails and can be repeated once the limit is raised.
+    pub fn can_receive(env: Env, recipient: Address) -> bool {
+        let config = load(&env);
+        !never_a_recipient(&env, &config, &recipient) && holds_xfn(&env, &config, &recipient)
     }
     pub fn pending(env: Env, slot: Slot) -> Option<Pending> {
         env.storage().persistent().get(&Key::Pending(slot))
@@ -590,6 +615,31 @@ fn require_minter(env: &Env, config: &Config) {
     match &config.bridge_minter {
         Some(minter) => minter.require_auth(),
         None => panic_with_error!(env, Error::NoBridgeMinter),
+    }
+}
+
+/// The controller and the asset contract have no use for XFN, and the issuer destroys what it receives.
+fn never_a_recipient(env: &Env, config: &Config, address: &Address) -> bool {
+    *address == env.current_contract_address() || *address == config.token || *address == config.issuer
+}
+
+/// Whether `holder` can hold XFN. The asset contract has no balance to report for an account without a
+/// trustline. This only reads: trying a mint and undoing it would tell more, but makes nodes underestimate the
+/// transaction and then reject it.
+fn holds_xfn(env: &Env, config: &Config, holder: &Address) -> bool {
+    matches!(token::TokenClient::new(env, &config.token).try_balance(holder), Ok(Ok(_)))
+}
+
+/// The issuer of a classic asset, from the name its contract reports: `XFN:G...`.
+fn issuer_of(env: &Env, name: &String) -> Address {
+    let mut text = [0u8; 60];
+    if name.len() != 60 {
+        panic_with_error!(env, Error::InvalidToken);
+    }
+    name.copy_into_slice(&mut text);
+    match core::str::from_utf8(&text[4..]) {
+        Ok(issuer) if text.starts_with(b"XFN:") => Address::from_str(env, issuer),
+        _ => panic_with_error!(env, Error::InvalidToken),
     }
 }
 

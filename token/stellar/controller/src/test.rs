@@ -81,6 +81,56 @@ fn fails(call: impl FnOnce()) -> bool {
     std::panic::catch_unwind(AssertUnwindSafe(call)).is_err()
 }
 
+/// A contract that answers like an asset contract with whatever it was deployed with. The real one always has
+/// 7 decimals and the name `XFN:<issuer>`, so only a stand-in shows that the controller insists on both.
+mod stand_in {
+    use soroban_sdk::{contract, contractimpl, Env, String};
+
+    #[contract]
+    pub struct Asset;
+
+    #[contractimpl]
+    impl Asset {
+        pub fn __constructor(env: Env, decimals: u32, name: String) {
+            env.storage().instance().set(&0u32, &decimals);
+            env.storage().instance().set(&1u32, &name);
+        }
+        pub fn symbol(env: Env) -> String {
+            String::from_str(&env, "XFN")
+        }
+        pub fn decimals(env: Env) -> u32 {
+            env.storage().instance().get(&0u32).unwrap()
+        }
+        pub fn name(env: Env) -> String {
+            env.storage().instance().get(&1u32).unwrap()
+        }
+    }
+}
+
+#[test]
+fn deployment_refuses_a_contract_that_does_not_answer_like_the_asset() {
+    let env = Env::default();
+    let admin = account(&env, 1);
+    let real = asset(&env, b"XFN\0");
+    let name = token::StellarAssetClient::new(&env, &real.token).name();
+    let mut text = [0u8; 60];
+    name.copy_into_slice(&mut text);
+    let changed = |at: usize, byte: u8| {
+        let mut other = text;
+        other[at] = byte;
+        String::from_bytes(&env, &other)
+    };
+    let deploys = |decimals: u32, name: String| {
+        let token = env.register(stand_in::Asset, (decimals, name));
+        !fails(|| drop(env.register(Controller, (&admin, &token, GENESIS))))
+    };
+    assert!(deploys(7, name.clone()), "the stand-in is accepted when it answers like the asset");
+    assert!(!deploys(6, name.clone()), "other decimals");
+    assert!(!deploys(7, String::from_str(&env, "XFN")), "a name without an issuer");
+    assert!(!deploys(7, changed(2, b'M')), "a name that does not begin with XFN:");
+    assert!(!deploys(7, changed(59, 0xff)), "a name that is not text");
+}
+
 #[test]
 fn genesis_is_minted_once_and_only_after_the_asset_is_handed_over() {
     let env = Env::default();
@@ -175,6 +225,7 @@ fn mint_refuses_bad_input() {
     assert_eq!(w.mint(1, 1, &bob, XFN, XFN + 1), Err(Error::MinimumNotMet));
     assert_eq!(w.mint(1, 1, &w.controller.address, XFN, 0), Err(Error::InvalidRecipient));
     assert_eq!(w.mint(1, 1, &w.asset.token, XFN, 0), Err(Error::InvalidRecipient));
+    assert_eq!(w.mint(1, 1, &w.asset.issuer, XFN, 0), Err(Error::InvalidRecipient));
     let unknown = w.controller.try_mint_for_bridge(&w.hash(1), &2, &w.hash(1), &0, &bob, &XFN, &0);
     assert_eq!(flat(unknown), Err(Error::ChainNotRegistered));
     assert_eq!(w.controller.supply(), supply);
@@ -207,6 +258,43 @@ fn bridge_fee_goes_to_the_treasury() {
     assert_eq!(w.mint(2, 2, &bob, 49, 0), Ok((49, 0)));
     assert_eq!(w.mint(3, 3, &treasury, 100 * XFN, 0), Ok((100 * XFN, 0)));
     assert_eq!(w.controller.supply(), GENESIS + 200 * XFN + 49);
+}
+
+#[test]
+fn says_what_a_bridge_could_mint_now() {
+    let (w, minter) = World::with_bridge();
+    let (c, treasury) = (&w.controller, account(&w.env, 3));
+    assert_eq!(c.mintable_by(&minter), DEFAULT_MAX_BRIDGE_MINT);
+    assert_eq!(c.mintable_by(&contract(&w.env)), 0, "another bridge");
+    c.pause(&w.admin);
+    assert_eq!(c.mintable_by(&minter), 0, "paused");
+    c.unpause();
+    // A fee whose treasury has no trustline would make every mint fail. Without a fee the treasury is not paid.
+    c.set_bridge_fee(&100, &Some(treasury.clone()));
+    assert_eq!(c.mintable_by(&minter), 0, "the fee has nowhere to go");
+    c.set_bridge_fee(&0, &Some(treasury.clone()));
+    assert_eq!(c.mintable_by(&minter), DEFAULT_MAX_BRIDGE_MINT);
+    c.set_bridge_fee(&100, &Some(treasury.clone()));
+    w.asset.trust(&w.env, &treasury, i64::MAX);
+    assert_eq!(c.mintable_by(&minter), DEFAULT_MAX_BRIDGE_MINT);
+    c.lower_max_bridge_mint(&XFN);
+    assert_eq!(c.mintable_by(&minter), XFN);
+    c.clear_bridge_minter();
+    assert_eq!(c.mintable_by(&minter), 0, "no longer appointed");
+}
+
+#[test]
+fn says_who_can_receive_and_never_pays_the_issuer() {
+    let w = World::new();
+    let c = &w.controller;
+    assert_eq!(c.config().issuer, w.asset.issuer);
+    assert!(c.can_receive(&w.asset.holder(&w.env, 2)));
+    assert!(c.can_receive(&contract(&w.env)), "a contract needs no trustline");
+    assert!(!c.can_receive(&account(&w.env, 3)), "an account without a trustline");
+    for never in [&w.asset.issuer, &w.asset.token, &c.address] {
+        assert!(!c.can_receive(never));
+        assert_eq!(flat(c.try_set_bridge_fee(&0, &Some(never.clone()))), Err(Error::InvalidRecipient));
+    }
 }
 
 #[test]
@@ -293,6 +381,39 @@ fn handover_leaves_the_old_administrator_nothing() {
         assert_eq!(flat(w.controller.try_activate(&slot)), Err(Error::NoSuchProposal));
     }
     assert_eq!(flat(w.controller.try_pause(&w.admin)), Err(Error::NotAuthorizedRole));
+}
+
+#[test]
+fn a_pauser_of_its_own_stays_through_a_handover() {
+    let w = World::new();
+    let (next, pauser) = (account(&w.env, 2), account(&w.env, 3));
+    w.controller.set_pauser(&pauser);
+    w.controller.propose(&Proposal::Admin(next.clone()));
+    w.wait(2 * DAY);
+    w.controller.activate(&Slot::Admin);
+    let config = w.controller.config();
+    assert_eq!((config.admin, config.pauser), (next, pauser));
+}
+
+#[test]
+fn immediate_changes_refuse_what_changes_nothing() {
+    let w = World::new();
+    assert_eq!(flat(w.controller.try_lower_max_bridge_mint(&0)), Err(Error::InvalidAmount));
+    assert_eq!(flat(w.controller.try_lower_max_bridge_mint(&DEFAULT_MAX_BRIDGE_MINT)), Err(Error::InvalidAmount));
+    assert_eq!(flat(w.controller.try_clear_bridge_minter()), Err(Error::NoBridgeMinter));
+}
+
+#[test]
+fn the_administrator_is_never_appointed_as_bridge() {
+    // `propose` refuses the administrator as bridge, and a handover voids every waiting proposal, so no call leads
+    // here. The check at activation is a second line, reached only by a proposal written straight into storage.
+    let w = World::new();
+    w.env.as_contract(&w.controller.address, || {
+        let pending = Pending { proposal: Proposal::BridgeMinter(w.admin.clone()), ready_at: START };
+        w.env.storage().persistent().set(&Key::Pending(Slot::BridgeMinter), &pending);
+    });
+    assert_eq!(flat(w.controller.try_activate(&Slot::BridgeMinter)), Err(Error::InvalidProposal));
+    assert_eq!(w.controller.config().bridge_minter, None);
 }
 
 #[test]

@@ -59,10 +59,35 @@ const deploy = async (...args) => {
 const tokenArgs = ['token', 'local', '--admin', address.admin, '--issuer', 'issuer', '--deployer', 'deployer'];
 const plan = await deploy(...tokenArgs);
 check('a plan sends nothing', plan.ok && plan.output.includes('Nothing was sent') && !fs.existsSync(records));
+// On the public network the asset's info file has to be online first, because the issuer's home domain is locked
+// in with it. XFN_STELLAR_TOML_URL switches that check on here, at an address where nothing answers.
+const script = (name) => path.join(PROJECT, 'deploy', name);
+const unpublished = await promisify(execFile)(process.execPath,
+  [script('deploy.mjs'), ...tokenArgs, '--broadcast', '--wasm', wasm, '--records', records],
+  { env: { ...env, XFN_STELLAR_TOML_URL: 'http://127.0.0.1:1/.well-known/stellar.toml' } }).then(() => 'deployed', (error) => error.stderr);
+const untouched = await (await fetch(`${NETWORK.horizon}/accounts/${address.issuer}`)).json();
+check('nothing is sent while the info file is not published',
+  /stellar\.toml/.test(unpublished) && !fs.existsSync(records) && !untouched.home_domain);
+
+// XFN issued before the deployment would exist outside the controller's count, also where no trustline shows it.
+await stellar('keys', 'generate', 'early', '--fund');
+const earlyIssuer = await stellar('keys', 'address', 'early');
+await stellar('tx', 'new', 'create-claimable-balance', '--source-account', 'early', '--asset', `XFN:${earlyIssuer}`,
+  '--amount', '10000000', '--claimant', address.alice);
+const preissued = await deploy('token', 'local', '--admin', address.admin, '--issuer', 'early', '--deployer', 'deployer',
+  '--records', path.join(work, 'early.json'), '--broadcast');
+check('an issuer that has issued XFN into a claimable balance is refused', !preissued.ok && /already issued XFN/.test(preissued.output));
+
 const deployed = await deploy(...tokenArgs, '--broadcast');
 check('the token deploys, passes its checks and locks the issuer', deployed.ok, deployed.ok ? '' : deployed.output);
 if (!deployed.ok) process.exit(1);
 const { token, controller, issuer } = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
+check('the locked issuer names the home domain', (await (await fetch(`${NETWORK.horizon}/accounts/${issuer}`)).json()).home_domain === 'token.fortisnet.io');
+const verify = (...args) => run(process.execPath, script('verify.mjs'), 'local', '--records', records, '--wasm', wasm, ...args)
+  .then((output) => ({ ok: true, output }), (error) => ({ ok: false, output: `${error.stdout}${error.stderr}` }));
+const verified = await verify();
+check('anyone can verify the token without a key', verified.ok && verified.output.includes('Every check passed'),
+  verified.ok ? '' : verified.output.slice(-300));
 
 const groups = ['a', 'b'].map(() => Array.from({ length: 16 }, () => Wallet.createRandom()));
 const [groupA, groupB] = groups;
@@ -184,6 +209,11 @@ const register = (t) => {
   });
 };
 check('a recipient without a trustline is refused before the source burn', (await register(incoming(address.stranger, 1))).error === '12');
+check('and so is the issuer, which would destroy it', (await register(incoming(issuer, 1))).error === '12');
+check('and an amount above the limit for one mint', (await register({ ...incoming(address.bob, 1), amount: 1_000_001n * XFN })).error === '4');
+await must('admin', controller, 'pause', { caller: address.admin });
+check('and any transfer while mints are paused', (await register(incoming(address.bob, 1))).error === '17');
+await must('admin', controller, 'unpause');
 // As large as the numbers of chains that use a hash.
 const arriving = incoming(address.bob, 2n ** 256n - 1n);
 const registered = await register(arriving);
@@ -246,6 +276,10 @@ if (!early.ok) {
 }
 check('an unused transfer is refunded in full', (await balance(address.alice)) - beforeRefund === 500n * XFN);
 check('nothing is left in escrow', (await balance(bridge)) === 0n);
+
+const atTheEnd = await verify('--admin', address.admin, '--bridge', next.address);
+check('the token still verifies, with the new bridge as the one that can mint', atTheEnd.ok, atTheEnd.ok ? '' : atTheEnd.output.slice(-300));
+check('and verification fails for another bridge than the one expected', !(await verify('--bridge', 'none')).ok);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);
