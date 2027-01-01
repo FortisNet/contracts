@@ -6,13 +6,15 @@
 //
 // It takes the controller from the deployment records and asks the network for everything else: that the controller
 // runs this build's code and nobody holds a key to it, that the token is the one it made and nobody can change it
-// or charge a fee on its transfers, who administers, which bridge may mint, and how much XFN there is. On mainnet it
-// also fetches the published metadata. HEDERA_RPC_URL and HEDERA_MIRROR_URL choose other endpoints.
+// or charge a fee on its transfers, who administers, which bridge may mint, how much XFN there is, and for how long
+// the controller's HBAR pays for renewals. On mainnet it also fetches the published metadata. HEDERA_RPC_URL and
+// HEDERA_MIRROR_URL choose other endpoints.
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DeployError, NETWORKS, hbar, inspect, readRecords, rpc, view } from './deploy.mjs';
 import { checkLive } from './metadata.mjs';
+import { WARN_YEARS, exchangeRate, inYears, yearsCovered } from './renewal.mjs';
 
 const UNIT = 1_000_000n;
 const ZERO = `0x${'0'.repeat(40)}`;
@@ -42,6 +44,8 @@ export async function verify(networkName, records) {
   const minter = read('getBridgeMinter()(address)');
   const supply = BigInt(read('pendingGenesisSupply()(uint256)')) === 0n ? 'minted' : 'not minted yet';
   const total = BigInt(view(network, details.token, 'totalSupply()(uint256)')[0].split(' ')[0]);
+  const balance = BigInt(await rpc(network, 'eth_getBalance', [entry.address, 'latest']));
+  const years = yearsCovered(balance, await exchangeRate(network));
   const lines = [
     `XFN on ${networkName}: token ${details.tokenId} (${details.token}), controller ${details.contractId} (${entry.address})`,
     ...checks.map(([label, passed]) => `  ${passed ? 'ok  ' : 'FAIL'} ${label}`),
@@ -51,8 +55,12 @@ export async function verify(networkName, records) {
     `  Bridge mints      ${read('isBridgePaused()(bool)') === 'true' || read('isBridgePaused()(bool)') === true ? 'paused' : 'not paused'}, fee ${Number(read('getBridgeFee()(uint256)').split(' ')[0]) / 100}%`,
     `  Genesis supply    ${supply}`,
     `  In existence      ${total / UNIT} XFN of 2000000000`,
-    `  Controller HBAR   ${hbar(BigInt(await rpc(network, 'eth_getBalance', [entry.address, 'latest'])))}, which pays for the token's renewal`,
+    `  Controller HBAR   ${hbar(balance)}, ${inYears(years)} of renewals at today's price`,
   ];
+  // Not a failure: Hedera does not collect renewals today, and the token is what the repository describes.
+  if (years < WARN_YEARS) {
+    lines.push('', `  WARNING  The controller holds under ${WARN_YEARS} years of renewals. Add HBAR with: node deploy/renewal.mjs ${networkName}`);
+  }
   return { lines, ok: checks.every(([, passed]) => passed) };
 }
 

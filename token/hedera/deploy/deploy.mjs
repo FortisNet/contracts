@@ -224,7 +224,7 @@ export async function rpc(network, method, params = []) {
 }
 
 /** GET from the mirror node; null when it does not know the entity. */
-async function mirror(network, route) {
+export async function mirror(network, route) {
   const response = await fetch(`${mirrorUrl(network)}/api/v1/${route}`, { signal: AbortSignal.timeout(20_000) });
   if (response.status === 404) return null;
   if (!response.ok) refuse(`The mirror node answered HTTP ${response.status}`);
@@ -540,6 +540,7 @@ function nextSteps(options, address, details) {
       ]),
       ...(options.adminIsSingleKey ? ['Hand the administration over to a multisig: beginDefaultAdminTransfer, then acceptDefaultAdminTransfer two days later'] : []),
       'Grant BRIDGE_MINTER_PAUSE_ROLE to an emergency account, then revoke it from the administrator',
+      `Give the controller HBAR for 20 years of renewals: node deploy/renewal.mjs ${options.networkName} --broadcast`,
     ];
   }
   const chain = options.network.chainId;

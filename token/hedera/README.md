@@ -16,7 +16,8 @@ src/InterledgerBridgeHedera.sol    Moves XFN between Hedera and one other chain
 test/                              Foundry tests against a mock of HTS
 integration/                       The same rules checked on a real Hedera consensus node
 deploy/                            Deployment scripts: the deployer's account, the deployment, the check of the
-                                   published metadata, and `verify.mjs`, which checks the token without a key
+                                   published metadata, `verify.mjs`, which checks the token without a key, and
+                                   `renewal.mjs`, which gives the controller the HBAR that pays for renewals
 metadata/                          The token's HIP-405 file and logo, for token.fortisnet.io
 lib/hiero-contracts/               Official HTS interface files
 ```
@@ -112,6 +113,7 @@ node deploy/wallet.mjs
 node deploy/deploy.mjs controller testnet               # check everything and show the plan; sends nothing
 node deploy/deploy.mjs controller testnet --broadcast   # deploy, check, associate and mint the genesis supply
 node deploy/verify.mjs testnet                          # afterwards, by anyone: reads only and needs no key
+node deploy/renewal.mjs testnet --broadcast             # give the controller HBAR for 20 years of renewals
 ```
 
 [`deploy/deploy.mjs`](deploy/deploy.mjs) needs Node.js 22+ and Foundry. Before sending, it checks the network, the
@@ -157,10 +159,23 @@ there. Until the cause is undone it is not minted while the bridge is paused or 
 is below its amount, or while the fee treasury cannot receive XFN. Before pausing for long, removing a bridge or
 lowering the limit, have the validators stop signing new transfers first.
 
-**Renewal.** Hedera charges for keeping a token and a contract, and the token names the controller as the account
-that pays for its renewal. The controller holds no HBAR after deployment. Hedera does not collect these charges for
-tokens and contracts today; before it starts, send the controller HBAR with a native transfer. `verify.mjs` shows its
-balance. `recoverHbar` lets the recovery role take that HBAR out again, so keep that role with the administrator.
+**Renewal.** Hedera means to charge rent for keeping a token and a contract, every 90 days, and the token names the
+controller as the account that pays. No key can name another. The controller holds no HBAR after deployment. Hedera
+does not collect this rent today, and the network's rule for an unpaid one is that the token or contract expires and,
+after a grace period, is removed. So the controller is given HBAR ahead of time:
+
+```sh
+node deploy/renewal.mjs mainnet               # what it holds, and what 20 years need
+node deploy/renewal.mjs mainnet --broadcast   # send the difference from the account of deploy/.env
+```
+
+The script counts 2.6 US cents every 90 days for the contract, which is Hedera's published price, and the same for
+the token, for which Hedera has published none. That is about 21 cents a year, and 20 years are about 100 HBAR at
+4.4 cents for 1 HBAR. Rent is priced in dollars, so the HBAR it takes moves with the exchange rate: the script
+reads today's rate and sends only what is missing, and `--years` plans for another span. `verify.mjs` shows how many
+years the balance pays for and warns below five. Anyone can add HBAR with a native transfer; an EVM call with HBAR is
+refused, because the controller has no `receive` function. `recoverHbar` lets the recovery role take the HBAR out
+again, so keep that role with the administrator.
 
 **The single key at the start.** Until the handover, the key in `deploy/.env` is the whole of the governance. Hand
 over to a multisig soon, and before a bridge is appointed.

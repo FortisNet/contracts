@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { contractKeyNumber, creationHbar, readOptions, sameCode, tokenChecks } from './deploy.mjs';
+import { inYears, renewalHbar, yearsCovered } from './renewal.mjs';
 import { makeWallet, readWallet } from './wallet.mjs';
 
 const PROJECT = path.resolve(import.meta.dirname, '..');
@@ -54,6 +55,17 @@ test('compares code byte for byte, except immutable values', () => {
   const artifact = { deployedBytecode: { object: '0x6000000060', immutableReferences: { 7: [{ start: 1, length: 2 }] } } };
   assert.ok(sameCode('0x60aabb0060', artifact));
   for (const code of ['0x', '0x60aabb0160', '0x60aabb00', '0x60aabb006000']) assert.ok(!sameCode(code, artifact));
+});
+
+test('works out the HBAR that renewals need', () => {
+  const rate = { cent_equivalent: 130833, hbar_equivalent: 30000 }; // 4.36 cents for 1 HBAR
+  // Two fees of 2.6 cents every 90 days are 21.09 cents a year.
+  assert.equal(renewalHbar(20, rate), 97);
+  assert.equal(renewalHbar(100, rate), 484);
+  assert.equal(Math.floor(yearsCovered(97n * 10n ** 18n, rate)), 20);
+  assert.equal(yearsCovered(0n, rate), 0);
+  assert.deepEqual([0, 0.9, 1, 1.9, 20.05].map(inYears), ['less than a year', 'less than a year', 'about 1 year', 'about 1 year', 'about 20 years']);
+  assert.throws(() => renewalHbar(20, { cent_equivalent: 0, hbar_equivalent: 30000 }), /exchange rate/);
 });
 
 test('sends twice the creation fee at the current rate', () => {
@@ -265,6 +277,24 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
   });
   expect(await verify(), 0, /ok {3}genesis supply is already minted[^]*none appointed: nobody can mint[^]*In existence +10000000 XFN/);
+
+  // The controller pays for renewals. Too little HBAR is a warning, not a failure, and renewal.mjs says what is missing.
+  const renewal = (...args) => new Promise((resolve) => {
+    child.execFile(process.execPath, [path.join(PROJECT, 'deploy/renewal.mjs'), ...args, '--records', records], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, HEDERA_RPC_URL: rpcUrl, HEDERA_MIRROR_URL: `http://127.0.0.1:${mirror.address().port}` },
+    }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
+  });
+  await rpc('anvil_setBalance', third.address, `0x${(10n * 10n ** 18n).toString(16)}`);
+  expect(await verify(), 0, /Controller HBAR +10\.00, about 2 years of renewals[^]*WARNING {2}The controller holds under 5 years/);
+  expect(await renewal('local'), 0, /Holds +10\.00 HBAR, about 2 years[^]*20 +years need +95 HBAR[^]*To send +85 HBAR[^]*Nothing was sent/);
+  expect(await renewal('local', '--years', '100'), 0, /100 years need +473 HBAR[^]*To send +463 HBAR/);
+  expect(await renewal('local', '--broadcast'), 1, /needs testnet or mainnet/);
+  expect(await renewal('local', '--years', '0'), 1, /whole number/);
+  await rpc('anvil_setBalance', third.address, `0x${(95n * 10n ** 18n).toString(16)}`);
+  expect(await renewal('local', '--broadcast'), 0, /To send +nothing: it holds enough/);
+  const enough = await verify();
+  expect(enough, 0, /Controller HBAR +95\.00, about 20 years of renewals/);
+  assert.doesNotMatch(enough.output, /WARNING/);
   state.token.fee_schedule_key = CONTROLLER_KEY;
   expect(await verify(), 1, /FAIL no transfer fee[^]*not what the repository describes/);
 });

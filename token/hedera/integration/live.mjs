@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as H from '@hiero-ledger/sdk';
+import { sendHbar } from '../deploy/renewal.mjs';
 import { AbiCoder, Interface, Wallet, concat, id as keccakText, keccak256, sha256, toBeHex, zeroPadValue } from 'ethers';
 
 const NODE = process.env.HEDERA_NODE ?? '127.0.0.1:50211';
@@ -437,8 +438,13 @@ check('the bridge fee is lowered at once', r.ok && (await view(controllerId, con
 
 // ---------------------------------------------------------------- mistakes
 check('controller holds no XFN at rest', (await balance(controller)) === 0n);
-await native(new H.TransferTransaction().addHbarTransfer(alice.id, new H.Hbar(-5))
-  .addHbarTransfer(H.AccountId.fromString(controllerId.toString()), new H.Hbar(5)), alice.key);
+// The transfer that deploy/renewal.mjs makes, which is how the controller gets the HBAR that pays for renewals.
+const payer = H.Client.forNetwork({ [NODE]: new H.AccountId(3) }).setOperator(alice.id, alice.key);
+const hbarBefore = BigInt((await hbarOf(controllerId)).toString());
+const funded = await sendHbar(payer, alice.id, controllerId.toString(), 5);
+payer.close();
+check('the renewal transfer reaches the controller', funded.status === 'SUCCESS'
+  && BigInt((await hbarOf(controllerId)).toString()) - hbarBefore === 500_000_000n, funded.status);
 r = await call(admin, 'recoverHbar', [admin.address]);
 check('HBAR sent natively is recoverable', r.ok
   && (await hbarOf(controllerId)).isZero(), revertName(r));
