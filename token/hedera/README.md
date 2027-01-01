@@ -9,12 +9,23 @@ It also has an EVM address with the ERC-20 interface, so Solidity contracts and 
 `FortisNetTokenController` creates the token and holds its supply key. Holders use the token. Only burning,
 governance and the bridge use the controller. For a time after deployment the token also has an admin key, which is
 outside the controller and stronger than it: see [The token's admin key](#the-tokens-admin-key).
-`InterledgerBridgeHedera` connects it to an `InterledgerBridge` on an EVM chain.
+`InterledgerBridgeHedera` connects it to one other chain: an `InterledgerBridge` on an EVM chain or, to reach every
+chain, the [hub](#connecting-to-the-hub).
+
+| To | Read |
+| --- | --- |
+| know what the token is and who can change it | [The token](#the-token), [The token's admin key](#the-tokens-admin-key) |
+| move from the EVM token's interface | [Differences from the EVM token](#differences-from-the-evm-token) |
+| deploy it | [Deploy](#deploy) |
+| govern it day to day | [Running it](#running-it) |
+| understand or connect the bridge | [The bridge](#the-bridge), [Connect a bridge](#connect-a-bridge), [Replacing the bridge](#replacing-the-bridge) |
+| judge how far it is tested | [Build and test](#build-and-test), [Known limits](#known-limits) |
 
 ```text
 src/FortisNetTokenController.sol   Creates and controls the token
 src/InterledgerBridgeHedera.sol    Moves XFN between Hedera and one other chain
-test/                              Foundry tests against a mock of HTS
+test/                              Foundry tests against a mock of HTS, with the unmodified EVM bridge and hub
+test/helpers/                      The mock of HTS, and two stand-in contracts for the test on a real node
 integration/                       The same rules checked on a real Hedera consensus node
 deploy/                            Deployment scripts: the deployer's account, the deployment, the check of the
                                    published metadata, `verify.mjs`, which checks the token without a key,
@@ -159,6 +170,19 @@ npm ci --ignore-scripts && forge build
 node --test deploy/*.test.mjs   # the deployment scripts, against Anvil
 ```
 
+| Tests | What they show |
+| --- | --- |
+| `test/FortisNetTokenController.t.sol` | The controller's rules one by one: the token's keys, genesis, roles, proposals, bridge mints and burns, the fee, recovery |
+| `test/InterledgerBridgeHedera.t.sol` | The bridge against the unmodified EVM bridge and token: both directions, refunds, what registration refuses, validators, replacement |
+| `test/HubPairing.t.sol` | The bridge against the unmodified hub: both directions, a genesis supply the hub was not told of, replacement under the hub |
+| `test/Coverage.t.sol` | Maintenance and the rare paths. With it, every line, branch and function of both contracts is run |
+| `test/Combinations.t.sol` | Every caller against every guarded function, every proposal in every state, every condition of a bridge mint, every fault in a transfer or certificate, and transfers mixed with maintenance in random order |
+| `integration/live.mjs` | The assumptions of the mock, on a real node: the token as the network reports it, that it has no back door, genesis, transfers, a holder's burn, bridge mints and burns, the bridge and its replacement, recovery, the admin key's handover and removal, and a repair |
+| `deploy/deploy.test.mjs` | The deployment, verify, renewal, admin-key and wallet scripts, with whole deployments on Anvil, and that both contracts fit under the size limit |
+
+`forge coverage --no-match-coverage "test/|lib/|evm/"` measures the coverage. The unit tests cannot show how Hedera
+itself behaves, since they run against a mock; whatever depends on the network is in the live test.
+
 The live test shortens `CONFIG_DELAY` to ten seconds in a temporary copy, because a real node's clock cannot
 be moved. Nothing else is changed. GitHub runs all three on every push and pull request.
 
@@ -204,9 +228,9 @@ deployer's compressed public key) and set the metadata field afterwards with the
 `--token-admin-key none`. Then move the key to a multisig; see [The token's admin key](#the-tokens-admin-key).
 
 **Metadata.** The token's memo and metadata field link to `metadata/hedera.json` on token.fortisnet.io, and the link
-is permanent once the admin key is removed. So the file and the logo have to be online before the token exists: a mainnet deployment checks that the website serves
-exactly the files in `metadata/`, to any website, and stops if it does not. `node deploy/metadata.mjs --live` runs
-the same check.
+is permanent once the admin key is removed. So the file and the logo have to be online before the token exists: a
+mainnet deployment checks that the website serves exactly the files in `metadata/`, to any website, and stops if it
+does not. `node deploy/metadata.mjs --live` runs the same check.
 
 - For mainnet, use `mainnet`. The sources must be committed, and you confirm in the terminal.
 - If the connection drops while sending, look up the deployer on [HashScan](https://hashscan.io). If a contract was
@@ -225,8 +249,8 @@ is removed in the last step.
 
 **What the administrator can and cannot do.** This is the controller's administrator, not the holder of the
 [token's admin key](#the-tokens-admin-key), which is a separate key with its own handover. It cannot mint, take or
-freeze XFN, nor change the token or the contracts. It decides which bridge may mint. What adds to what a bridge can do waits two days; what only takes away
-works at once; and a few settings that mint nothing are immediate too:
+freeze XFN, nor change the token or the contracts. It decides which bridge may mint. What adds to what a bridge can
+do waits two days; what only takes away works at once; and a few settings that mint nothing are immediate too:
 
 | Action | When it takes effect |
 | --- | --- |
@@ -238,7 +262,16 @@ works at once; and a few settings that mint nothing are immediate too:
 | Set the fee treasury | At once |
 | Recover HBAR or tokens sent to the controller by mistake | At once, by the recovery role |
 
-The last three are immediate by design. The pause role can only stop mints and cancel proposals. The fee treasury only
+The roles, all on the controller:
+
+| Role | Can | Held by |
+| --- | --- | --- |
+| `DEFAULT_ADMIN_ROLE`, the administrator | Everything in the table above, and granting or revoking the pause and recovery roles | One account; handed over in two steps |
+| `BRIDGE_MINTER_PAUSE_ROLE` | Pause bridge mints and cancel proposals. Cannot unpause | The administrator at first; meant for an emergency account |
+| `RECOVERY_ROLE` | Take out HBAR and tokens the controller holds | The administrator at first |
+| `BRIDGE_MINTER_ROLE` | `mintForBridge` and `burnForBridge` | The one appointed bridge. Granted and revoked only through the bridge-minter proposal and `clearBridgeMinter` |
+
+The last three rows of the first table are immediate by design. The pause role can only stop mints and cancel proposals. The fee treasury only
 decides where a fee already in force is paid. The recovery role cannot touch XFN in anyone's account, but it can take
 out all HBAR the controller holds, which is what pays for renewals: give it to nobody but the governance.
 
@@ -299,6 +332,47 @@ not the ones you expect, and `--json` prints the same for a monitor.
 **The single key at the start.** Until the handovers, the key in `deploy/.env` is the whole of the governance, twice:
 it administers the controller and it is the token's admin key. These are two handovers. Make both to a multisig
 soon, and before a liquidity pool is opened or a bridge is appointed.
+
+## The bridge
+
+`InterledgerBridgeHedera` moves XFN between Hedera and one paired chain. Nothing is held in reserve: XFN is burned
+where it leaves and minted where it arrives. It speaks version 1 of the [protocol](../protocol/README.md), as the EVM
+bridge does; [`bridge.md`](../evm/docs/bridge.md) describes a transfer in full. In short:
+
+| Step | Where | Call | Needs |
+| --- | --- | --- | --- |
+| 1 | Source | `lockForBridge` | The sender's XFN, a hashlock and two deadlines |
+| 2 | Destination | `registerTransfer` | Group A: the lock is final |
+| 3 | Source | `markProcessing` | Group A: the registration is final |
+| 4 | Source | `burnTransfer` | The sender's secret and group B |
+| 5 | Destination | `mintFromBurn` | Both groups: the burn is final. No deadline |
+
+Until step 3 the sender is refunded after `refundAfter` (`refundDeposit`); between steps 3 and 4 after `burnBefore`
+(`cancelProcessing`). After the burn there is no refund, only the mint. Anyone may relay any step.
+
+**Who can do what.** The bridge has an administrator of its own, with the same two-step handover as the controller's.
+
+| Action | Who | When |
+| --- | --- | --- |
+| Pair with the other bridge and token (`setCounterpart`) | Administrator | Once, for good |
+| Change the validators (`proposeValidators`, `activateValidators`) | Administrator proposes, anyone activates | Two days later, within a week |
+| Cancel a proposed change of validators | Administrator or `GUARDIAN_ROLE` | At once |
+| Take out XFN sent to the bridge by mistake (`recoverExcess`) | Administrator | At once; never what is locked for a transfer |
+| Take out HBAR (`recoverHbar`) | Administrator | At once; the bridge needs none |
+
+The bridge has no pause and no way to reach locked XFN. It is stopped at the controller: `pauseBridge` stops its
+mints, and `clearBridgeMinter` its mints and burns; in both cases it registers nothing new, and what is locked is
+refunded at its deadline. New validators void unused certificates, never a transfer. `GUARDIAN_ROLE` starts with the
+administrator and is meant for an emergency account.
+
+**What differs from the EVM bridge.** The protocol is the same; these differ because XFN on Hedera is an HTS token:
+
+| EVM bridge | On Hedera |
+| --- | --- |
+| Built on the token | Built on the controller; the token's address is the one in transfers and pairings |
+| Holds the token without a step | Associates itself with the token when deployed |
+| Burns its own balance | Approves the controller for the exact amount, which burns it in the same call |
+| Registers any well-formed transfer | Refuses at registration what could not be minted now; see [Connect a bridge](#connect-a-bridge) |
 
 ## Connect a bridge
 

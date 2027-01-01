@@ -32,6 +32,12 @@ import {ChainTypes} from "xfn-evm/ChainTypes.sol";
 ///      and what the paragraph above says holds for everything. Read the token's `admin_key` on a
 ///      mirror node to see which of the two it is.
 ///
+///      A repair moves the token's treasury and supply key to a new contract in one native token
+///      update, signed by the admin key and by the new contract. A contract made by an EVM transaction
+///      has no key to sign with, so the new one is created natively with a key of its own, which is
+///      removed afterwards. This contract then fails every mint and burn with `HtsCallFailed`; its
+///      records of bridge mints stay readable, and a successor must consult them.
+///
 ///      HTS mints to, and burns from, the token's treasury account only. This contract is that
 ///      account; it holds XFN only within a transaction, so any balance at rest was sent by mistake.
 ///      "Treasury" in function names below means the fee recipient, as in the EVM token.
