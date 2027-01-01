@@ -135,7 +135,7 @@ abstract contract PairFixture is ControllerFixture {
         c.signaturesB = _sign(digest, 21, 22);
     }
 
-    function _sign(bytes32 digest, uint256 k1, uint256 k2) private pure returns (bytes[] memory sigs) {
+    function _sign(bytes32 digest, uint256 k1, uint256 k2) internal pure returns (bytes[] memory sigs) {
         if (vm.addr(k1) > vm.addr(k2)) (k1, k2) = (k2, k1);
         sigs = new bytes[](2);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(k1, digest);
