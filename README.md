@@ -29,9 +29,9 @@ restore encrypted wallet backups and contacts on another device.
 
 ## Live deployments
 
-XFN is live on seven networks. On the five EVM networks it has one address; on Cardano it is a native token, known by
+XFN is live on eight networks. On the five EVM networks it has one address; on Cardano it is a native token, known by
 its policy ID, which begins and ends like that address; on Algorand it is a standard asset, known by the number the
-network gave it.
+network gave it; on Hedera it is a native token, known by its token ID.
 
 | Network | Chain ID | Token | Explorer | Created in | Minted at creation |
 | --- | --- | --- | --- | --- | --- |
@@ -42,27 +42,32 @@ network gave it.
 | Avalanche C-Chain | 43114 | `0xd608fF4B43348891217Aa03AF054D85f8e1BC464` | [Snowtrace](https://snowtrace.io/token/0xd608fF4B43348891217Aa03AF054D85f8e1BC464) | [`0xf549c057…`](https://snowtrace.io/tx/0xf549c05723bd868a606f996c1a0ca2b4fe13b85ad44a74ba1003adbb31b78eb7) | 100,000,000 XFN |
 | Cardano | main network | `d608fa3a25e19719c0264becf63dc5ee4e0875b3d991a25b7bcbc464` | [Cardanoscan](https://cardanoscan.io/token/asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393) | [`c82d2458…`](https://cardanoscan.io/transaction/c82d245840197bc08e5a0873c436bf53fa77e5c667a89b7d133888ce540f0c92) | 10,000,000 XFN |
 | Algorand | main network | asset `3829837260` | [Lora](https://lora.algokit.io/mainnet/asset/3829837260) | [`ATXGSW3R…`](https://lora.algokit.io/mainnet/transaction/ATXGSW3R7AC3ZZQZEWVERN7WHRPP7YVVGKH7UH7XF4J65HG6HHUA) | 10,000,000 XFN |
+| Hedera | 295 | token `0.0.11004724` | [HashScan](https://hashscan.io/mainnet/token/0.0.11004724) | [`0x04006792…`](https://hashscan.io/mainnet/transaction/1798833269.174412104) | 10,000,000 XFN |
 
-| | EVM networks | Cardano | Algorand |
-| --- | --- | --- | --- |
-| Symbol and decimals | XFN, 6 | XFN, 6 | XFN, 6 |
-| Standard | ERC-20 | Native token with CIP-68 metadata | Algorand Standard Asset with ARC-3 metadata and ARC-62 supply |
-| Asset name | | `0014df1058464e`, fingerprint `asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393` | `FortisNet Token`; controller application `3829835563` |
-| Largest supply | 2,000,000,000 XFN on each network | 2,000,000,000 XFN | 2,000,000,000 XFN |
-| Administrator | `0x297bF464Ff45324D9e9bbDb2e5C59411e5f085bC` | `addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p` | `EQ4NIOXTB2XQANMETGH27RSZBA3ZZEWAL3RAFCXBGCXYJFVN3YOLRHSDIY` |
-| Bridge | none appointed yet | none appointed yet | none appointed yet |
-| Release | [`xfn-evm-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-evm-v1.0.0) | [`xfn-cardano-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-cardano-v1.0.0) | [`xfn-algorand-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-algorand-v1.0.0) |
-| Full record | [token/evm](token/evm/README.md#mainnet-deployment), [`deployments.json`](token/evm/deploy/deployments.json) | [token/cardano](token/cardano/README.md#on-the-main-network), [`deployments.json`](token/cardano/deploy/deployments.json) | [token/algorand](token/algorand/README.md#on-the-main-network), [`deployments.json`](token/algorand/deploy/deployments.json) |
+| | EVM networks | Cardano | Algorand | Hedera |
+| --- | --- | --- | --- | --- |
+| Symbol and decimals | XFN, 6 | XFN, 6 | XFN, 6 | XFN, 6 |
+| Standard | ERC-20 | Native token with CIP-68 metadata | Algorand Standard Asset with ARC-3 metadata and ARC-62 supply | Hedera Token Service token with HIP-405 metadata |
+| Asset name | | `0014df1058464e`, fingerprint `asset1k0x0nshpyw472sldvctqftm4ut5ara0004l393` | `FortisNet Token`; controller application `3829835563` | `FortisNet Token`; controller contract `0.0.11004723`, `0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14`, whose source is [verified](token/hedera/README.md#verified-source) |
+| Largest supply | 2,000,000,000 XFN on each network | 2,000,000,000 XFN | 2,000,000,000 XFN | 2,000,000,000 XFN |
+| Administrator | `0x297bF464Ff45324D9e9bbDb2e5C59411e5f085bC` | `addr1qxc0dv8rx86hvlkvx883a473p7fg7jj8ash659c6pttrke6muh58h5c5ll24u4dqj2ffrgx936j4xn4k33rp9n2gvcjskjgl0p` | `EQ4NIOXTB2XQANMETGH27RSZBA3ZZEWAL3RAFCXBGCXYJFVN3YOLRHSDIY` | `0x7937540a60CaAd75593eF9013112a65e8f902B9A`, account `0.0.11004648`, which also holds the token's [admin key](token/hedera/README.md#the-tokens-admin-key) |
+| Bridge | none appointed yet | none appointed yet | none appointed yet | none appointed yet |
+| Release | [`xfn-evm-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-evm-v1.0.0) | [`xfn-cardano-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-cardano-v1.0.0) | [`xfn-algorand-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-algorand-v1.0.0) | [`xfn-hedera-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-hedera-v1.0.0) |
+| Full record | [token/evm](token/evm/README.md#mainnet-deployment), [`deployments.json`](token/evm/deploy/deployments.json) | [token/cardano](token/cardano/README.md#on-the-main-network), [`deployments.json`](token/cardano/deploy/deployments.json) | [token/algorand](token/algorand/README.md#on-the-main-network), [`deployments.json`](token/algorand/deploy/deployments.json) | [token/hedera](token/hedera/README.md#on-the-main-network), [`deployments.json`](token/hedera/deploy/deployments.json) |
 
 Each release is a tag on the source of the live token, with what anyone needs to build it again and compare it with
 the network.
 
-No bridge is appointed on any network yet, so supply can change nowhere. The tokens on Hedera, Solana, Stellar and
-the XRP Ledger are not on their main networks.
+No bridge is appointed on any network yet, so supply can change nowhere. The tokens on Solana, Stellar and the XRP
+Ledger are not on their main networks.
 
 The asset on Algorand holds the hashes of its metadata and logo for good. So `https://token.fortisnet.io/algorand` and
 `https://token.fortisnet.io/assets/xfn-token.png` must never change, move or stop being served. See
 [token/algorand](token/algorand/README.md#on-the-main-network).
+
+The token on Hedera still has an admin key, held by its deployer, which is stronger than its controller: its holder
+can rename or delete the token and replace the supply key. It is to move to a multisig and then be removed. See
+[token/hedera](token/hedera/README.md#the-tokens-admin-key).
 
 ## Build and test
 
