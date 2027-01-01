@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { contractKeyNumber, creationHbar, readOptions, sameCode, tokenChecks } from './deploy.mjs';
+import { makeWallet, readWallet } from './wallet.mjs';
 
 const PROJECT = path.resolve(import.meta.dirname, '..');
 const ADMIN = `0x${'ad'.repeat(20)}`;
@@ -23,7 +24,8 @@ const goodToken = () => ({
   token_id: '0.0.1002', name: 'FortisNet Token', symbol: 'XFN', decimals: '6', supply_type: 'FINITE',
   max_supply: '2000000000000000', total_supply: '0', treasury_account_id: '0.0.1001', deleted: false,
   admin_key: null, kyc_key: null, freeze_key: null, wipe_key: null, pause_key: null, metadata_key: null,
-  supply_key: CONTROLLER_KEY, fee_schedule_key: CONTROLLER_KEY,
+  supply_key: CONTROLLER_KEY, fee_schedule_key: null, custom_fees: { fixed_fees: [], fractional_fees: [] },
+  memo: 'https://token.fortisnet.io/hedera',
 });
 
 test('decodes contract keys exactly as the public mirror node reports them', () => {
@@ -42,7 +44,8 @@ test('accepts only a token whose permanent settings are all right', () => {
   for (const change of [{ symbol: 'XFM' }, { decimals: '8' }, { supply_type: 'INFINITE' }, { max_supply: '0' },
     { admin_key: CONTROLLER_KEY }, { freeze_key: other }, { wipe_key: other }, { pause_key: other }, { kyc_key: other },
     { metadata_key: other }, { supply_key: other }, { supply_key: null }, { fee_schedule_key: other },
-    { treasury_account_id: '0.0.5' }, { deleted: true }, { metadata_key: undefined }]) {
+    { fee_schedule_key: CONTROLLER_KEY }, { custom_fees: { fixed_fees: [], fractional_fees: [{ amount: { numerator: 1 } }] } },
+    { memo: 'https://fortisnet.io' }, { treasury_account_id: '0.0.5' }, { deleted: true }, { metadata_key: undefined }]) {
     assert.equal(failed(change), 1, JSON.stringify(change));
   }
 });
@@ -60,23 +63,49 @@ test('sends twice the creation fee at the current rate', () => {
 
 test('refuses unsafe or unclear input', () => {
   const controller = ['controller', 'testnet', '--admin', ADMIN];
-  assert.equal(readOptions(controller).genesisUnits, 10_000_000_000_000n);
-  assert.equal(readOptions([...controller, '--genesis', '0']).genesisUnits, 0n);
+  const nobody = () => undefined;
+  const own = () => ({ key: `0x${'11'.repeat(32)}`, address: V(3) });
+  assert.equal(readOptions(controller, nobody).genesisUnits, 10_000_000_000_000n);
+  assert.equal(readOptions([...controller, '--genesis', '0'], nobody).genesisUnits, 0n);
+  // Without --admin the account of .env administers, and it pays unless a keystore is named.
+  assert.equal(readOptions(['controller', 'testnet'], own).admin, V(3));
+  assert.equal(readOptions(['controller', 'testnet', '--broadcast'], own).wallet.address, V(3));
+  assert.equal(readOptions([...controller, '--broadcast'], own).deployer, V(3));
+  assert.equal(readOptions([...controller, '--broadcast', '--account', 'a'], own).wallet, undefined);
+  assert.equal(readOptions(['controller', 'testnet', '--broadcast', '--account', 'a'], own).admin, V(3));
   const replace = (from, to) => BRIDGE.map((value) => (value === from ? to : value));
-  assert.match(readOptions(BRIDGE).predecessor, /^0x0{64}$/);
-  assert.equal(readOptions([...BRIDGE, '--predecessor', PARTY(V(8)), '--predecessor-counterpart', `0x${'9'.repeat(64)}`]).predecessor,
+  assert.match(readOptions(BRIDGE, nobody).predecessor, /^0x0{64}$/);
+  assert.equal(readOptions([...BRIDGE, '--predecessor', PARTY(V(8)), '--predecessor-counterpart', `0x${'9'.repeat(64)}`], nobody).predecessor,
     PARTY(V(8)));
   for (const argv of [[], ['controller'], ['controller', 'testnet'], ['controller', 'toString', '--admin', ADMIN],
     ['controller', 'testnet', '--admin', V(0)], [...controller, '--genesis', '2000000001'], [...controller, '--genesis', '1.5'],
     [...controller, '--broadcast'], [...controller, '--broadcast', '--account', '../key'],
     [...controller, '--check', V(1), '--broadcast', '--account', 'a'], [...controller, '--private-key', 'x'],
+    [...controller, '--broadcast', '--account', 'a', '--keystore', 'b'], [...controller, '--allow-eoa-admin'],
     replace('1', '298'), replace(`${V(4)},${V(5)}`, `${V(4)},${V(1)}`), BRIDGE.slice(0, -2), [...BRIDGE.slice(0, -1), '3'],
     [...BRIDGE, '--predecessor', PARTY(V(8))], [...BRIDGE, '--predecessor-counterpart', PARTY(V(9))],
     [...BRIDGE, '--predecessor', V(8), '--predecessor-counterpart', PARTY(V(9))],
     [...BRIDGE, '--predecessor', PARTY(V(0)), '--predecessor-counterpart', PARTY(V(9))],
     [...BRIDGE, '--predecessor', `0x${'8'.repeat(64)}`, '--predecessor-counterpart', PARTY(V(9))]]) {
-    assert.throws(() => readOptions(argv), undefined, argv.join(' '));
+    assert.throws(() => readOptions(argv, nobody), undefined, argv.join(' '));
   }
+});
+
+test('the wallet script writes an account once, for its owner alone', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'xfn-wallet-')), '.env');
+  assert.equal(readWallet(file), undefined);
+  const made = makeWallet(file);
+  assert.match(made, /^0x[0-9a-fA-F]{40}$/);
+  assert.equal(readWallet(file).address, made);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const before = fs.readFileSync(file, 'utf8');
+  assert.equal(before.match(/^XFN_DEPLOYER_MNEMONIC="(.*)"$/m)[1].split(' ').length, 24);
+  assert.throws(() => makeWallet(file), /exists already/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  // A key and words that are not the same account are refused, so the file cannot mislead.
+  fs.writeFileSync(file, before.replace(/^XFN_DEPLOYER_KEY=.*$/m, `XFN_DEPLOYER_KEY=0x${'11'.repeat(32)}`));
+  assert.throws(() => readWallet(file), /different accounts/);
+  fs.rmSync(path.dirname(file), { recursive: true });
 });
 
 // ---------------------------------------------------------------- whole deployments
@@ -129,10 +158,12 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
   await rpc('anvil_setBalance', deployer, `0x${(10n ** 21n).toString(16)}`);
 
   const records = path.join(work, 'deployments.json');
+  const envFile = path.join(work, '.env');
   const saved = () => JSON.parse(fs.readFileSync(records, 'utf8')).local;
   const run = (...args) => new Promise((resolve) => {
     child.execFile(process.execPath, [path.join(PROJECT, 'deploy/deploy.mjs'), ...args, '--records', records], {
-      env: { ...process.env, HEDERA_RPC_URL: rpcUrl, HEDERA_MIRROR_URL: `http://127.0.0.1:${mirror.address().port}` },
+      // No account of this machine's own deploy/.env may reach a test.
+      env: { ...process.env, HEDERA_RPC_URL: rpcUrl, HEDERA_MIRROR_URL: `http://127.0.0.1:${mirror.address().port}`, XFN_DEPLOY_ENV: envFile },
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
   });
   const sign = ['--broadcast', '--keystore', keystore, '--password-file', password];
@@ -158,6 +189,9 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
   // A token that is not what was intended is reported and never recorded as checked.
   state.token.supply_key = contractKey('0a0318ea07');
   expect(await run(...controller, ...sign), 1, /FAIL only the controller can change the supply[^]*Do not use it/);
+  state.token = { ...goodToken(), fee_schedule_key: CONTROLLER_KEY };
+  expect(await run(...controller, '--check', saved().controller.address), 1, /FAIL no transfer fee, and no key that could add one/);
+  state.token.supply_key = contractKey('0a0318ea07');
   assert.equal(saved().controller.status, 'unchecked');
   expect(await run(...controller, ...sign), 1, /already has a controller/);
   assert.equal(await rpc('eth_blockNumber'), '0x1');
@@ -207,4 +241,30 @@ test('deploys, checks and records both contracts', { timeout: 180_000 }, async (
   // Someone holding a key to the controller could delete it, and minting with it.
   state.controllerKey = { _type: 'ED25519', key: 'ab'.repeat(32) };
   expect(await run(...controller, '--check', address), 1, /FAIL nobody holds a key to the controller/);
+  state.controllerKey = CONTROLLER_KEY;
+
+  // With the account of .env: it pays, administers, is associated with the token and receives the genesis supply.
+  const own = makeWallet(envFile);
+  state.adminAddress = own;
+  expect(await run('controller', 'local', '--replace'), 1, new RegExp(`pays +${own}[^]*the account that pays[^]*needs .* HBAR and has 0\\.00`));
+  expect(await run('controller', 'local', '--broadcast', '--replace'), 1, /needs .* HBAR and has 0\.00/);
+  await rpc('anvil_setBalance', own, `0x${(10n ** 21n).toString(16)}`);
+  expect(await run('controller', 'local', '--replace'), 0, /Nothing was sent/);
+  expect(await run('controller', 'local', '--broadcast', '--replace'), 0, /Minted 10,000,000 XFN to the administrator[^]*Hand the administration over/);
+  const third = saved().controller;
+  assert.notEqual(third.address, address);
+  assert.equal(third.admin, own);
+  for (const name of ['txHash', 'associateTransaction', 'genesisTransaction']) assert.match(third[name], /^0x[0-9a-f]{64}$/, name);
+  assert.equal(BigInt(child.execFileSync('cast', ['call', third.address, 'pendingGenesisSupply()(uint256)', '--rpc-url', rpcUrl], { encoding: 'utf8' }).trim().split(' ')[0]), 0n);
+
+  // Anyone can check it afterwards, without a key.
+  state.token.total_supply = '10000000000000';
+  const verify = (file = records) => new Promise((resolve) => {
+    child.execFile(process.execPath, [path.join(PROJECT, 'deploy/verify.mjs'), 'local', '--records', file], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, HEDERA_RPC_URL: rpcUrl, HEDERA_MIRROR_URL: `http://127.0.0.1:${mirror.address().port}` },
+    }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
+  });
+  expect(await verify(), 0, /ok {3}genesis supply is already minted[^]*none appointed: nobody can mint[^]*In existence +10000000 XFN/);
+  state.token.fee_schedule_key = CONTROLLER_KEY;
+  expect(await verify(), 1, /FAIL no transfer fee[^]*not what the repository describes/);
 });

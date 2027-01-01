@@ -153,7 +153,9 @@ check('name, symbol, decimals', `${info.name}|${info.symbol}|${info.decimals}` =
 check('finite supply capped at 2bn', info.supplyType === H.TokenSupplyType.Finite && BigInt(info.maxSupply.toString()) === MAX_SUPPLY);
 check('no admin, KYC, freeze, wipe, pause or metadata key',
   [info.adminKey, info.kycKey, info.freezeKey, info.wipeKey, info.pauseKey, info.metadataKey].every((k) => k == null));
-check('supply and fee keys are the controller', isController(info.supplyKey) && isController(info.feeScheduleKey));
+check('the supply key is the controller', isController(info.supplyKey));
+check('no fee-schedule key and no fee: transfers can never be charged', info.feeScheduleKey == null && info.customFees.length === 0);
+check('the memo links to the metadata', info.tokenMemo === 'https://token.fortisnet.io/hedera', info.tokenMemo);
 check('controller is the HTS treasury', info.treasuryAccountId.num.equals(controllerId.num));
 check('supply key is not delegatable', !(info.supplyKey instanceof H.DelegateContractId));
 check('unused HBAR went back to the deployer', (await hbarOf(controllerId)).isZero());
@@ -192,42 +194,34 @@ const before = await supply();
 await send(alice, zeroPadValue('0x0167', 20), htsI.encodeFunctionData('mintToken', [token, 1, []]));
 check('direct mint through the system contract changes nothing', (await supply()) === before);
 
-// ---------------------------------------------------------------- transfers and the native fee
+// ---------------------------------------------------------------- transfers: what is sent arrives
 check('native SDK transfer', (await sdkTransfer(admin, alice, 1_000n * XFN)) === 'SUCCESS' && (await balance(alice.address)) === 1_000n * XFN);
 r = await send(alice, token, erc20I.encodeFunctionData('transfer', [bob.address, 100n * XFN]));
 check('ERC-20 transfer', r.ok && (await balance(bob.address)) === 100n * XFN);
-r = await call(admin, 'setTransferFee', [100]);
-check('a fee needs a treasury', !r.ok, revertName(r));
-r = await call(admin, 'setTransferFee', [0]);
-check('clearing an empty fee is harmless', r.ok, revertName(r));
 r = await call(admin, 'setTreasury', [feeAccount.address]);
 check('treasury set', r.ok, revertName(r));
-r = await call(admin, 'setTransferFee', [100]);
-check('transfer fee refused while the treasury is not associated', !r.ok, revertName(r));
 await native(new H.TokenAssociateTransaction().setAccountId(feeAccount.id).setTokenIds([tokenId]), feeAccount.key);
-r = await call(admin, 'setTransferFee', [201]);
-check('fee above 2% refused', !r.ok, revertName(r));
-r = await call(admin, 'setTransferFee', [100]);
-check('1% transfer fee set', r.ok, revertName(r));
+// The token has no fee-schedule key, so the network refuses a fee whoever asks, with whatever key.
+const feeAttempt = await native(new H.TokenFeeScheduleUpdateTransaction().setTokenId(tokenId).setCustomFees([
+  new H.CustomFractionalFee().setNumerator(1).setDenominator(100).setFeeCollectorAccountId(feeAccount.id)]), admin.key);
+check('nobody can give the token a transfer fee', feeAttempt !== 'SUCCESS' && (await tokenInfo()).customFees.length === 0, feeAttempt);
 let bobBefore = await balance(bob.address);
 await sdkTransfer(alice, bob, 100n * XFN + 99n);
-const [net, fee] = await view(controllerId, controllerI, 'quoteTransfer', [alice.address, bob.address, 100n * XFN + 99n]);
-check('native transfer charges the quoted fee', (await balance(bob.address)) - bobBefore === net && (await balance(feeAccount.address)) === fee, `${net}+${fee}`);
+check('a native transfer arrives in full', (await balance(bob.address)) - bobBefore === 100n * XFN + 99n && (await balance(feeAccount.address)) === 0n);
 let feesBefore = await balance(feeAccount.address);
 bobBefore = await balance(bob.address);
 await send(alice, token, erc20I.encodeFunctionData('transfer', [bob.address, 100n * XFN]));
-check('ERC-20 transfer charges it too', (await balance(bob.address)) - bobBefore === 99n * XFN && (await balance(feeAccount.address)) - feesBefore === XFN);
+check('and so does an ERC-20 transfer', (await balance(bob.address)) - bobBefore === 100n * XFN && (await balance(feeAccount.address)) === feesBefore);
 
-// ---------------------------------------------------------------- holder burn (fee still on)
+// ---------------------------------------------------------------- holder burn
 r = await call(bob, 'burn', [50n * XFN]);
 check('burn needs an approval', !r.ok, revertName(r));
 await send(bob, token, erc20I.encodeFunctionData('approve', [controller, 50n * XFN]));
 let supplyBefore = await supply();
 bobBefore = await balance(bob.address);
-feesBefore = await balance(feeAccount.address);
 r = await call(bob, 'burn', [50n * XFN]);
-check('burn is exact and free of the transfer fee', r.ok && supplyBefore - (await supply()) === 50n * XFN
-  && bobBefore - (await balance(bob.address)) === 50n * XFN && (await balance(feeAccount.address)) === feesBefore, revertName(r));
+check('burn is exact', r.ok && supplyBefore - (await supply()) === 50n * XFN
+  && bobBefore - (await balance(bob.address)) === 50n * XFN, revertName(r));
 
 // ---------------------------------------------------------------- bridge
 const bridgeDeploy = await send(alice, null, concat([bridgeBytecode, bridgeI.encodeDeploy([controller])]), { gas: 2_000_000n });
@@ -235,19 +229,28 @@ const bridge = bridgeDeploy.address;
 const viaBridge = (fn, a, o) => send(alice, bridge, bridgeI.encodeFunctionData(fn, a), o);
 await call(admin, 'proposeBridgeMinter', [bridge]);
 await call(admin, 'proposeChain', [SOURCE_CHAIN, 1]);
+r = await call(admin, 'setBridgeFee', [200]);
+check('the bridge fee is not raised at once', !r.ok && revertName(r).startsWith('BridgeFeeIncreaseRequiresProposal'), revertName(r));
+r = await call(admin, 'proposeBridgeFee', [201]);
+check('nor proposed above 2%', !r.ok && revertName(r).startsWith('FeeTooHigh'), revertName(r));
+r = await call(admin, 'proposeBridgeFee', [200]);
+check('a 2% bridge fee is proposed', r.ok, revertName(r));
+r = await call(bob, 'activateBridgeFee');
+check('and waits out the delay', !r.ok && revertName(r).startsWith('ProposalNotReady'), revertName(r));
 await sleep(4000);
 r = await call(bob, 'activateBridgeMinter');
 check('bridge minter appointed', r.ok, revertName(r));
 r = await call(bob, 'activateChain', [SOURCE_CHAIN]);
 check('counterpart chain registered', r.ok, revertName(r));
-await call(admin, 'setBridgeFee', [200]);
+r = await call(bob, 'activateBridgeFee');
+check('the bridge fee takes effect after the delay', r.ok && (await view(controllerId, controllerI, 'getBridgeFee'))[0] === 200n, revertName(r));
 const mint = (n, to, gross, min = 0n) => viaBridge('mint', [toBeHex(n, 32), SOURCE_CHAIN, keccakText(`burn ${n}`), to, gross, min]);
 
 bobBefore = await balance(bob.address);
 feesBefore = await balance(feeAccount.address);
 supplyBefore = await supply();
 r = await mint(1, bob.address, 100n * XFN);
-check('bridge mint splits the fee exactly, with both fees on', r.ok && (await balance(bob.address)) - bobBefore === 98n * XFN
+check('bridge mint splits the fee exactly', r.ok && (await balance(bob.address)) - bobBefore === 98n * XFN
   && (await balance(feeAccount.address)) - feesBefore === 2n * XFN && (await supply()) - supplyBefore === 100n * XFN, revertName(r));
 r = await mint(1, bob.address, 100n * XFN);
 check('replay refused', !r.ok, revertName(r));
@@ -294,17 +297,15 @@ const capCode = await overCap();
 check('the network enforces the 2bn cap', fullGenesis.ok && capCode === 236, capCode);
 
 // ---------------------------------------------------------------- a treasury that cannot be paid
-r = await call(bob, 'disableBrokenTransferFee');
-check('a working transfer fee cannot be disabled by anyone', !r.ok, revertName(r));
-for (const gas of [150_000n, 250_000n, 400_000n, 600_000n]) await call(bob, 'disableBrokenTransferFee', [], { gas });
-check('nor by starving the check of gas', (await view(controllerId, controllerI, 'getTransferFee'))[0] === 100n);
 await sdkTransfer(feeAccount, admin, await balance(feeAccount.address));
 const left = await native(new H.TokenDissociateTransaction().setAccountId(feeAccount.id).setTokenIds([tokenId]), feeAccount.key);
-const blocked = await sdkTransfer(alice, bob, XFN);
-check('a dissociated treasury blocks fee-paying transfers', left === 'SUCCESS' && blocked !== 'SUCCESS', blocked);
-r = await call(bob, 'disableBrokenTransferFee');
-check('any holder can then switch the fee off', r.ok && (await sdkTransfer(alice, bob, XFN)) === 'SUCCESS', revertName(r));
+check('holders transfer as before: nothing of theirs depends on the treasury', left === 'SUCCESS' && (await sdkTransfer(alice, bob, XFN)) === 'SUCCESS');
+supplyBefore = await supply();
+r = await mint(5, bob.address, 10n * XFN);
+check('a bridge mint that owes a fee waits for the treasury, and mints nothing', !r.ok && (await supply()) === supplyBefore, revertName(r));
 await native(new H.TokenAssociateTransaction().setAccountId(feeAccount.id).setTokenIds([tokenId]), feeAccount.key);
+r = await mint(5, bob.address, 10n * XFN);
+check('the same mint succeeds once the treasury is associated again', r.ok && (await supply()) - supplyBefore === 10n * XFN, revertName(r));
 
 r = await viaBridge('associate', []);
 console.log(`     bridge explicit association: ${r.ok ? 'done' : 'already automatic'}`);
@@ -317,7 +318,7 @@ r = await viaBridge('burn', [toBeHex(9, 32), SOURCE_CHAIN, 20n * XFN]);
 check('bridge burn destroys the escrow', r.ok && supplyBefore - (await supply()) === 20n * XFN
   && (await balance(bridge)) === 0n, revertName(r));
 
-// ---------------------------------------------------------------- InterledgerBridgeHedera, transfer fee on
+// ---------------------------------------------------------------- InterledgerBridgeHedera
 const abiCoder = AbiCoder.defaultAbiCoder();
 const NO_PARTY = toBeHex(0, 32);
 const groupA = [Wallet.createRandom(), Wallet.createRandom()];
@@ -327,7 +328,6 @@ const real = await send(alice, null, concat([realBridgeBytecode, realBridgeI.enc
   [admin.address, controller, SOURCE_CHAIN, [addresses(groupA), addresses(groupB), 2, 2], NO_PARTY, NO_PARTY])]), { gas: 7_500_000n });
 check('InterledgerBridgeHedera deploys and associates itself', real.ok, `${revertName(real)} gas ${real.gasUsed}`);
 const onBridge = (from, fn, a = [], o) => send(from, real.address, realBridgeI.encodeFunctionData(fn, a), o);
-await call(admin, 'setTransferFee', [200]);
 await call(admin, 'proposeBridgeMinter', [real.address]);
 await sleep(4000);
 r = await call(bob, 'activateBridgeMinter');
@@ -363,10 +363,9 @@ const lock = async (refundIn, burnIn) => {
   return { result, id: result.ok ? `0x${Buffer.from(result.record.contractFunctionResult.bytes).toString('hex')}` : undefined };
 };
 bobBefore = await balance(bob.address);
-feesBefore = await balance(feeAccount.address);
 const refunded = await lock(6, 600);
-check('lock is free of the 2% transfer fee', refunded.result.ok && (await balance(real.address)) === 10n * XFN
-  && (await balance(feeAccount.address)) === feesBefore, revertName(refunded.result));
+check('lock moves the exact amount into the bridge', refunded.result.ok && (await balance(real.address)) === 10n * XFN
+  && bobBefore - (await balance(bob.address)) === 10n * XFN, revertName(refunded.result));
 await sleep(8000);
 r = await onBridge(alice, 'refundDeposit', [refunded.id]);
 check('refund returns the exact deposit', r.ok && (await balance(bob.address)) === bobBefore, revertName(r));
@@ -433,7 +432,8 @@ check('the new bridge mints what was burned for the replaced one', r.ok && (awai
   && (await supply()) - supplyBefore === 100n * XFN, `${revertName(r)} gas ${r.gasUsed}`);
 r = await onHeir('mintInherited', [stranded, strandedEvidence, await burnProof(heir.address)]);
 check('and only once', !r.ok && revertName(r).startsWith('BridgeTransferAlreadyMinted'), revertName(r));
-await call(admin, 'setTransferFee', [0]);
+r = await call(admin, 'setBridgeFee', [50]);
+check('the bridge fee is lowered at once', r.ok && (await view(controllerId, controllerI, 'getBridgeFee'))[0] === 50n, revertName(r));
 
 // ---------------------------------------------------------------- mistakes
 check('controller holds no XFN at rest', (await balance(controller)) === 0n);

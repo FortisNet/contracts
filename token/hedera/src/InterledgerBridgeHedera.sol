@@ -29,11 +29,6 @@ interface IBridgeController {
     function burnForBridge(bytes32 transferId, uint64 destinationChainId, uint128 amount) external;
     function getChainType(uint64 chainId) external view returns (uint8);
     function checkDelivery(address recipient, uint256 amount) external returns (int64 responseCode);
-    function getTransferFee() external view returns (uint256);
-    function FEE_EXEMPT_ROLE() external view returns (bytes32);
-    function hasRole(bytes32 role, address account) external view returns (bool);
-    function transferExempt(address to, uint256 amount) external;
-    function claimExempt(uint256 amount) external;
 }
 
 /// @dev HIP-719: an HTS token's address lets the caller associate itself with the token.
@@ -61,8 +56,6 @@ interface IAssociable {
 ///        it can hold one.
 ///      - `registerTransfer` refuses a recipient that could not be paid. That is the last step before the
 ///        source burn, so such a transfer is refunded on the source chain instead of being stranded.
-///      - Escrow moves through the controller while a transfer fee is set, because HTS cannot exempt the
-///        bridge from the fee directly.
 ///
 ///      `Receipt.transactionReference` of an event on Hedera is the 32-byte `transactionHash` that
 ///      JSON-RPC reports for it, never the 48-byte native hash or a digest of that, and `index` is the
@@ -735,29 +728,14 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
         emit TransferRefunded(id, depositor, transfer.amount, wasProcessing);
     }
 
-    /// @dev Whether escrow must pass through the controller to avoid the transfer fee. A bridge that is no
-    ///      longer the appointed minter has lost the exemption: its refunds still work, less the fee.
-    function _usesExemption() private view returns (bool) {
-        return controller.getTransferFee() != 0 && controller.hasRole(controller.FEE_EXEMPT_ROLE(), address(this));
-    }
-
-    /// @dev Takes `amount` from `from`, using the allowance `from` gave this bridge.
+    /// @dev Takes `amount` from `from`, using the allowance `from` gave this bridge. XFN on Hedera has no
+    ///      transfer fee and can never have one, so what is sent is what arrives.
     function _pullEscrow(address from, uint256 amount) private {
-        if (_usesExemption()) {
-            token.safeTransferFrom(from, address(controller), amount);
-            controller.claimExempt(amount);
-        } else {
-            token.safeTransferFrom(from, address(this), amount);
-        }
+        token.safeTransferFrom(from, address(this), amount);
     }
 
     function _sendEscrow(address to, uint256 amount) private {
-        if (_usesExemption()) {
-            token.forceApprove(address(controller), amount);
-            controller.transferExempt(to, amount);
-        } else {
-            token.safeTransfer(to, amount);
-        }
+        token.safeTransfer(to, amount);
     }
 
     function _checkRecipient(address recipient, uint256 amount) private {

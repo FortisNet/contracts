@@ -14,13 +14,14 @@ import {ChainTypes} from "xfn-evm/ChainTypes.sol";
 
 /// @title FortisNet Token controller for Hedera
 /// @notice Creates XFN as a native Hedera Token Service (HTS) token and is the only account able to
-///         change its supply or its transfer fee. Holders use the HTS token at `token()`, not this
-///         contract: it has a Hedera token ID, native transfers, and an ERC-20 interface.
-/// @dev The token is created without admin, KYC, freeze, wipe or pause keys, and HTS keys absent at
-///      creation can never be added. So nobody can freeze, seize, pause, rename or delete it. Its
-///      supply and fee-schedule keys are this contract's `contractId` key: they work only while this
-///      contract's own code runs, and, unlike `delegatableContractId`, not through a delegatecall. The
-///      contract is not upgradeable, so its code is the complete list of what those keys can do.
+///         change its supply. Holders use the HTS token at `token()`, not this contract: it has a
+///         Hedera token ID, native transfers, and an ERC-20 interface.
+/// @dev The token is created without admin, KYC, freeze, wipe, pause or fee-schedule keys, and HTS
+///      keys absent at creation can never be added. So nobody can freeze, seize, pause, rename or
+///      delete it, and it can never charge a fee on transfers. Its supply key is this contract's
+///      `contractId` key: it works only while this contract's own code runs, and, unlike
+///      `delegatableContractId`, not through a delegatecall. The contract is not upgradeable, so its
+///      code is the complete list of what that key can do.
 ///
 ///      HTS mints to, and burns from, the token's treasury account only. This contract is that
 ///      account; it holds XFN only within a transaction, so any balance at rest was sent by mistake.
@@ -57,8 +58,11 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
 
     /// @dev The HTS system contract.
     address private constant HTS = address(0x167);
-    /// @dev HTS key-type bits: 4 is the supply key, 5 the fee-schedule key.
-    uint256 private constant SUPPLY_AND_FEE_SCHEDULE_KEYS = (1 << 4) | (1 << 5);
+    /// @dev HTS key-type bit 4 is the supply key. No other key is set, so none can ever be.
+    uint256 private constant SUPPLY_KEY = 1 << 4;
+    /// @dev Where the token's metadata is published, as HIP-405 asks: its description and logos.
+    ///      Permanent, because the token has no admin key.
+    string private constant METADATA_URL = "https://token.fortisnet.io/hedera";
     int64 private constant AUTO_RENEW_PERIOD = 90 days;
 
     /// @dev Initial wait for an administrator handover. The administrator can change it later.
@@ -74,7 +78,7 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     uint256 public constant DEFAULT_MAX_BRIDGE_MINT_AMOUNT = 1_000_000 * 10 ** TOKEN_DECIMALS;
     /// @dev 10,000 basis points = 100%.
     uint128 public constant BPS_DENOMINATOR = 10_000;
-    /// @dev Fee ceiling for both fees: 200 basis points (2%). Cannot be raised.
+    /// @dev Ceiling of the bridge fee: 200 basis points (2%). Cannot be raised.
     uint256 public constant MAX_FEE_BPS = 200;
 
     // ------------------------------------------------------------------------
@@ -85,10 +89,6 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     // Timelock waits out its delay.
     bytes32 public constant BRIDGE_MINTER_PAUSE_ROLE = keccak256("BRIDGE_MINTER_PAUSE_ROLE");
     bytes32 public constant BRIDGE_MINTER_ROLE = keccak256("BRIDGE_MINTER_ROLE");
-    /// @dev HTS has no exemption list for its native fee, but never charges its treasury account, which
-    ///      is this contract. Holders of this role move XFN free of the fee by passing it through here;
-    ///      see `transferExempt` and `claimExempt`. Their ordinary token transfers still pay it.
-    bytes32 public constant FEE_EXEMPT_ROLE = keccak256("FEE_EXEMPT_ROLE");
     bytes32 public constant RECOVERY_ROLE = keccak256("RECOVERY_ROLE");
 
     // ------------------------------------------------------------------------
@@ -104,9 +104,11 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     /// @notice Genesis supply not minted yet, in base units; zero once `mintGenesis` has run.
     uint256 public pendingGenesisSupply;
 
-    uint16 private _transferFeeBps;
     uint16 private _bridgeFeeBps;
-    /// @dev Receives both fees.
+    uint16 private _pendingBridgeFeeBps;
+    uint48 private _pendingBridgeFeeReadyAt;
+    uint64 private _pendingBridgeFeeEpoch;
+    /// @dev Receives the bridge fee.
     address private _treasury;
     bool private _bridgePaused;
 
@@ -143,7 +145,7 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     error AdminCannotBeBridgeMinter(address account);
     error BridgeMinterMustBeContract(address account);
     error BridgeMinterMustNotBeDelegatedEOA(address account);
-    error BridgeMinterMustStayFeeExempt(address bridgeMinter);
+    error BridgeFeeIncreaseRequiresProposal(uint256 requestedFeeBps, uint256 currentFeeBps);
     error BridgeMinterRoleManagedBySetter();
     error BridgeMinterUnchanged();
     error BridgeMintingPaused();
@@ -162,18 +164,19 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     error InvalidAddress();
     error InvalidAmount();
     error InvalidBridgeBurnEvidence();
+    error InvalidBridgeFee(uint256 requestedFeeBps);
     error InvalidBridgeMintEvidence();
     error InvalidBridgeMintLimit(uint256 requestedLimit);
     error InvalidChainId(uint64 chainId);
     error InvalidChainType(uint8 chainType);
     error MinimumRecipientAmountNotMet(uint256 recipientAmount, uint256 minimumRecipientAmount);
+    error NoPendingBridgeFee();
     error NoPendingBridgeMinter();
     error NoPendingChain(uint64 chainId);
     error NoPendingMaxBridgeMintAmount();
     error ProposalExpired(uint48 expiredAt);
     error ProposalNotReady(uint48 readyAt);
     error SourceBurnAlreadyMinted(bytes32 sourceBurnId, bytes32 transferId);
-    error TransferFeeNotBroken(int64 responseCode);
     error TreasuryRequiredForNonZeroFees();
 
     // ------------------------------------------------------------------------
@@ -193,6 +196,8 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         uint128 grossAmount,
         uint128 feeAmount
     );
+    event BridgeFeeProposed(uint16 newFeeBps, uint48 readyAt);
+    event BridgeFeeProposalCancelled(uint16 newFeeBps);
     event BridgeFeeUpdated(uint16 previousFeeBps, uint16 newFeeBps);
     event BridgePaused(address indexed account);
     event BridgeUnpaused(address indexed account);
@@ -217,7 +222,6 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     event ChainProposalCancelled(uint64 indexed chainId);
     event RecoveredERC20(address indexed token, address indexed recipient, uint256 amount);
     event RecoveredHbar(address indexed recipient, uint256 tinybars);
-    event TransferFeeUpdated(uint16 previousFeeBps, uint16 newFeeBps);
     event TreasuryUpdated(address indexed previousTreasury, address indexed newTreasury);
 
     // ------------------------------------------------------------------------
@@ -248,7 +252,6 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         genesisRecipient = admin;
         pendingGenesisSupply = initialSupply;
         _grantRole(BRIDGE_MINTER_PAUSE_ROLE, admin);
-        _grantRole(FEE_EXEMPT_ROLE, admin);
         _grantRole(RECOVERY_ROLE, admin);
         _maxBridgeMintAmount = DEFAULT_MAX_BRIDGE_MINT_AMOUNT;
         // Log the initial limit so the limit's history can be rebuilt from events alone.
@@ -266,12 +269,12 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         IHederaTokenService.HederaToken memory definition;
         definition.name = "FortisNet Token";
         definition.symbol = "XFN";
-        definition.memo = "https://fortisnet.io";
+        definition.memo = METADATA_URL;
         definition.treasury = address(this);
         definition.tokenSupplyType = true; // FINITE
         definition.maxSupply = int64(uint64(MAX_SUPPLY));
         definition.tokenKeys = new IHederaTokenService.TokenKey[](1);
-        definition.tokenKeys[0].keyType = SUPPLY_AND_FEE_SCHEDULE_KEYS;
+        definition.tokenKeys[0].keyType = SUPPLY_KEY;
         definition.tokenKeys[0].key.contractId = address(this);
         definition.expiry.autoRenewAccount = address(this);
         definition.expiry.autoRenewPeriod = AUTO_RENEW_PERIOD;
@@ -308,32 +311,21 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         super.grantRole(role, account);
     }
 
-    /// @notice Revoke a role. `BRIDGE_MINTER_ROLE` cannot be revoked here (use `clearBridgeMinter`), and
-    ///         the bridge minter keeps `FEE_EXEMPT_ROLE` while in office.
-    /// @dev Without the exemption, users would pay the transfer fee when locking into and refunding from
-    ///      the bridge, on top of the bridge fee.
+    /// @notice Revoke a role. `BRIDGE_MINTER_ROLE` cannot be revoked here; use `clearBridgeMinter`.
     function revokeRole(bytes32 role, address account) public override {
         if (role == BRIDGE_MINTER_ROLE) {
             _checkRole(getRoleAdmin(role));
             revert BridgeMinterRoleManagedBySetter();
         }
-        if (role == FEE_EXEMPT_ROLE && account != address(0) && account == _bridgeMinter) {
-            _checkRole(getRoleAdmin(role));
-            revert BridgeMinterMustStayFeeExempt(account);
-        }
         super.revokeRole(role, account);
     }
 
-    /// @notice Renounce one of your roles, with the same exceptions as `revokeRole`. When the
+    /// @notice Renounce one of your roles, with the same exception as `revokeRole`. When the
     ///         administrator renounces, all pending proposals are voided.
     function renounceRole(bytes32 role, address account) public override {
         if (role == BRIDGE_MINTER_ROLE) {
             if (account != _msgSender()) revert AccessControlBadConfirmation();
             revert BridgeMinterRoleManagedBySetter();
-        }
-        if (role == FEE_EXEMPT_ROLE && account != address(0) && account == _bridgeMinter) {
-            if (account != _msgSender()) revert AccessControlBadConfirmation();
-            revert BridgeMinterMustStayFeeExempt(account);
         }
         // Checked before the call: anyone may "renounce" a role they do not hold, and that must not
         // void the administrator's proposals.
@@ -349,8 +341,8 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         super._beginDefaultAdminTransfer(newAdmin);
     }
 
-    /// @dev On handover, removes the outgoing administrator's pause, fee-exempt and recovery roles and
-    ///      voids its pending proposals. Nothing is granted to the successor.
+    /// @dev On handover, removes the outgoing administrator's pause and recovery roles and voids its
+    ///      pending proposals. Nothing is granted to the successor.
     function _acceptDefaultAdminTransfer() internal override {
         address outgoing = defaultAdmin();
         (address incoming,) = pendingDefaultAdmin();
@@ -358,7 +350,6 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         if (outgoing == incoming) return;
 
         _revokeRole(BRIDGE_MINTER_PAUSE_ROLE, outgoing);
-        _revokeRole(FEE_EXEMPT_ROLE, outgoing);
         _revokeRole(RECOVERY_ROLE, outgoing);
         _invalidateProposals();
     }
@@ -447,17 +438,11 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         if (candidate == defaultAdmin() || candidate == pendingAdmin) revert AdminCannotBeBridgeMinter(candidate);
     }
 
-    /// @dev Moves `BRIDGE_MINTER_ROLE` and the minter's fee exemption, or clears both when it is zero.
+    /// @dev Moves `BRIDGE_MINTER_ROLE`, or clears it when the new minter is zero.
     function _replaceBridgeMinter(address newBridgeMinter) private {
         address previousBridgeMinter = _bridgeMinter;
-        if (previousBridgeMinter != address(0)) {
-            _revokeRole(BRIDGE_MINTER_ROLE, previousBridgeMinter);
-            _revokeRole(FEE_EXEMPT_ROLE, previousBridgeMinter);
-        }
-        if (newBridgeMinter != address(0)) {
-            _grantRole(BRIDGE_MINTER_ROLE, newBridgeMinter);
-            _grantRole(FEE_EXEMPT_ROLE, newBridgeMinter);
-        }
+        if (previousBridgeMinter != address(0)) _revokeRole(BRIDGE_MINTER_ROLE, previousBridgeMinter);
+        if (newBridgeMinter != address(0)) _grantRole(BRIDGE_MINTER_ROLE, newBridgeMinter);
         _bridgeMinter = newBridgeMinter;
         emit BridgeMinterUpdated(previousBridgeMinter, newBridgeMinter);
     }
@@ -610,9 +595,9 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         if (existingTransferId != bytes32(0)) revert SourceBurnAlreadyMinted(sourceBurnId, existingTransferId);
 
         address treasury = _treasury;
-        // Fee-exempt recipients (including the treasury) pay no bridge fee. A non-zero fee implies a
-        // treasury. Cannot overflow: grossAmount is at most MAX_SUPPLY.
-        if (_bridgeFeeBps != 0 && recipient != treasury && !hasRole(FEE_EXEMPT_ROLE, recipient)) {
+        // The treasury pays no fee to itself. A non-zero fee implies a treasury. Cannot overflow:
+        // grossAmount is at most MAX_SUPPLY.
+        if (_bridgeFeeBps != 0 && recipient != treasury) {
             feeAmount = grossAmount * _bridgeFeeBps / BPS_DENOMINATOR;
         }
         recipientAmount = grossAmount - feeAmount;
@@ -631,7 +616,6 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         bridgeMintTransferIdsBySourceBurn[sourceBurnId] = transferId;
 
         _mintToSelf(grossAmount);
-        // The HTS treasury account is exempt from the token's own transfer fee, so both are exact.
         _sendToken(recipient, recipientAmount);
         if (feeAmount != 0) {
             _sendToken(treasury, feeAmount);
@@ -699,7 +683,7 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
 
     /// @notice Burn your own tokens. Approve this contract for `amount` on the token first.
     /// @dev HTS lets only the supply key burn, and only from the treasury account, so the tokens are
-    ///      pulled here and burned in the same transaction. No transfer fee applies.
+    ///      pulled here and burned in the same transaction.
     function burn(uint256 amount) external nonReentrant {
         if (amount == 0 || amount > MAX_SUPPLY) revert InvalidAmount();
         _burnFrom(msg.sender, amount);
@@ -834,31 +818,24 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     }
 
     // ------------------------------------------------------------------------
-    // TREASURY AND FEES
+    // TREASURY AND BRIDGE FEE
     // ------------------------------------------------------------------------
 
-    /// @notice The account that receives fees.
+    /// @notice The account that receives the bridge fee.
     function getTreasury() external view returns (address) {
         return _treasury;
     }
 
-    /// @notice Set the account that receives fees, or zero to remove it (only while both fees are zero).
+    /// @notice Set the account that receives the bridge fee, or zero to remove it (only while the fee
+    ///         is zero).
     /// @dev It must be, and stay, associated with the token: while a bridge fee is set, a treasury that
     ///      cannot receive XFN makes bridge mints revert until the fee or the treasury is changed.
-    function setTreasury(address newTreasury) external onlyRole(DEFAULT_ADMIN_ROLE) nonReentrant {
+    function setTreasury(address newTreasury) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (newTreasury == address(this) || newTreasury == token) revert InvalidAddress();
-        if (newTreasury == address(0) && (_transferFeeBps != 0 || _bridgeFeeBps != 0)) {
-            revert TreasuryRequiredForNonZeroFees();
-        }
+        if (newTreasury == address(0) && _bridgeFeeBps != 0) revert TreasuryRequiredForNonZeroFees();
         address previousTreasury = _treasury;
         _treasury = newTreasury;
-        if (_transferFeeBps != 0) _writeFeeSchedule(_transferFeeBps, newTreasury);
         emit TreasuryUpdated(previousTreasury, newTreasury);
-    }
-
-    /// @notice Transfer fee in basis points (100 = 1%).
-    function getTransferFee() external view returns (uint256) {
-        return _transferFeeBps;
     }
 
     /// @notice Bridge-mint fee in basis points (100 = 1%).
@@ -866,87 +843,74 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         return _bridgeFeeBps;
     }
 
-    /// @notice Set the fee on ordinary transfers, in basis points (100 = 1%, at most 200 = 2%).
-    /// @dev Written to the token as a native HTS fractional fee, so the network charges it on every
-    ///      transfer, SDK and ERC-20 alike. Taken from the amount sent and rounded down. HTS exempts
-    ///      only the treasury and this contract; `FEE_EXEMPT_ROLE` covers everyone else.
-    function setTransferFee(uint256 newFeeBps) external onlyRole(DEFAULT_ADMIN_ROLE) nonReentrant {
-        _checkFee(newFeeBps);
-        uint16 previousFeeBps = _transferFeeBps;
-        _transferFeeBps = uint16(newFeeBps);
-        // HTS rejects clearing a schedule that is already empty.
-        if (newFeeBps != 0 || previousFeeBps != 0) _writeFeeSchedule(newFeeBps, _treasury);
-        emit TransferFeeUpdated(previousFeeBps, uint16(newFeeBps));
-    }
-
-    /// @notice Turn the transfer fee off if the treasury can no longer receive XFN. Anyone may call this.
-    /// @dev The network refuses every fee-paying transfer whose fee cannot be delivered, so a treasury
-    ///      that was deleted, or that dissociated from the token, would in effect pause XFN for all
-    ///      holders. This lets any holder end that at once instead of waiting for governance. Only
-    ///      response codes that name this condition count, so a caller cannot switch a working fee off
-    ///      by starving the check of gas.
-    function disableBrokenTransferFee() external nonReentrant {
-        uint16 previousFeeBps = _transferFeeBps;
-        if (previousFeeBps == 0) revert TransferFeeNotBroken(HederaResponseCodes.SUCCESS);
-        int64 responseCode = _checkDelivery(_treasury, 1);
-        if (
-            responseCode != HederaResponseCodes.TOKEN_NOT_ASSOCIATED_TO_ACCOUNT
-                && responseCode != HederaResponseCodes.NO_REMAINING_AUTOMATIC_ASSOCIATIONS
-                && responseCode != HederaResponseCodes.ACCOUNT_DELETED
-        ) revert TransferFeeNotBroken(responseCode);
-        _transferFeeBps = 0;
-        _writeFeeSchedule(0, address(0));
-        emit TransferFeeUpdated(previousFeeBps, 0);
-    }
-
-    /// @notice Send `amount` of your XFN to `to` without the transfer fee. For `FEE_EXEMPT_ROLE` holders,
-    ///         who must first approve this contract for `amount` on the token.
-    function transferExempt(address to, uint256 amount) external onlyRole(FEE_EXEMPT_ROLE) nonReentrant {
-        if (to == address(0) || to == address(this) || to == token) revert InvalidAddress();
-        if (amount == 0 || amount > MAX_SUPPLY) revert InvalidAmount();
-        _pull(msg.sender, amount);
-        _sendToken(to, amount);
-    }
-
-    /// @notice Second half of receiving XFN without the transfer fee, for `FEE_EXEMPT_ROLE` holders.
-    /// @dev The caller first moves `amount` from the payer to this contract with its own allowance (HTS
-    ///      charges no fee on that leg), then calls this in the same transaction to receive it. It takes
-    ///      no payer argument on purpose: a role holder can never spend an approval given to this
-    ///      contract. Between transactions this contract holds only XFN sent here by mistake.
-    function claimExempt(uint256 amount) external onlyRole(FEE_EXEMPT_ROLE) nonReentrant {
-        if (amount == 0 || amount > MAX_SUPPLY) revert InvalidAmount();
-        _sendToken(msg.sender, amount);
-    }
-
-    /// @notice Set the fee on bridge mints, in basis points (100 = 1%, at most 200 = 2%).
-    /// @dev Taken from the minted amount and rounded down. A non-zero fee requires a treasury.
+    /// @notice Lower the fee on bridge mints, immediately. Raising goes through `proposeBridgeFee`.
+    ///         Also cancels any pending raise.
+    /// @dev Taken from the minted amount and rounded down.
     function setBridgeFee(uint256 newFeeBps) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        _checkFee(newFeeBps);
         uint16 previousFeeBps = _bridgeFeeBps;
+        if (newFeeBps > previousFeeBps) revert BridgeFeeIncreaseRequiresProposal(newFeeBps, previousFeeBps);
+
+        if (_isLive(_pendingBridgeFeeReadyAt, _pendingBridgeFeeEpoch)) {
+            emit BridgeFeeProposalCancelled(_pendingBridgeFeeBps);
+        }
+        _deletePendingBridgeFee();
         _bridgeFeeBps = uint16(newFeeBps);
         emit BridgeFeeUpdated(previousFeeBps, uint16(newFeeBps));
     }
 
-    /// @notice How an ordinary token transfer of `value` from `from` to `to` would split between the recipient and the
-    ///         treasury under the current fee. The fee is taken out of `value`, not added on top.
-    /// @dev Ignores balance, allowance and `FEE_EXEMPT_ROLE`, which applies only through this contract. Pass each
-    ///      account's canonical EVM address.
-    function quoteTransfer(address from, address to, uint256 value)
-        external
-        view
-        returns (uint256 netToRecipient, uint256 feeToTreasury)
-    {
-        if (value > MAX_SUPPLY) revert InvalidAmount();
-        address treasury = _treasury;
-        if (from != address(this) && to != address(this) && from != treasury && to != treasury) {
-            feeToTreasury = value * _transferFeeBps / BPS_DENOMINATOR;
+    /// @notice Propose a higher fee on bridge mints, in basis points (at most 200 = 2%), activatable
+    ///         after `CONFIG_DELAY`. Replaces any pending proposal and restarts the clock.
+    /// @dev Not at once: the fee is taken when a transfer is minted, so a transfer on its way could
+    ///      otherwise fall below the minimum its sender set. The delay is notice, not a promise: let
+    ///      what is registered be minted before activating.
+    function proposeBridgeFee(uint256 newFeeBps) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (newFeeBps > MAX_FEE_BPS) revert FeeTooHigh(newFeeBps, MAX_FEE_BPS);
+        if (newFeeBps <= _bridgeFeeBps) revert InvalidBridgeFee(newFeeBps);
+        if (_treasury == address(0)) revert TreasuryRequiredForNonZeroFees();
+        if (_isLive(_pendingBridgeFeeReadyAt, _pendingBridgeFeeEpoch)) {
+            emit BridgeFeeProposalCancelled(_pendingBridgeFeeBps);
         }
-        netToRecipient = value - feeToTreasury;
+
+        uint48 readyAt = uint48(block.timestamp) + CONFIG_DELAY;
+        _pendingBridgeFeeBps = uint16(newFeeBps);
+        _pendingBridgeFeeReadyAt = readyAt;
+        _pendingBridgeFeeEpoch = _proposalEpoch;
+        emit BridgeFeeProposed(uint16(newFeeBps), readyAt);
     }
 
-    function _checkFee(uint256 newFeeBps) private view {
-        if (newFeeBps > MAX_FEE_BPS) revert FeeTooHigh(newFeeBps, MAX_FEE_BPS);
-        if (newFeeBps != 0 && _treasury == address(0)) revert TreasuryRequiredForNonZeroFees();
+    /// @notice Cancel the pending fee raise. Administrator or emergency pauser.
+    function cancelBridgeFeeProposal() external onlyCanceller {
+        if (!_isLive(_pendingBridgeFeeReadyAt, _pendingBridgeFeeEpoch)) revert NoPendingBridgeFee();
+        emit BridgeFeeProposalCancelled(_pendingBridgeFeeBps);
+        _deletePendingBridgeFee();
+    }
+
+    /// @notice Apply the proposed fee raise. Anyone may call this once the proposal is ready.
+    function activateBridgeFee() external {
+        uint48 readyAt = _pendingBridgeFeeReadyAt;
+        if (!_isCurrent(readyAt, _pendingBridgeFeeEpoch)) revert NoPendingBridgeFee();
+        _checkActivationWindow(readyAt);
+        // The treasury may have been removed since the proposal.
+        if (_treasury == address(0)) revert TreasuryRequiredForNonZeroFees();
+
+        uint16 newFeeBps = _pendingBridgeFeeBps;
+        uint16 previousFeeBps = _bridgeFeeBps;
+        _deletePendingBridgeFee();
+        _bridgeFeeBps = newFeeBps;
+        emit BridgeFeeUpdated(previousFeeBps, newFeeBps);
+    }
+
+    /// @notice The proposed fee raise and its activation window; all zero when none is pending.
+    function getPendingBridgeFee() external view returns (uint256 newFeeBps, uint48 readyAt, uint48 expiresAt) {
+        readyAt = _pendingBridgeFeeReadyAt;
+        if (!_isLive(readyAt, _pendingBridgeFeeEpoch)) return (0, 0, 0);
+        return (_pendingBridgeFeeBps, readyAt, readyAt + PROPOSAL_WINDOW);
+    }
+
+    function _deletePendingBridgeFee() private {
+        delete _pendingBridgeFeeBps;
+        delete _pendingBridgeFeeReadyAt;
+        delete _pendingBridgeFeeEpoch;
     }
 
     // ------------------------------------------------------------------------
@@ -973,21 +937,6 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
     function _burnFrom(address account, uint256 amount) private {
         _pull(account, amount);
         _callHts(0, abi.encodeCall(IHederaTokenService.burnToken, (token, int64(uint64(amount)), new int64[](0))));
-    }
-
-    function _writeFeeSchedule(uint256 feeBps, address collector) private {
-        IHederaTokenService.FractionalFee[] memory fees = new IHederaTokenService.FractionalFee[](feeBps == 0 ? 0 : 1);
-        if (feeBps != 0) {
-            fees[0].numerator = int64(uint64(feeBps));
-            fees[0].denominator = int64(uint64(BPS_DENOMINATOR));
-            fees[0].feeCollector = collector;
-        }
-        _callHts(
-            0,
-            abi.encodeCall(
-                IHederaTokenService.updateFungibleTokenCustomFees, (token, new IHederaTokenService.FixedFee[](0), fees)
-            )
-        );
     }
 
     /// @dev HTS reports failure either as a response code in a successful call or by reverting with the

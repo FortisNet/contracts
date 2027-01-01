@@ -6,8 +6,8 @@ XFN on Hedera is a native [Hedera Token Service](https://docs.hedera.com/learn/c
 (HTS) token. It has a token ID, works in every Hedera wallet, and transfers at native cost and speed.
 It also has an EVM address with the ERC-20 interface, so Solidity contracts and MetaMask can use it.
 
-`FortisNetTokenController` creates the token and is the only account that can change its supply or its
-transfer fee. Holders use the token. Only burning, governance and the bridge use the controller.
+`FortisNetTokenController` creates the token and is the only account that can change its supply. Holders use
+the token. Only burning, governance and the bridge use the controller.
 `InterledgerBridgeHedera` connects it to an `InterledgerBridge` on an EVM chain.
 
 ```text
@@ -15,7 +15,9 @@ src/FortisNetTokenController.sol   Creates and controls the token
 src/InterledgerBridgeHedera.sol    Moves XFN between Hedera and one other chain
 test/                              Foundry tests against a mock of HTS
 integration/                       The same rules checked on a real Hedera consensus node
-deploy/                            Deployment script and its tests
+deploy/                            Deployment scripts: the deployer's account, the deployment, the check of the
+                                   published metadata, and `verify.mjs`, which checks the token without a key
+metadata/                          The token's HIP-405 file and logo, for token.fortisnet.io
 lib/hiero-contracts/               Official HTS interface files
 ```
 
@@ -23,10 +25,10 @@ lib/hiero-contracts/               Official HTS interface files
 
 ### Why not only the SDK's `TokenCreateTransaction`?
 
-Both create the same kind of native token. The difference is who holds the supply and fee keys. With the SDK
-alone, a person or multisig holds them and can mint at any time, up to the cap. Here a contract holds them, so
-the rules below bind the administrator too: no minting after genesis except by the bridge, two-day delays, a 2%
-fee ceiling, and one mint per source burn. For a token with a fixed supply and no bridge, the SDK alone would be
+Both create the same kind of native token. The difference is who holds the supply key. With the SDK alone, a
+person or multisig holds it and can mint at any time, up to the cap. Here a contract holds it, so the rules below
+bind the administrator too: no minting after genesis except by the bridge, two-day delays, a 2% ceiling on the
+bridge fee, and one mint per source burn. For a token with a fixed supply and no bridge, the SDK alone would be
 simpler and cheaper.
 
 ## The token
@@ -35,17 +37,25 @@ simpler and cheaper.
 | --- | --- |
 | Name, symbol, decimals | `FortisNet Token`, `XFN`, 6 |
 | Supply | Finite, at most 2,000,000,000 XFN, enforced by the network |
-| Admin, KYC, freeze, wipe, pause, metadata keys | None. HTS never lets a missing key be added later |
-| Supply key, fee-schedule key | The controller contract, as a `contractId` key |
+| Admin, KYC, freeze, wipe, pause, fee-schedule, metadata keys | None. HTS never lets a missing key be added later |
+| Supply key | The controller contract, as a `contractId` key |
 | HTS treasury account | The controller contract |
+| Transfer fee | None, and never: without a fee-schedule key nobody can add one. A transfer costs the network's own fee in HBAR and nothing else |
+| Description and logo | [HIP-405](https://hips.hedera.com/hip/hip-405): the token's memo links to `https://token.fortisnet.io/hedera` |
 
-Nobody can rename, delete, pause or freeze the token, or take a holder's balance. The two keys work only
-while the controller's own code runs. The controller is not upgradeable.
+Nobody can rename, delete, pause or freeze the token, take a holder's balance, or charge a fee on its transfers.
+The supply key works only while the controller's own code runs. The controller is not upgradeable.
+
+**Metadata.** Hedera keeps no hash of the metadata file, only the link, and the link can never change. What the
+file says is therefore only as lasting as the website: `metadata/hedera.json` and `metadata/xfn-token.svg` are what
+is published, and `node deploy/metadata.mjs --live` checks that the website serves exactly them. Contracts cannot
+set the newer `metadata` field of a token yet ([HIP-1028](https://hips.hedera.com/hip/hip-1028) is deferred), so the
+link is in the memo, as HIP-405 describes.
 
 ## Differences from the EVM token
 
-Governance is unchanged: the same roles, two-day proposals, per-mint limit, chain registry, bridge pause,
-replay protection and 2% fee ceiling. These parts differ because HTS works differently:
+Governance follows the EVM token: two-day proposals, a per-mint limit, a chain registry, a bridge pause, replay
+protection and a 2% ceiling on the bridge fee. These parts differ, most of them because HTS works differently:
 
 | EVM token | On Hedera |
 | --- | --- |
@@ -55,7 +65,8 @@ replay protection and 2% fee ceiling. These parts differ because HTS works diffe
 | `burnFrom` | Not available |
 | `burnForBridge` burns the bridge's balance | The same, but the bridge must first approve the controller |
 | `permit` | Not available: HTS tokens have no EIP-2612. Use an HTS allowance |
-| `FEE_EXEMPT_ROLE` exempts every transfer | Exempts only transfers made through the controller |
+| A transfer fee of up to 2%, and `FEE_EXEMPT_ROLE` | No transfer fee and no such role. Only the fee treasury is exempt from the bridge fee |
+| The bridge fee is set at once | Lowered at once with `setBridgeFee`; raised with `proposeBridgeFee` and two days' notice, as on Algorand |
 | Same address on every chain | A Hedera-specific address |
 
 **Association.** A Hedera account must be associated with a token, or have a free automatic association
@@ -64,24 +75,22 @@ slot, before it can receive it. Minting to an EVM address that has never been us
 is the Hedera response code it would fail with, such as `184` for an account that is not associated. Call it
 with `eth_call`.
 
-**Transfer fee.** It is zero by default and at most 2%. `setTransferFee` writes a native fractional fee, which
-the network then takes out of every transfer, in wallets and contracts alike. HTS itself exempts only the fee
-treasury and the controller. A holder of `FEE_EXEMPT_ROLE` avoids the fee by going through the controller:
-`transferExempt` to send, and a transfer to the controller followed by `claimExempt` in the same transaction to
-receive. The bridge does this by itself. Check that each exchange you rely on supports tokens with fees before
-enabling one.
+**Bridge fee.** It is zero by default and at most 2%, taken from what a bridge mints and sent to the fee treasury,
+which is set with `setTreasury`. Raising it takes a proposal and two days. The fee is taken when a transfer is
+minted, not when it set out, so the two days are notice and not a promise: before `activateBridgeFee`, have the
+relayers mint what is registered.
 
-**Fee treasury.** It must stay associated with the token. If it does not, the network refuses every transfer
-that owes a fee, and bridge mints revert while the bridge fee is not zero. Anyone can then call
-`disableBrokenTransferFee()`, which works only in that situation, to turn the transfer fee off. Bridge mints
-resume when the treasury associates again or the administrator changes the treasury or the bridge fee.
+**Fee treasury.** It must stay associated with the token. If it does not, bridge mints that owe a fee revert, and
+nothing else is affected: holders' transfers never depend on it. Bridge mints resume when the treasury associates
+again or the administrator changes the treasury or lowers the fee to zero.
 
 ## Build and test
 
 ```sh
 forge test             # unit, fuzz and invariant tests
 ./integration/run.sh   # starts a Hedera node in Docker, tests against it, removes it
-node --test deploy/*.test.mjs   # the deployment script, against Anvil (run `forge build` first)
+npm ci --ignore-scripts && forge build
+node --test deploy/*.test.mjs   # the deployment scripts, against Anvil
 ```
 
 The live test shortens `CONFIG_DELAY` to two seconds in a temporary copy, because a real node's clock cannot
@@ -89,44 +98,74 @@ be moved. Nothing else is changed. GitHub runs all three on every push and pull 
 
 ## Deploy
 
-The genesis supply is 10,000,000 XFN. It is fixed at deployment and adds to the 500,000,000 XFN already
-issued on the EVM chains. Use `0` instead if supply should arrive only through a bridge.
+The genesis supply is 10,000,000 XFN. It is fixed at deployment and adds to what is issued on the other chains. Use
+`--genesis 0` instead if supply should arrive only through a bridge.
 
-[`deploy/deploy.mjs`](deploy/deploy.mjs) deploys the contracts and checks the result. It needs Node.js 22+ and an
-encrypted Foundry keystore, created with `cast wallet import deployer --interactive`.
+`node deploy/wallet.mjs` makes the account that pays and writes it to `deploy/.env`, which only you can read and which
+is not part of the repository: its private key, which a wallet such as HashPack or MetaMask imports, and the 24 words
+it comes from. It shows the address; send HBAR to it, which creates its account on Hedera. It never overwrites a
+`.env` that is there.
 
 ```sh
-# Check everything and show the plan. Sends nothing.
-node deploy/deploy.mjs controller testnet --admin <ADMIN>
-
-# Deploy, check the result, and publish the source on Sourcify, which HashScan reads.
-node deploy/deploy.mjs controller testnet --admin <ADMIN> --account deployer --broadcast --verify
+npm ci --ignore-scripts
+node deploy/wallet.mjs
+node deploy/deploy.mjs controller testnet               # check everything and show the plan; sends nothing
+node deploy/deploy.mjs controller testnet --broadcast   # deploy, check, associate and mint the genesis supply
+node deploy/verify.mjs testnet                          # afterwards, by anyone: reads only and needs no key
 ```
 
-Before sending, it checks the network and the administrator's Hedera account, shows the highest possible cost, and
-refuses a second deployment to the same network unless given `--replace`. Add `--deployer <address>` to also check
-that the signer can pay. Afterwards it reads back the code, the token's keys, cap
-and treasury, the roles and the fees, and fails if any differs from what was intended. The result is recorded in
-`deploy/deployments.json`, which should be committed.
+[`deploy/deploy.mjs`](deploy/deploy.mjs) needs Node.js 22+ and Foundry. Before sending, it checks the network, the
+administrator's Hedera account and the metadata files, shows the highest possible cost and whether the account can pay
+it, and refuses a second deployment to the same network unless given `--replace`. Afterwards it reads back the code,
+the token's keys, cap, memo and treasury, the roles and the fee, and fails if any differs from what was intended. The
+result is recorded in `deploy/deployments.json`, which should be committed.
 
-- The administrator must already have a Hedera account, and must be given by that account's own EVM address.
-- For mainnet, use `mainnet`. The sources must be committed, the administrator must be a contract (or pass
-  `--allow-eoa-admin`), and you confirm in the terminal.
+**Who pays and who administers.** The account of `deploy/.env` pays. Without `--admin` it is also the administrator
+and receives the genesis supply, and then the script associates it with the token and mints at once. `--admin ADDRESS`
+names another, which must already have a Hedera account and be given by that account's own EVM address; it then
+associates with the token and calls `mintGenesis()` itself. The administrator can be a single key or a contract such
+as a `TimelockController` run by a multisig; one that starts as a single key hands over with
+`beginDefaultAdminTransfer` and, two days later, `acceptDefaultAdminTransfer`. With `--account NAME` or
+`--keystore FILE`, Foundry signs with an encrypted keystore instead of the `.env` key.
+
+**Metadata.** The token's memo is a link to `metadata/hedera.json` on token.fortisnet.io, and it is permanent. So the
+file and the logo have to be online before the token exists: a mainnet deployment checks that the website serves
+exactly the files in `metadata/`, to any website, and stops if it does not. `node deploy/metadata.mjs --live` runs
+the same check.
+
+- For mainnet, use `mainnet`. The sources must be committed, and you confirm in the terminal.
 - If the connection drops while sending, look up the deployer on [HashScan](https://hashscan.io). If a contract was
-  created, run the command with `--check <address>` in place of the signing options to check and record it.
+  created, run the command with `--check <address>` in place of `--broadcast` to check and record it.
+- `--verify` publishes the source on Sourcify, which HashScan reads.
 - `--genesis <XFN>` changes the genesis supply, in whole XFN.
 - `HEDERA_RPC_URL` and `HEDERA_MIRROR_URL` replace the public endpoints.
 
-Then:
+Then give `BRIDGE_MINTER_PAUSE_ROLE` to an emergency account and revoke it from the administrator.
 
-1. Associate the administrator with the token and call `mintGenesis()`.
-2. Give `BRIDGE_MINTER_PAUSE_ROLE` to an emergency multisig and revoke it from the administrator.
+Do not deploy with the SDK's `ContractCreateTransaction` and an admin key: that key could delete the controller, and
+with it all minting and burning.
 
-The administrator should be a `TimelockController` run by a multisig, for the reasons in the
-[EVM README](../evm/README.md). Do not deploy with the SDK's `ContractCreateTransaction` and an admin key:
-that key could delete the controller, and with it all minting and burning.
+## Running it
 
-## Connect a bridge
+**What the administrator can and cannot do.** It cannot mint, take or freeze XFN, nor change the token or the
+contracts. It decides which bridge may mint, and everything it grants takes two days: a bridge, a chain, a higher
+limit, a higher bridge fee, a new administrator. What only takes away works at once: pausing, removing the bridge,
+lowering the limit or the fee.
+
+**Transfers on their way.** A transfer that is burned on the other chain is minted here later, and cannot be refunded
+there. Until the cause is undone it is not minted while the bridge is paused or removed, while the limit for one mint
+is below its amount, or while the fee treasury cannot receive XFN. Before pausing for long, removing a bridge or
+lowering the limit, have the validators stop signing new transfers first.
+
+**Renewal.** Hedera charges for keeping a token and a contract, and the token names the controller as the account
+that pays for its renewal. The controller holds no HBAR after deployment. Hedera does not collect these charges for
+tokens and contracts today; before it starts, send the controller HBAR with a native transfer. `verify.mjs` shows its
+balance. `recoverHbar` lets the recovery role take that HBAR out again, so keep that role with the administrator.
+
+**The single key at the start.** Until the handover, the key in `deploy/.env` is the whole of the governance. Hand
+over to a multisig soon, and before a bridge is appointed.
+
+## Connect a bridge## Connect a bridge
 
 A bridge serves one counterpart chain, and the controller has one bridge minter, so Hedera connects to one chain
 in this version. The example uses Ethereum (chain ID 1). The two sides use the same protocol, and the EVM side
@@ -138,9 +177,9 @@ is the unmodified `InterledgerBridge`.
    the token first. Without `--broadcast` it only shows the plan:
 
    ```sh
-   node deploy/deploy.mjs bridge testnet --admin <ADMIN> --remote-chain 11155111 \
+   node deploy/deploy.mjs bridge testnet --remote-chain 11155111 \
      --validators-a <A1>,<A2>,<A3> --quorum-a 2 --validators-b <B1>,<B2>,<B3> --quorum-b 2 \
-     --account deployer --broadcast --verify
+     --broadcast --verify
    ```
 
    The quorums are the signatures needed from each group. For mainnet, use `mainnet` and `--remote-chain 1`.
@@ -182,8 +221,7 @@ After that:
   for the transfer's unchanged ID. They must check the burn on the old source bridge, and that the old bridge here
   has not minted it.
 - The controller mints a transfer ID once and a source burn once, whichever bridge asks, so nothing is minted twice.
-- What is locked in the old bridge can no longer be burned. It is refunded after its deadline, less the transfer
-  fee if one is set.
+- What is locked in the old bridge can no longer be burned. It is refunded in full after its deadline.
 - A bridge inherits from one bridge only. Let everything on its way to the old bridge arrive before replacing a
   bridge a second time.
 
@@ -191,6 +229,6 @@ After that:
 
 - These contracts have had an internal review, Slither, and tests on a local Hedera node. They have not had an
   independent audit or a testnet run. Do both before mainnet.
-- `disableBrokenTransferFee` tests with a mint of one base unit, so it cannot work while the supply is exactly at
-  the cap. The administrator can still change the fee or the treasury.
-- If the bridge loses the minter role while a transfer fee is set, its refunds still work but pay that fee.
+- The limit for one bridge mint is not a limit over time, as on every other chain. `pauseBridge` is the control for
+  a bridge that misbehaves.
+- The metadata file is not anchored on the ledger: the token holds its link, not its hash.

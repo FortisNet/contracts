@@ -163,9 +163,9 @@ contract InterledgerBridgeHederaTest is PairFixture {
         new Bridge(admin, address(token), ETHEREUM, _config(), bytes32(0), bytes32(0));
     }
 
-    /// @dev The full protocol, both ways, with every fee on: only the destination's bridge fee is paid.
+    /// @dev The full protocol, both ways, with the bridge fee on: it is paid once, at the destination.
     function testRoundTripWithTheEvmBridge() public {
-        _setFees(200, 100);
+        _setBridgeFee(100);
         uint256 total = token.totalSupply() + ethToken.totalSupply();
 
         Bridge.Transfer memory t = _lock(hedera, bob, 100 * UNIT);
@@ -186,9 +186,8 @@ contract InterledgerBridgeHederaTest is PairFixture {
         assertEq(token.allowance(address(hedera), address(controller)), 0);
     }
 
-    function testFuzzRefundIsExactUnderAnyFee(uint256 amount, uint16 bps, bool processed) public {
+    function testFuzzRefundIsExact(uint256 amount, bool processed) public {
         amount = bound(amount, 1, 1_000 * UNIT);
-        _setFees(bound(bps, 0, 200), 0);
         Bridge.Transfer memory t = _lock(hedera, bob, amount);
         bytes32 id = hedera.computeTransferId(t);
         if (processed) {
@@ -209,15 +208,14 @@ contract InterledgerBridgeHederaTest is PairFixture {
         hedera.refundDeposit(id);
     }
 
-    /// @dev Losing the minter role must never trap a deposit, even with a transfer fee set.
+    /// @dev Losing the minter role must never trap a deposit, nor cost its owner anything.
     function testRefundWorksAfterTheMinterIsCleared() public {
-        _setFees(200, 0);
         Bridge.Transfer memory t = _lock(hedera, bob, 100 * UNIT);
         vm.prank(admin);
         controller.clearBridgeMinter();
         vm.warp(t.refundAfter);
         hedera.refundDeposit(hedera.computeTransferId(t));
-        assertEq(token.balanceOf(alice), 998 * UNIT);
+        assertEq(token.balanceOf(alice), 1_000 * UNIT);
         assertEq(hedera.totalLocked(), 0);
     }
 
@@ -314,7 +312,6 @@ contract InterledgerBridgeHederaTest is PairFixture {
     }
 
     function testAdministratorRecoversOnlyExcess() public {
-        _setFees(200, 0);
         _lock(hedera, bob, 100 * UNIT);
         vm.prank(alice);
         token.transfer(address(hedera), 50 * UNIT);
@@ -324,7 +321,7 @@ contract InterledgerBridgeHederaTest is PairFixture {
         hedera.recoverExcess(alice);
         vm.startPrank(admin);
         hedera.recoverExcess(bob);
-        assertEq(token.balanceOf(bob), 49 * UNIT);
+        assertEq(token.balanceOf(bob), 50 * UNIT);
         assertEq(token.balanceOf(address(hedera)), 100 * UNIT);
         vm.expectRevert(Bridge.InvalidAmount.selector);
         hedera.recoverExcess(bob);
@@ -433,7 +430,6 @@ contract InterledgerBridgeHederaReplacementTest is PairFixture {
     function testTheOldBridgeCannotMintOnceReplaced() public {
         Bridge.Transfer memory t = _burnedForTheOldBridge();
         _replace();
-        assertFalse(controller.hasRole(controller.FEE_EXEMPT_ROLE(), address(hedera)));
         Bridge.BurnEvidence memory e = _evidence(t);
         Bridge.Certificate memory c = _burnCert(hedera, t, e);
         vm.expectRevert(_missingRole(address(hedera), minterRole));
@@ -441,7 +437,7 @@ contract InterledgerBridgeHederaReplacementTest is PairFixture {
     }
 
     function testTheNewBridgeMintsWhatWasBurnedForTheOldOne() public {
-        _setFees(200, 100);
+        _setBridgeFee(100);
         Bridge.Transfer memory t = _burnedForTheOldBridge();
         bytes32 id = ethereum.computeTransferId(t);
         _replace();

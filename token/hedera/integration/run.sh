@@ -24,7 +24,7 @@ if docker inspect "$NAME" >/dev/null 2>&1; then
 fi
 trap cleanup EXIT
 
-[ -d node_modules ] || npm ci --ignore-scripts
+[ -d ../node_modules ] || (cd .. && npm ci --ignore-scripts)
 (cd "$work" && npm pack --silent "$CONFIG_PACKAGE" >/dev/null && tar xzf ./*.tgz)
 config="$work/package/compose-network/network-node"
 

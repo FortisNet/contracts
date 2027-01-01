@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Deploys XFN's contracts to Hedera and checks the result. See "Deploy" in ../README.md.
 //
-//   node deploy/deploy.mjs controller testnet --admin 0x...            check everything, send nothing
-//   node deploy/deploy.mjs controller testnet --admin 0x... --account deployer --broadcast
-//   node deploy/deploy.mjs bridge testnet --admin 0x... --remote-chain 11155111 \
+//   node deploy/wallet.mjs                                   make the account that pays, once
+//   node deploy/deploy.mjs controller testnet                check everything, send nothing
+//   node deploy/deploy.mjs controller testnet --broadcast    deploy, associate and mint the genesis supply
+//   node deploy/deploy.mjs bridge testnet --remote-chain 11155111 \
 //     --validators-a 0x...,0x... --quorum-a 2 --validators-b 0x...,0x... --quorum-b 2
 //   For a bridge that replaces another, add --predecessor and --predecessor-counterpart; see "Replacing the bridge".
 //
@@ -11,13 +12,18 @@
 // script only plans unless given --broadcast, refuses to deploy a second time by accident, and afterwards
 // reads every permanent setting back from the network instead of trusting that it was sent.
 //
-// It needs Foundry and Node.js 22+ and has no npm dependencies. Signing is done by Foundry with an
-// encrypted keystore; the script never sees a private key or a password.
+// The account that pays is the one in .env next to this script, which `node deploy/wallet.mjs` makes. Without
+// --admin it is also the administrator, and then the script associates it with the token and mints the genesis
+// supply. With --account or --keystore, Foundry signs with an encrypted keystore instead and the script never
+// sees a key. It needs Foundry and Node.js 22+; run `npm ci` once.
 import child from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { parseArgs } from 'node:util';
+import { Contract, ContractFactory, JsonRpcProvider, Wallet } from 'ethers';
+import { METADATA_URL, checkLive, checkLocal } from './metadata.mjs';
+import { readWallet } from './wallet.mjs';
 
 const PROJECT = path.resolve(import.meta.dirname, '..');
 const REPOSITORY = path.resolve(PROJECT, '../..');
@@ -49,7 +55,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------- input
 
-export function readOptions(argv) {
+// XFN_DEPLOY_ENV names another file than deploy/.env, for the tests.
+export function readOptions(argv, wallet = () => readWallet(process.env.XFN_DEPLOY_ENV || undefined)) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, strict: true,
     options: {
@@ -61,15 +68,21 @@ export function readOptions(argv) {
       account: { type: 'string' }, keystore: { type: 'string' }, 'password-file': { type: 'string' },
       deployer: { type: 'string' }, check: { type: 'string' }, records: { type: 'string', default: RECORDS },
       broadcast: { type: 'boolean', default: false }, verify: { type: 'boolean', default: false },
-      replace: { type: 'boolean', default: false }, 'allow-eoa-admin': { type: 'boolean', default: false },
+      replace: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
   });
   if (values.help) return { help: true };
   const [kind, networkName, ...rest] = positionals;
   if (!Object.hasOwn(CONTRACTS, kind ?? '') || !Object.hasOwn(NETWORKS, networkName ?? '') || rest.length) {
-    refuse('Usage: deploy.mjs <controller|bridge> <testnet|mainnet> --admin <address> [options]');
+    refuse('Usage: deploy.mjs <controller|bridge> <testnet|mainnet> [--admin <address>] [options]');
   }
+  // The account of .env pays, unless Foundry signs with a keystore. It also administers, unless another is named.
+  const usesKeystore = Boolean(values.account || values.keystore);
+  let own;
+  try { own = usesKeystore && values.admin ? undefined : wallet(); } catch (error) { refuse(error.message); }
+  values.admin ??= own?.address;
+  if (!values.admin) refuse('Name the administrator with --admin, or make an account first: node deploy/wallet.mjs');
   const address = (name, value) => {
     if (!/^0x[0-9a-fA-F]{40}$/.test(value ?? '') || same(value, ZERO)) refuse(`--${name} must be a non-zero EVM address`);
     return value;
@@ -77,7 +90,12 @@ export function readOptions(argv) {
   const options = { ...values, kind, networkName, network: NETWORKS[networkName], admin: address('admin', values.admin) };
   for (const name of ['controller', 'check', 'deployer']) if (values[name]) address(name, values[name]);
   if (values.check && values.broadcast) refuse('--check inspects a contract that is already deployed; drop --broadcast');
-  if (values.broadcast && !values.account === !values.keystore) refuse('--broadcast needs either --account or --keystore');
+  if (values.account && values.keystore) refuse('Give --account or --keystore, not both');
+  if (values.broadcast && !usesKeystore && !own) refuse('--broadcast needs the account of deploy/.env (node deploy/wallet.mjs), or --account, or --keystore');
+  if (!usesKeystore && own) {
+    options.wallet = own;
+    options.deployer ??= own.address;
+  }
   if (values.account && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,62}$/.test(values.account)) refuse('--account must be a Foundry keystore name');
 
   if (kind === 'controller') {
@@ -165,7 +183,9 @@ export function tokenChecks(token, controllerId) {
       token.supply_type === 'FINITE' && String(token.max_supply) === String(MAX_SUPPLY * UNIT)],
     ['no admin, KYC, freeze, wipe, pause or metadata key', absent.every((key) => token[key] === null)],
     ['only the controller can change the supply', contractKeyNumber(token.supply_key) === number],
-    ['only the controller can change the fee', contractKeyNumber(token.fee_schedule_key) === number],
+    ['no transfer fee, and no key that could add one', token.fee_schedule_key === null
+      && !token.custom_fees?.fixed_fees?.length && !token.custom_fees?.fractional_fees?.length],
+    ['the memo links to the metadata', token.memo === METADATA_URL],
     ['the controller is the treasury account', token.treasury_account_id === controllerId],
     ['the token is not deleted', token.deleted === false],
   ];
@@ -193,7 +213,7 @@ function run(command, args, { network, prompt = false } = {}) {
   return result.stdout.trim();
 }
 
-async function rpc(network, method, params = []) {
+export async function rpc(network, method, params = []) {
   const response = await fetch(rpcUrl(network), {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20_000),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
@@ -221,14 +241,14 @@ async function eventually(read, what) {
   return refuse(`${what} did not appear within a minute`);
 }
 
-const view = (network, to, signature, ...args) =>
+export const view = (network, to, signature, ...args) =>
   JSON.parse(run('cast', ['call', to, signature, ...args, '--json'], { network }));
 const artifactOf = (name) => JSON.parse(fs.readFileSync(path.join(PROJECT, 'out', `${name}.sol`, `${name}.json`), 'utf8'));
 const tokenIdOf = (address) => `0.0.${BigInt(address)}`;
 
 // ---------------------------------------------------------------- records
 
-const readRecords = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+export const readRecords = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
 
 /** Stores `entry`, keeping an entry it replaces under `previous`. */
 function record(options, entry, { replaces = false } = {}) {
@@ -279,8 +299,14 @@ async function preflight(options) {
   if (!admin || admin.deleted) refuse('The administrator has no Hedera account at that address yet');
   if (!same(admin.evm_address, options.admin)) refuse(`Use the administrator's own EVM address, ${admin.evm_address}`);
   const adminIsContract = (await rpc(network, 'eth_getCode', [options.admin, 'latest'])).length > 2;
-  if (networkName === 'mainnet' && !adminIsContract && !options['allow-eoa-admin']) {
-    refuse('The administrator is a single key. Use a TimelockController or multisig, or pass --allow-eoa-admin');
+
+  // The token's link to its metadata is permanent, so what it points to has to be right before the token exists.
+  if (kind === 'controller') {
+    try { checkLocal(); } catch (error) { refuse(error.message); }
+    if (networkName === 'mainnet' && options.broadcast) {
+      const problems = await checkLive();
+      if (problems.length) refuse(`The published metadata is not ready:\n  ${problems.join('\n  ')}`);
+    }
   }
 
   run('forge', ['build', 'src']);
@@ -303,22 +329,26 @@ async function preflight(options) {
   plan.maximumCost = BigInt(plan.hbar) * 10n ** 18n + BigInt(plan.gas) * gasPrice;
   if (options.deployer) {
     const balance = BigInt(await rpc(network, 'eth_getBalance', [options.deployer, 'latest']));
-    if (balance < plan.maximumCost) refuse(`The deployer needs ${hbar(plan.maximumCost)} HBAR and has ${hbar(balance)}`);
+    // Said after the plan is shown, so that the plan tells how much to send.
+    if (balance < plan.maximumCost) plan.shortfall = `The deployer ${options.deployer} needs ${hbar(plan.maximumCost)} HBAR and has ${hbar(balance)}`;
   }
   return plan;
 }
 
-const hbar = (wei) => (Number(wei / 10n ** 14n) / 10_000).toFixed(2);
+export const hbar = (wei) => (Number(wei / 10n ** 14n) / 10_000).toFixed(2);
 
 function printPlan(options, plan) {
   const rows = [
     ['network', `${options.networkName} (chain ${options.network.chainId})`],
     ['contract', CONTRACTS[options.kind]],
     ['commit', `${plan.source.commit.slice(0, 12)}${plan.source.dirtyTree ? ', with uncommitted changes' : ''}`],
-    ['administrator', `${options.admin} (${plan.adminIsContract ? 'contract' : 'single key'})`],
+    ['pays', options.wallet ? options.wallet.address : options.deployer ?? 'the Foundry keystore'],
+    ['administrator', `${options.admin} (${plan.adminIsContract ? 'contract' : 'single key'}${
+      options.wallet && same(options.admin, options.wallet.address) ? ', the account that pays' : ''})`],
   ];
   if (options.kind === 'controller') {
-    rows.push(['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN, permanent`]);
+    rows.push(['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN to the administrator, permanent`],
+      ['metadata', `${METADATA_URL}, permanent`]);
   } else {
     rows.push(['controller', plan.controller], ['remote chain', options.remoteChain],
       ['validators A', `${options.quorumA} of ${options.groupA.join(', ')}`],
@@ -333,7 +363,7 @@ function printPlan(options, plan) {
 
 // ---------------------------------------------------------------- after
 
-async function report({ checks }) {
+export async function report({ checks }) {
   for (const [label, passed] of checks) console.log(`  ${passed ? 'ok  ' : 'FAIL'} ${label}`);
   if (checks.some(([, passed]) => !passed)) refuse('The deployed contract is not what was intended. Do not use it.');
 }
@@ -349,7 +379,7 @@ async function inspectToken(network, controller) {
 const hasNoOutsideKey = (contract) =>
   contract.admin_key === null || contractKeyNumber(contract.admin_key) === BigInt(contract.contract_id.split('.')[2]);
 
-async function inspect(options, plan, address) {
+export async function inspect(options, plan, address) {
   const { network } = options;
   const code = await eventually(async () => {
     const found = await rpc(network, 'eth_getCode', [address, 'latest']);
@@ -372,8 +402,7 @@ async function inspect(options, plan, address) {
       [minted ? 'genesis supply is already minted' : 'genesis supply is the intended amount, not minted yet',
         minted ? BigInt(entity.total_supply) === options.genesisUnits
           : pending === options.genesisUnits && BigInt(entity.total_supply) === 0n],
-      ['transfer and bridge fees are zero',
-        BigInt(read('getTransferFee()(uint256)')[0]) === 0n && BigInt(read('getBridgeFee()(uint256)')[0]) === 0n],
+      ['the bridge fee is zero', BigInt(read('getBridgeFee()(uint256)')[0]) === 0n],
       ['no bridge can mint yet', same(read('getBridgeMinter()(address)')[0], ZERO)],
     );
     return { checks, details: { token, tokenId, contractId: contract.contract_id, genesisSupply: String(options.genesisUnits) } };
@@ -411,6 +440,51 @@ async function inspect(options, plan, address) {
 }
 
 // ---------------------------------------------------------------- deployment
+
+/**
+ * A signer for the account of .env. Legacy transactions at the network's gas price, which every relay accepts. The
+ * nonce is counted here: the client library remembers an answer for a moment, and would use one nonce twice.
+ */
+async function signerOf(options) {
+  const provider = new JsonRpcProvider(rpcUrl(options.network), options.network.chainId, { staticNetwork: true });
+  const gasPrice = BigInt(await rpc(options.network, 'eth_gasPrice'));
+  let nonce = Number(await rpc(options.network, 'eth_getTransactionCount', [options.wallet.address, 'latest']));
+  return { signer: new Wallet(options.wallet.key, provider), next: () => ({ type: 0, gasPrice, nonce: nonce++ }) };
+}
+
+async function broadcastWithWallet(options, plan) {
+  const artifact = artifactOf(CONTRACTS[options.kind]);
+  const { signer, next } = await signerOf(options);
+  const args = options.kind === 'controller' ? [options.admin, options.genesisUnits]
+    : [options.admin, plan.controller, options.remoteChain,
+      [options.groupA, options.groupB, options.quorumA, options.quorumB], options.predecessor, options.predecessorCounterpart];
+  const contract = await new ContractFactory(artifact.abi, artifact.bytecode.object, signer)
+    .deploy(...args, { ...next(), gasLimit: plan.gas, value: BigInt(plan.hbar) * 10n ** 18n });
+  const receipt = await contract.deploymentTransaction().wait();
+  return { address: await contract.getAddress(), txHash: receipt.hash };
+}
+
+/**
+ * Associates the administrator with the token and mints the genesis supply, when the administrator is the account
+ * of .env. Each step looks at the network first, so a run that was interrupted is finished by running it again.
+ */
+async function finishGenesis(options, address, details) {
+  const { network } = options;
+  const pending = () => BigInt(view(network, address, 'pendingGenesisSupply()(uint256)')[0]);
+  if (!options.wallet || !same(options.admin, options.wallet.address) || pending() === 0n) return {};
+  const { signer, next } = await signerOf(options);
+  const held = await mirror(network, `accounts/${options.admin}/tokens?token.id=${details.tokenId}`);
+  const sent = {};
+  if (!held?.tokens?.length) {
+    // HIP-719: the token's own address lets the caller associate itself.
+    const token = new Contract(details.token, ['function associate() returns (int64)'], signer);
+    sent.associateTransaction = (await (await token.associate({ ...next(), gasLimit: 1_000_000 })).wait()).hash;
+  }
+  const controller = new Contract(address, ['function mintGenesis()'], signer);
+  sent.genesisTransaction = (await (await controller.mintGenesis({ ...next(), gasLimit: 1_000_000 })).wait()).hash;
+  if (pending() !== 0n) refuse('The genesis supply was not minted');
+  return sent;
+}
 
 function broadcast(options, plan) {
   const name = CONTRACTS[options.kind];
@@ -458,10 +532,14 @@ async function verifySource(options, address, txHash) {
 
 function nextSteps(options, address, details) {
   if (options.kind === 'controller') {
+    const minted = BigInt(view(options.network, address, 'pendingGenesisSupply()(uint256)')[0]) === 0n;
     return [
-      `Associate the administrator with the token: call associate() on ${details.token}`,
-      ...(options.genesisUnits ? [`Mint the genesis supply: call mintGenesis() on ${address}`] : []),
-      'Grant BRIDGE_MINTER_PAUSE_ROLE to the emergency multisig, then revoke it from the administrator',
+      ...(minted ? [] : [
+        `Associate the administrator with the token: call associate() on ${details.token}`,
+        `Mint the genesis supply: call mintGenesis() on ${address}`,
+      ]),
+      ...(options.adminIsSingleKey ? ['Hand the administration over to a multisig: beginDefaultAdminTransfer, then acceptDefaultAdminTransfer two days later'] : []),
+      'Grant BRIDGE_MINTER_PAUSE_ROLE to an emergency account, then revoke it from the administrator',
     ];
   }
   const chain = options.network.chainId;
@@ -481,9 +559,11 @@ export async function main(argv) {
     return console.log(text.slice(0, text.findIndex((line) => !line.startsWith('//'))).map((line) => line.slice(3)).join('\n'));
   }
   const plan = await preflight(options);
+  options.adminIsSingleKey = !plan.adminIsContract;
   console.log(options.check ? 'Expected' : 'Plan');
   printPlan(options, plan);
-  if (!options.check && !options.broadcast) return console.log('\nNothing was sent. Add --account <keystore> --broadcast to deploy.');
+  if (plan.shortfall && !options.check) refuse(plan.shortfall);
+  if (!options.check && !options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
 
   let replaces = false;
   let entry = { status: 'pending', admin: options.admin, ...plan.source, startedAt: new Date().toISOString() };
@@ -499,7 +579,7 @@ export async function main(argv) {
     // Written first: if the connection drops after sending, a second run must not create a second token.
     record(options, entry, { replaces: true });
     try {
-      entry = { ...entry, status: 'unchecked', ...broadcast(options, plan) };
+      entry = { ...entry, status: 'unchecked', ...(options.wallet ? await broadcastWithWallet(options, plan) : broadcast(options, plan)) };
     } catch (error) {
       throw new DeployError(`${error.message}\n\nThe transaction may still have gone through. Check the deployer on ` +
         'HashScan before trying again.');
@@ -511,7 +591,15 @@ export async function main(argv) {
   console.log('\nReading it back from the network');
   const { checks, details } = await inspect(options, plan, entry.address);
   await report({ checks });
-  record(options, { ...entry, status: 'checked', ...details, checkedAt: new Date().toISOString() }, { replaces });
+  entry = { ...entry, status: 'checked', ...details, checkedAt: new Date().toISOString() };
+  record(options, entry, { replaces });
+  if (options.kind === 'controller' && !options.check) {
+    const sent = await finishGenesis(options, entry.address, details);
+    if (sent.genesisTransaction) {
+      record(options, { ...entry, ...sent });
+      console.log(`\nMinted ${BigInt(options.genesis).toLocaleString('en-US')} XFN to the administrator\n  transaction ${sent.genesisTransaction}`);
+    }
+  }
   if (options.verify) await verifySource(options, entry.address, entry.txHash);
 
   console.log(`\nDone. Commit ${path.relative(process.cwd(), options.records)}. Next:`);
