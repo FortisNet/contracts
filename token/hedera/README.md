@@ -48,7 +48,8 @@ simpler and cheaper.
 
 ## On the main network
 
-XFN is live on Hedera since 1 January 2027, deployed from commit
+XFN is live on Hedera since 1 January 2027, deployed from the release
+[`xfn-hedera-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-hedera-v1.0.0), which is commit
 [`51afdf1`](https://github.com/FortisNet/contracts/commit/51afdf1b8435cede31a2077c9473f41fa71978f8) of `main`.
 
 ### Token on mainnet
@@ -101,7 +102,8 @@ it at [HashScan](https://hashscan.io/mainnet/account/0.0.11004648), or with `nod
 | Bridge pause (`BRIDGE_MINTER_PAUSE_ROLE`) | yes | an emergency account |
 | Recovery (`RECOVERY_ROLE`), which can take out the controller's HBAR | yes | the new administrator, at the handover |
 | Token's admin key | yes | a multisig with `token-admin.mjs handover`, and in the end removed |
-| Holder of the genesis supply | yes, 10,000,000 XFN | as the governance decides |
+| Holder of the genesis supply | yes: 9,990,000 XFN, after 10,000 XFN went into the [liquidity pool](#liquidity-pool) | as the governance decides |
+| Holder of the pool tokens of the first deposit | yes | as the governance decides |
 
 Until those handovers, this one key is the whole of the governance. Keep a copy of `deploy/.env` offline.
 
@@ -153,6 +155,29 @@ with the exchange rate, and Hedera has published a price for a contract only, no
 
 The HBAR can be taken out again only with `recoverHbar`, by the controller's recovery role, which the administrator
 holds. [Running it](#running-it) has the details.
+
+### Liquidity pool
+
+XFN trades against HBAR on [SaucerSwap](https://www.saucerswap.finance), the largest exchange on Hedera, since
+1 January 2027.
+
+| | |
+| --- | --- |
+| Pool | [XFN / HBAR on SaucerSwap](https://www.saucerswap.finance/pool/0.0.11004758), version 1 |
+| Pool contract | [`0.0.11004758`](https://hashscan.io/mainnet/contract/0.0.11004758), `0xe835928b5fa2076af8e9e272d0857679a2eed57b` |
+| Pair | XFN, token `0.0.11004724`, and HBAR, which the pool holds as Wrapped HBAR, token `0.0.1456986` |
+| Pool token | [`0.0.11004759`](https://hashscan.io/mainnet/token/0.0.11004759), `ssLP-WHBAR-XFN`, 8 decimals |
+| Fee | 0.3% of each trade |
+| Opened by | the deployer's account, `0.0.11004648`, in transaction [`0.0.11004648@1798838406.515303401`](https://hashscan.io/mainnet/transactionsById/0.0.11004648-1798838406-515303401) |
+| First deposit | 10,000 XFN and 20,004.58 HBAR, for which the deployer's account received 1,414.3754846 pool tokens |
+
+The pool belongs to SaucerSwap's contracts, not to the ones in this folder: the controller has no part in it and
+cannot stop, change or drain it. Anyone can trade in it or add to it, at the price the pool has at that moment, and
+whoever adds receives pool tokens that withdraw their share. What it holds and its price change with every trade, so
+only the first deposit is written here; the pool's page shows the rest. XFN in the pool counts as circulating.
+
+The pool tokens of the first deposit are in the deployer's account, so the key of `deploy/.env` can withdraw that
+liquidity. Move them with the rest of the governance; see the roles above.
 
 ## The token
 
