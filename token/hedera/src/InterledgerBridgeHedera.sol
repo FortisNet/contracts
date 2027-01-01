@@ -29,6 +29,7 @@ interface IBridgeController {
     function burnForBridge(bytes32 transferId, uint64 destinationChainId, uint128 amount) external;
     function getChainType(uint64 chainId) external view returns (uint8);
     function checkDelivery(address recipient, uint256 amount) external returns (int64 responseCode);
+    function mintableBy(address bridge) external view returns (uint256);
 }
 
 /// @dev HIP-719: an HTS token's address lets the caller associate itself with the token.
@@ -54,8 +55,10 @@ interface IAssociable {
 ///        transfers, `controller` for supply. The token's address is the one in transfers and pairings.
 ///      - The bridge associates itself with the token when deployed, as every Hedera account must before
 ///        it can hold one.
-///      - `registerTransfer` refuses a recipient that could not be paid. That is the last step before the
-///        source burn, so such a transfer is refunded on the source chain instead of being stranded.
+///      - `registerTransfer` refuses what could not be minted now: a recipient that could not be paid, an
+///        amount above the controller's limit for one mint, and any transfer while bridge mints are paused
+///        or this bridge is not the controller's bridge minter. That is the last step before the source
+///        burn, so such a transfer is refunded on the source chain instead of being stranded.
 ///
 ///      `Receipt.transactionReference` of an event on Hedera is the 32-byte `transactionHash` that
 ///      JSON-RPC reports for it, never the 48-byte native hash or a digest of that, and `index` is the
@@ -221,6 +224,8 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     /// @dev `responseCode` is a `HederaResponseCodes` value, e.g. 184 for an account that is not
     ///      associated with the token.
     error RecipientCannotReceive(address recipient, int64 responseCode);
+    /// @dev Bridge mints are paused, or this bridge is not the controller's bridge minter.
+    error MintingClosed();
     error AssociationFailed();
     error InvalidDeadline();
     error InvalidState();
@@ -495,8 +500,10 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
 
     /// @notice Step 2 (destination chain, anyone relaying): open the transfer's registry once validator
     ///         group A attests the source lock is final. This never authorizes a mint.
-    /// @dev Reverts with `RecipientCannotReceive` if the recipient could not be paid now. Once they can,
-    ///      the same registration may be sent again until `refundAfter`; after that the source refunds.
+    /// @dev Reverts if the transfer could not be minted now: `MintingClosed` while bridge mints are paused
+    ///      or this bridge is not the bridge minter, `InvalidAmount` above the limit for one mint, and
+    ///      `RecipientCannotReceive` if the recipient could not be paid. Once the cause is gone, the same
+    ///      registration may be sent again until `refundAfter`; after that the source refunds.
     function registerTransfer(Transfer calldata transfer, Receipt calldata receipt, Certificate calldata certificate)
         external
         nonReentrant
@@ -738,7 +745,11 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
         token.safeTransfer(to, amount);
     }
 
+    /// @dev What would stop the mint later is refused here, while the sender can still be refunded.
     function _checkRecipient(address recipient, uint256 amount) private {
+        uint256 limit = controller.mintableBy(address(this));
+        if (limit == 0) revert MintingClosed();
+        if (amount > limit) revert InvalidAmount();
         int64 responseCode = controller.checkDelivery(recipient, amount);
         if (responseCode != HederaResponseCodes.SUCCESS) revert RecipientCannotReceive(recipient, responseCode);
     }

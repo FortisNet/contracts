@@ -187,6 +187,50 @@ contract InterledgerBridgeHederaTest is PairFixture {
         assertEq(token.allowance(address(hedera), address(controller)), 0);
     }
 
+    /// @dev Registration is the last step before the source burns, so what could not be minted now is
+    ///      refused there, and the sender is refunded instead of waiting for the administrator.
+    function testRegistrationRefusesWhatCouldNotBeMintedNow() public {
+        Bridge.Transfer memory t = _lock(ethereum, bob, 100 * UNIT);
+        Bridge.Receipt memory r = _receipt(t, "lock");
+        Bridge.Certificate memory c = _cert(hedera, hedera.LOCK_FINALIZED(), t, keccak256(abi.encode(r)));
+        assertEq(controller.mintableBy(address(hedera)), controller.getMaxBridgeMintAmount());
+        assertEq(controller.mintableBy(alice), 0);
+        uint256 start = vm.snapshotState();
+
+        vm.prank(admin);
+        controller.pauseBridge();
+        assertEq(controller.mintableBy(address(hedera)), 0);
+        vm.expectRevert(Bridge.MintingClosed.selector);
+        hedera.registerTransfer(t, r, c);
+        vm.prank(admin);
+        controller.unpauseBridge();
+        hedera.registerTransfer(t, r, c);
+
+        vm.revertToState(start);
+        vm.prank(admin);
+        controller.clearBridgeMinter();
+        assertEq(controller.mintableBy(address(hedera)), 0);
+        assertEq(controller.mintableBy(address(0)), 0);
+        vm.expectRevert(Bridge.MintingClosed.selector);
+        hedera.registerTransfer(t, r, c);
+
+        vm.revertToState(start);
+        vm.prank(admin);
+        controller.setMaxBridgeMintAmount(100 * UNIT - 1);
+        vm.expectRevert(Bridge.InvalidAmount.selector);
+        hedera.registerTransfer(t, r, c);
+        // The sender is not stranded: nothing was burned, and the lock is refunded at its deadline.
+        vm.chainId(ETHEREUM);
+        vm.warp(t.refundAfter);
+        ethereum.refundDeposit(ethereum.computeTransferId(t));
+        assertEq(ethToken.balanceOf(alice), 1_000 * UNIT);
+
+        vm.revertToState(start);
+        vm.prank(admin);
+        controller.setMaxBridgeMintAmount(100 * UNIT);
+        hedera.registerTransfer(t, r, c);
+    }
+
     function testFuzzRefundIsExact(uint256 amount, bool processed) public {
         amount = bound(amount, 1, 1_000 * UNIT);
         Bridge.Transfer memory t = _lock(hedera, bob, amount);

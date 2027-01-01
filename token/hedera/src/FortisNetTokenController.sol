@@ -509,6 +509,14 @@ contract FortisNetTokenController is AccessControlDefaultAdminRules, ReentrancyG
         return _maxBridgeMintAmount;
     }
 
+    /// @notice The largest gross amount `bridge` could mint in one call right now: the per-mint limit, or
+    ///         zero while bridge minting is paused or `bridge` is not the bridge minter.
+    /// @dev A bridge asks this before it accepts a transfer, so that nothing is burned on the source
+    ///      chain for a mint that is closed here.
+    function mintableBy(address bridge) external view returns (uint256) {
+        return _bridgePaused || bridge == address(0) || bridge != _bridgeMinter ? 0 : _maxBridgeMintAmount;
+    }
+
     /// @notice Lower the per-mint bridge limit, immediately. Raising goes through
     ///         `proposeMaxBridgeMintAmount`. Also cancels any pending raise.
     /// @dev Caps a single mint, not the total; `pauseBridge` is the control for a compromised bridge.

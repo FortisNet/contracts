@@ -89,6 +89,24 @@ token now. Each signer runs `sign` with their own key, or sends a ScheduleSign f
 `node deploy/verify.mjs mainnet` shows the admin key and warns while it is a single key. Add `--token-admin KEY` (as
 `status` prints it) or `--token-admin none` to have it fail when the key is not the one you expect.
 
+**Repairing with it.** Should the controller prove faulty, the admin key moves the token's treasury and supply key
+to a new contract, and the token keeps its ID, its holders and their balances. The test on a real Hedera node does
+this with a stand-in contract ([`test/helpers/TakeoverProbe.sol`](test/helpers/TakeoverProbe.sol)). It is not a
+matter of one transaction, and no replacement controller exists yet:
+
+1. Hedera wants the new treasury to sign. A contract made by an EVM transaction has no key and cannot, whoever calls
+   it. So the new contract is created natively (`ContractCreateTransaction`) with a key of its own.
+2. The new contract associates itself with the token.
+3. One `TokenUpdateTransaction` names it as treasury and as supply key, signed by the token's admin key and by the
+   contract's key. Neither is enough alone. The old controller can no longer mint or burn from then on.
+4. The contract's key is taken off it (`ContractUpdateTransaction` with an empty key list). Until then that key could
+   change or delete the new contract; afterwards nobody can.
+
+What a real replacement has to bring besides: the old controller's rules, and a look into the old controller's
+records before every bridge mint (`getBridgeMintRecords` and `bridgeMintTransferIdsBySourceBurn` stay readable), or a
+burn that was minted before could be minted again. A bridge names its controller for good, so a new controller also
+means a new bridge, appointed as in [Replacing the bridge](#replacing-the-bridge).
+
 A token that should have no admin key from the start is deployed with `--token-admin-key none`. Its metadata field
 then stays empty for good and only the memo carries the link.
 
@@ -200,7 +218,8 @@ the same check.
 Then give `BRIDGE_MINTER_PAUSE_ROLE` to an emergency account and revoke it from the administrator.
 
 Do not deploy with the SDK's `ContractCreateTransaction` and an admin key: that key could delete the controller, and
-with it all minting and burning.
+with it all minting and burning. The one case that needs such a key is a [repair](#the-tokens-admin-key), and there it
+is removed in the last step.
 
 ## Running it
 
@@ -239,13 +258,17 @@ and `node deploy/verify.mjs mainnet --admin <new administrator>` shows the first
 | Old administrator | Holds no role |
 | Token's admin key | Not touched by this handover: it moves on its own, with `token-admin.mjs handover` |
 
-**Transfers on their way.** A transfer that is burned on the other chain is minted here later, and cannot be refunded
-there. Until the cause is undone it is not minted while the bridge is paused or removed, while the limit for one mint
-is below its amount, or while the fee treasury cannot receive XFN. Before pausing for long, removing a bridge or
-lowering the limit, have the validators stop signing new transfers first.
+**Transfers on their way.** The bridge accepts no new transfer that could not be minted now: `registerTransfer`
+refuses it while the bridge is paused or removed, above the limit for one mint, or for a recipient that cannot
+receive XFN, and the sender is refunded on the other chain. A transfer that was registered before is different. Once
+it is burned on the other chain it cannot be refunded there, and it is minted here only when the cause is undone:
+the pause, the removal, a limit below its amount, or a fee treasury that cannot receive XFN. So after pausing,
+removing a bridge or lowering the limit, look for transfers that were already registered, and undo the cause for
+them or tell their senders.
 
 **Renewal.** Hedera means to charge rent for keeping a token and a contract, every 90 days, and the token names the
-controller as the account that pays. No key can name another. The controller holds no HBAR after deployment. Hedera
+controller as the account that pays. Only the token's admin key, while there is one, can name another. The controller
+holds no HBAR after deployment. Hedera
 does not collect this rent today, and the network's rule for an unpaid one is that the token or contract expires and,
 after a grace period, is removed. So the controller is given HBAR ahead of time:
 
@@ -279,9 +302,10 @@ soon, and before a liquidity pool is opened or a bridge is appointed.
 
 ## Connect a bridge
 
-A bridge serves one counterpart chain, and the controller has one bridge minter, so Hedera connects to one chain
-in this version. The example uses Ethereum (chain ID 1). The two sides use the same protocol, and the EVM side
-is the unmodified `InterledgerBridge`.
+A bridge serves one counterpart chain, and the controller has one bridge minter, so Hedera has one bridge to one
+chain. To reach every other chain, that one chain is the hub's: see [Connecting to the hub](#connecting-to-the-hub).
+The example here uses Ethereum (chain ID 1). The two sides use the same protocol, and the EVM side is the unmodified
+`InterledgerBridge`.
 
 1. On the controller, call `proposeChain(1, 1)`: the chain ID, then type `1` for EVM. On the EVM token, call
    `proposeChain(295, 1)` for Hedera. After two days, call `activateChain` with the same chain ID on each.
@@ -303,14 +327,36 @@ is the unmodified `InterledgerBridge`.
 
 For testnet, use its chain ID, `296`, and a testnet on the other side.
 
-**Recipients on Hedera.** `registerTransfer` checks that the recipient can be paid before anything is burned on
-the source chain. If not, it reverts with `RecipientCannotReceive(recipient, code)` and the deposit stays
-refundable. A recipient must be given as the account's own EVM address. For an account with an ECDSA alias,
-that is the alias and not the long-zero form of its account ID.
+**What Hedera refuses before the burn.** `registerTransfer` is the last step before anything is burned on the source
+chain, so it checks that the transfer could be minted now. It reverts, and the deposit stays refundable, with
+`MintingClosed()` while bridge mints are paused or this bridge is not the controller's bridge minter, with
+`InvalidAmount()` above the limit for one mint, and with `RecipientCannotReceive(recipient, code)` if the recipient
+cannot be paid. `controller.mintableBy(bridge)` shows the first two: the most that bridge could mint in one call now.
+
+**Recipients on Hedera.** A recipient must be given as the account's own EVM address. For an account with an ECDSA
+alias, that is the alias and not the long-zero form of its account ID.
 
 **Rule for validators.** For a burn made on Hedera, `transactionReference` is the 32-byte `transactionHash` that
 JSON-RPC returns, and `index` is the `logIndex` of the same log. Never use the native 48-byte transaction hash.
 Two references for one burn would defeat the check that each burn is minted once.
+
+### Connecting to the hub
+
+[`InterledgerHub`](../evm/docs/hub.md) is one contract on one EVM chain with a route to every other chain. Paired with
+it, Hedera reaches them all: XFN for Cardano goes from Hedera to the hub, and from the hub to Cardano. To the Hedera
+bridge the hub is a bridge like any other, so the steps above hold, with these differences:
+
+- `--remote-chain` is the hub's chain, and `setCounterpart` on Hedera takes the hub and the XFN token there.
+- On the hub there is no bridge to deploy and no `setCounterpart`. Its administrator opens a route with `proposeRoute`
+  and, two days later, `activateRoute`: the Hedera bridge, `controller.token()`, both groups of validators, a daily limit.
+- **Declare Hedera's genesis supply in that route, once**, as `limits.addedSupply`: 10,000,000 XFN unless
+  `--genesis` said otherwise. The hub lets a chain send back only what it knows to be there. Left at zero, none of
+  the genesis supply can leave Hedera: the hub refuses such a transfer before anything is burned. `proposeLimits`
+  declares it later.
+- The hub limits what arrives from Hedera within a day. The Hedera side has a limit for one mint and no daily one.
+
+[`test/HubPairing.t.sol`](test/HubPairing.t.sol) runs the Hedera bridge against the unmodified hub: both directions, an
+undeclared genesis supply, and the replacement below.
 
 ## Replacing the bridge
 
@@ -337,10 +383,19 @@ After that:
 - A bridge inherits from one bridge only. Let everything on its way to the old bridge arrive before replacing a
   bridge a second time.
 
+**Under the hub** the other side needs no new bridge. Deploy the new Hedera bridge with `--predecessor` (the old
+Hedera bridge) and `--predecessor-counterpart` (the hub), pair it with the same hub, and open a new route to it on
+the hub with `limits.addedSupply` zero, since the chain's supply is known already. Activate the route and the bridge
+minter close together. From then on the hub takes no new transfer from the old bridge, what is locked there is
+refunded, what the hub burned for the old bridge is minted with `mintInherited`, and the hub's account of Hedera
+carries over.
+
 ## Known limits
 
 - These contracts have had an internal review, Slither, and tests on a local Hedera node. They have not had an
   independent audit or a testnet run. Do both before mainnet.
+- A repair with the admin key has been shown to be possible on a local node, with a stand-in contract. The controller
+  that would replace this one has not been written.
 - The limit for one bridge mint is not a limit over time, as on every other chain. `pauseBridge` is the control for
   a bridge that misbehaves.
 - The metadata file is not anchored on the ledger: the token holds its link, not its hash.

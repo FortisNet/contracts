@@ -863,8 +863,11 @@ contract PairHandler is PairFixture {
         Bridge.Transfer memory t = flight.transfer;
         address recipient = address(uint160(uint256(t.recipient)));
         bool appointed = controller.getBridgeMinter() == address(hedera);
-        // Registration asks whether the recipient could be paid.
-        if (stage == 0) return !flight.fromHedera && !token.associated(recipient);
+        // Registration asks whether the transfer could be minted now, fee aside.
+        if (stage == 0) {
+            return !flight.fromHedera
+                && (controller.mintableBy(address(hedera)) < t.amount || !token.associated(recipient));
+        }
         // A bridge that was removed can no longer burn.
         if (stage == 2) return flight.fromHedera && !appointed;
         if (stage != 3 || flight.fromHedera) return false;

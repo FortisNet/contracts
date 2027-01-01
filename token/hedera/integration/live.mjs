@@ -32,7 +32,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // ---------------------------------------------------------------- build
 const project = path.resolve(import.meta.dirname, '..');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'xfn-hedera-'));
-let abi, bytecode, bridgeAbi, bridgeBytecode, realBridgeAbi, realBridgeBytecode;
+let abi, bytecode, bridgeAbi, bridgeBytecode, realBridgeAbi, realBridgeBytecode, probeAbi, probeBytecode;
 try {
   const copy = path.join(work, 'hedera');
   fs.mkdirSync(copy);
@@ -40,6 +40,7 @@ try {
     fs.cpSync(path.join(project, name), path.join(copy, name), { recursive: true });
   }
   fs.cpSync(path.join(project, 'test/helpers/BridgeHarness.sol'), path.join(copy, 'src/BridgeHarness.sol'));
+  fs.cpSync(path.join(project, 'test/helpers/TakeoverProbe.sol'), path.join(copy, 'src/TakeoverProbe.sol'));
   fs.symlinkSync(path.resolve(project, '../evm'), path.join(work, 'evm'));
   const patch = (file, from, to) => {
     const text = fs.readFileSync(file, 'utf8');
@@ -54,6 +55,7 @@ try {
   ({ abi, bytecode: { object: bytecode } } = read('FortisNetTokenController'));
   ({ abi: bridgeAbi, bytecode: { object: bridgeBytecode } } = read('BridgeHarness'));
   ({ abi: realBridgeAbi, bytecode: { object: realBridgeBytecode } } = read('InterledgerBridgeHedera'));
+  ({ abi: probeAbi, bytecode: { object: probeBytecode } } = read('TakeoverProbe'));
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
@@ -527,6 +529,51 @@ const back = await native(new H.TokenUpdateTransaction().setTokenId(tokenId).set
 check('and no admin key can be set again', back === 'TOKEN_IS_IMMUTABLE', back);
 check('the controller holds the supply key as before', isController(final.supplyKey));
 deployerClient.close();
+
+// ---------------------------------------------------------------- repair with the admin key
+// What the admin key is kept for: should the controller prove faulty, the token's treasury and supply key go to new
+// code. A new treasury has to sign, and a contract made by an EVM transaction has no key to sign with. So the new
+// contract is created natively with a key of its own, which is taken off it afterwards.
+const faulty = await send(alice, null, concat([bytecode, controllerI.encodeDeploy([admin.address, XFN, ownKey])]), { gas: 5_500_000n, hbar: 200 });
+check('a second token, whose controller is taken to be faulty', faulty.ok, revertName(faulty));
+const [faultyToken] = await view(faulty.contractId, controllerI, 'token');
+const faultyId = H.TokenId.fromString(`0.0.${BigInt(faultyToken)}`);
+const faultyInfo = () => new H.TokenInfoQuery().setTokenId(faultyId).execute(client);
+const asAccount = (contractId) => H.AccountId.fromString(contractId.toString());
+const toProbe = (contractId) => new H.TokenUpdateTransaction().setTokenId(faultyId)
+  .setTreasuryAccountId(asAccount(contractId)).setSupplyKey(contractId);
+const keyless = await native(toProbe(plain.contractId), alice.key);
+check('the treasury cannot go to a contract that has no key of its own', keyless === 'INVALID_SIGNATURE', keyless);
+
+const probeI = new Interface(probeAbi);
+const probeKey = H.PrivateKey.generateED25519();
+const probeId = (await (await (await new H.ContractCreateFlow().setBytecode(probeBytecode).setGas(3_000_000)
+  .setAdminKey(probeKey.publicKey).sign(probeKey)).execute(client)).getReceipt(client)).contractId;
+const probe = `0x${BigInt(probeId.num.toString()).toString(16).padStart(40, '0')}`;
+r = await send(bob, probe, probeI.encodeFunctionData('adopt', [faultyToken]));
+check('a new contract, created with a key of its own, associates with the token', r.ok, r.error);
+const unsigned = await native(toProbe(probeId), alice.key);
+check('the admin key alone cannot make it the treasury: the new treasury signs too', unsigned === 'INVALID_SIGNATURE', unsigned);
+const stolen = await native(toProbe(probeId), bob.key, probeKey);
+check('nor can the new contract take the token without the admin key', stolen === 'INVALID_SIGNATURE', stolen);
+const taken = await native(toProbe(probeId), alice.key, probeKey);
+let repaired = await faultyInfo();
+check('with both, the treasury and the supply key move to the new contract', taken === 'SUCCESS'
+  && repaired.treasuryAccountId.num.equals(probeId.num) && String(repaired.supplyKey) === probeId.toString(), taken);
+check('name, cap, memo and the admin key are as before', `${repaired.name}|${repaired.symbol}|${repaired.maxSupply}` === `FortisNet Token|XFN|${MAX_SUPPLY}`
+  && repaired.tokenMemo === METADATA_URL && repaired.adminKey?.toString() === alice.key.publicKey.toString());
+const bobHad = (await view(H.ContractId.fromString(faultyId.toString()), erc20I, 'balanceOf', [bob.address]))[0];
+r = await send(bob, probe, probeI.encodeFunctionData('mintTo', [bob.address, 5n * XFN]));
+const bobHas = (await view(H.ContractId.fromString(faultyId.toString()), erc20I, 'balanceOf', [bob.address]))[0];
+check('the new contract mints and delivers', r.ok && bobHas - bobHad === 5n * XFN, r.error);
+r = await send(bob, faulty.address, controllerI.encodeFunctionData('mintGenesis'));
+check('the old controller can no longer mint', !r.ok && BigInt((await faultyInfo()).totalSupply.toString()) === 5n * XFN, revertName(r));
+const unkeyed = await native(new H.ContractUpdateTransaction().setContractId(probeId).setAdminKey(new H.KeyList()), probeKey);
+const gone = await native(new H.ContractDeleteTransaction().setContractId(probeId).setTransferAccountId(bob.id), probeKey);
+check('the new contract\'s key is taken off it, and it can no longer be changed or deleted',
+  unkeyed === 'SUCCESS' && gone === 'MODIFYING_IMMUTABLE_CONTRACT', `${unkeyed}, ${gone}`);
+r = await send(bob, probe, probeI.encodeFunctionData('mintTo', [bob.address, XFN]));
+check('and it still mints', r.ok && BigInt((await faultyInfo()).totalSupply.toString()) === 6n * XFN, r.error);
 
 client.close();
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
