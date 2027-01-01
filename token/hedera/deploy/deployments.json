@@ -1,0 +1,23 @@
+{
+  "mainnet": {
+    "chainId": 295,
+    "controller": {
+      "status": "checked",
+      "admin": "0x7937540a60CaAd75593eF9013112a65e8f902B9A",
+      "commit": "51afdf1b8435cede31a2077c9473f41fa71978f8",
+      "dirtyTree": false,
+      "startedAt": "2027-01-01T19:54:24.796Z",
+      "address": "0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14",
+      "txHash": "0x040067924b65af1227c6dc90c5f505c78d04352e720fab49f6ba5c80f5193489",
+      "token": "0x0000000000000000000000000000000000A7EB34",
+      "tokenId": "0.0.11004724",
+      "contractId": "0.0.11004723",
+      "genesisSupply": "10000000000000",
+      "tokenAdminKey": "0x02ffbc9e465e311fe74e5168851cd436ff18106024d82121e49b544dcf3f14de06",
+      "checkedAt": "2027-01-01T19:54:38.929Z",
+      "associateTransaction": "0xecdd6b2e1e109d7c26df1ddd306e4fad573a59c6d33540924d15826c2b86d9b6",
+      "genesisTransaction": "0x345da836948305729a5a80de0d2315a89be40a6d41a078c0a5a05458c1dd3e8b",
+      "metadataTransaction": "0.0.11004648@1798833292.176131379"
+    }
+  }
+}

@@ -16,6 +16,7 @@ chain, the [hub](#connecting-to-the-hub).
 | --- | --- |
 | know what the token is and who can change it | [The token](#the-token), [The token's admin key](#the-tokens-admin-key) |
 | move from the EVM token's interface | [Differences from the EVM token](#differences-from-the-evm-token) |
+| find the live token, its controller and its accounts | [On the main network](#on-the-main-network) |
 | deploy it | [Deploy](#deploy) |
 | govern it day to day | [Running it](#running-it) |
 | understand or connect the bridge | [The bridge](#the-bridge), [Connect a bridge](#connect-a-bridge), [Replacing the bridge](#replacing-the-bridge) |
@@ -44,6 +45,114 @@ person or multisig holds it and can mint at any time, up to the cap. Here a cont
 bind the administrator too: no minting after genesis except by the bridge, two-day delays, a 2% ceiling on the
 bridge fee, and one mint per source burn. For a token with a fixed supply and no bridge, the SDK alone would be
 simpler and cheaper.
+
+## On the main network
+
+XFN is live on Hedera since 1 January 2027, deployed from commit
+[`51afdf1`](https://github.com/FortisNet/contracts/commit/51afdf1b8435cede31a2077c9473f41fa71978f8) of `main`.
+
+### Token on mainnet
+
+| | |
+| --- | --- |
+| Token ID | [`0.0.11004724`](https://hashscan.io/mainnet/token/0.0.11004724) |
+| EVM address, with the ERC-20 interface | `0x0000000000000000000000000000000000A7EB34` |
+| Name, symbol, decimals | `FortisNet Token`, `XFN`, 6 |
+| Cap | 2,000,000,000 XFN, enforced by the network |
+| In existence | 10,000,000 XFN, the genesis supply, minted to the administrator |
+| Treasury account and supply key | the controller, `0.0.11004723` |
+| Auto-renew account | the controller, `0.0.11004723`, with an auto-renew period of 90 days |
+| Admin key | the deployer's public key, below; see [The token's admin key](#the-tokens-admin-key) |
+| KYC, freeze, wipe, pause, fee-schedule, metadata keys | none |
+| Transfer fee | none |
+| Memo and metadata field | `https://token.fortisnet.io/hedera` |
+
+### Controller on mainnet
+
+| | |
+| --- | --- |
+| Contract ID | [`0.0.11004723`](https://hashscan.io/mainnet/contract/0.0.11004723) |
+| EVM address | `0x0556A88f4bEb673268B1E0C4CF3599F3C0DaFA14` |
+| Contract | `FortisNetTokenController`, not upgradeable; nobody holds a key that could change or delete it |
+| Administrator | the deployer's account, below |
+| Bridge | none appointed, so nothing more can be minted |
+| Bridge mints | not paused, at most 1,000,000 XFN in one mint |
+| Bridge fee | 0%, no fee treasury |
+| Pays for the token's renewal | yes; it holds 97 HBAR for that, see [Renewal](#renewal) below |
+
+### The deployer, which is also the administrator
+
+One account deployed the controller, administers it, holds the token's admin key and received the genesis supply.
+Its key is in `deploy/.env`, which is not part of the repository.
+
+```text
+# Address: 0x7937540a60CaAd75593eF9013112a65e8f902B9A
+# Public key: 0x02ffbc9e465e311fe74e5168851cd436ff18106024d82121e49b544dcf3f14de06
+# Account ID: 0.0.11004648
+```
+
+The three name the same key. The public key is what Hedera records as the token's admin key; the address is a hash
+of that public key; the account ID is the number Hedera gave the account when HBAR first arrived at the address. See
+it at [HashScan](https://hashscan.io/mainnet/account/0.0.11004648), or with `node deploy/wallet.mjs --account mainnet`.
+
+| Role | Held by the deployer's key today | To become |
+| --- | --- | --- |
+| Controller's administrator (`DEFAULT_ADMIN_ROLE`) | yes | a multisig, with `beginDefaultAdminTransfer` and, two days later, `acceptDefaultAdminTransfer` |
+| Bridge pause (`BRIDGE_MINTER_PAUSE_ROLE`) | yes | an emergency account |
+| Recovery (`RECOVERY_ROLE`), which can take out the controller's HBAR | yes | the new administrator, at the handover |
+| Token's admin key | yes | a multisig with `token-admin.mjs handover`, and in the end removed |
+| Holder of the genesis supply | yes, 10,000,000 XFN | as the governance decides |
+
+Until those handovers, this one key is the whole of the governance. Keep a copy of `deploy/.env` offline.
+
+### Transactions
+
+| Step | Transaction | Cost |
+| --- | --- | --- |
+| Controller deployed, token created | [`0x04006792…`](https://hashscan.io/mainnet/transaction/1798833269.174412104) | 35.58 HBAR |
+| Administrator associated with the token | [`0xecdd6b2e…`](https://hashscan.io/mainnet/transaction/1798833280.787801104) | 1.40 HBAR |
+| Genesis supply minted | [`0x345da836…`](https://hashscan.io/mainnet/transaction/1798833290.250171104) | 0.12 HBAR |
+| Metadata field set, with the admin key | [`0.0.11004648@1798833292.176131379`](https://hashscan.io/mainnet/transaction/1798833306.544668062) | 0.02 HBAR |
+| 97 HBAR sent to the controller for renewals | [`0.0.11004648@1798836510.715471991`](https://hashscan.io/mainnet/transaction/1798836515.946315104) | 97 HBAR and the fee |
+
+[`deploy/deployments.json`](deploy/deployments.json) holds the record, and `node deploy/verify.mjs mainnet` checks
+all of it against the network; it needs no key. The controller's source is not yet published on Sourcify, which
+HashScan reads: `verify.mjs` compares the code on the network with this repository's build instead.
+
+### Renewal
+
+Hedera gives every token and contract an expiry date and means to charge rent to extend it, 90 days at a time. It
+does not collect that rent today. When it does, an entity whose rent is not paid expires and, after a grace period,
+is removed.
+
+| | |
+| --- | --- |
+| Token and controller expire | 1 April 2027, 90 days after creation, and then every 90 days |
+| Who pays for the token | its auto-renew account, which is the controller, `0.0.11004723`. HashScan shows it on the token's page as "Auto Renew Account" |
+| Who pays for the controller | the controller itself, from its own HBAR; a contract needs no auto-renew account for that, and this one names none |
+| Auto-renew period of both | 90 days (7,776,000 seconds) |
+| What the controller holds | 97 HBAR, sent on 1 January 2027 |
+| What that covers | about 20 years by estimate: 2.6 US cents per 90 days for each of the two, at 4.38 cents for 1 HBAR |
+
+The auto-renew account is set when the token is created: the controller names itself. Hedera asks the auto-renew
+account to agree to the creation, and the controller does, being the contract that creates the token. It cannot spend
+its HBAR on anything else: only `recoverHbar` takes HBAR out. Only the token's admin key, while there is one, can name
+another auto-renew account; once that key is removed, the controller pays for good.
+
+Nothing has to be done on an expiry date: the network extends both by 90 days and takes the rent from the
+controller, or takes nothing while rent is not collected. The date shown stays as it is until then.
+
+The 20 years are an estimate and not a term that is paid for. Rent is priced in dollars, so the HBAR it takes moves
+with the exchange rate, and Hedera has published a price for a contract only, none for a token. So:
+
+- run `node deploy/verify.mjs mainnet` once or twice a year; it shows how many years the balance covers and warns
+  below five;
+- top up with `node deploy/renewal.mjs mainnet --broadcast`, or with a plain HBAR transfer to `0.0.11004723` from
+  any wallet. An EVM call with HBAR is refused, because the controller has no `receive` function;
+- look again whenever Hedera changes its rules on rent.
+
+The HBAR can be taken out again only with `recoverHbar`, by the controller's recovery role, which the administrator
+holds. [Running it](#running-it) has the details.
 
 ## The token
 
