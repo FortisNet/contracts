@@ -1,0 +1,16 @@
+{
+  "name": "xfn-hedera",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test deploy/*.test.mjs",
+    "test:live": "./integration/run.sh"
+  },
+  "dependencies": {
+    "@hiero-ledger/sdk": "2.91.0",
+    "ethers": "6.16.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
