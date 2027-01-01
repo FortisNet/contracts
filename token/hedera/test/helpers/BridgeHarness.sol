@@ -24,14 +24,6 @@ contract BridgeHarness {
         CONTROLLER.burnForBridge(id, chainId, amount);
     }
 
-    function claimExempt(uint256 amount) external {
-        CONTROLLER.claimExempt(amount);
-    }
-
-    function transferExempt(address to, uint256 amount) external {
-        CONTROLLER.transferExempt(to, amount);
-    }
-
     /// @dev HIP-719: associate this contract with the token.
     function associate() external {
         (bool ok,) = CONTROLLER.token().call(abi.encodeWithSignature("associate()"));

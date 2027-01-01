@@ -29,11 +29,8 @@ interface IBridgeController {
     function burnForBridge(bytes32 transferId, uint64 destinationChainId, uint128 amount) external;
     function getChainType(uint64 chainId) external view returns (uint8);
     function checkDelivery(address recipient, uint256 amount) external returns (int64 responseCode);
-    function getTransferFee() external view returns (uint256);
-    function FEE_EXEMPT_ROLE() external view returns (bytes32);
-    function hasRole(bytes32 role, address account) external view returns (bool);
-    function transferExempt(address to, uint256 amount) external;
-    function claimExempt(uint256 amount) external;
+    /// @dev The most `bridge` could mint in one call now; zero while it could mint nothing.
+    function mintableBy(address bridge) external view returns (uint256);
 }
 
 /// @dev HIP-719: an HTS token's address lets the caller associate itself with the token.
@@ -59,10 +56,10 @@ interface IAssociable {
 ///        transfers, `controller` for supply. The token's address is the one in transfers and pairings.
 ///      - The bridge associates itself with the token when deployed, as every Hedera account must before
 ///        it can hold one.
-///      - `registerTransfer` refuses a recipient that could not be paid. That is the last step before the
-///        source burn, so such a transfer is refunded on the source chain instead of being stranded.
-///      - Escrow moves through the controller while a transfer fee is set, because HTS cannot exempt the
-///        bridge from the fee directly.
+///      - `registerTransfer` refuses what could not be minted now: a recipient that could not be paid, an
+///        amount above the controller's limit for one mint, and any transfer while bridge mints are paused
+///        or this bridge is not the controller's bridge minter. That is the last step before the source
+///        burn, so such a transfer is refunded on the source chain instead of being stranded.
 ///
 ///      `Receipt.transactionReference` of an event on Hedera is the 32-byte `transactionHash` that
 ///      JSON-RPC reports for it, never the 48-byte native hash or a digest of that, and `index` is the
@@ -184,7 +181,9 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     IBridgeController public immutable controller;
     /// @notice The native XFN token.
     IERC20 public immutable token;
+    /// @notice Hedera's chain ID at deployment: 295 on mainnet. Every step of a transfer refuses any other.
     uint256 public immutable localChainId;
+    /// @notice The one chain this bridge is paired with.
     uint256 public immutable counterpartChainId;
     /// @notice The bridge on this chain that this one replaces, as a party; zero when it replaces none.
     /// @dev A replaced bridge can no longer mint, so this one mints what was burned on the paired chain
@@ -192,26 +191,40 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     bytes32 public immutable predecessor;
     /// @notice The bridge on the paired chain that `predecessor` was paired with.
     bytes32 public immutable predecessorCounterpart;
+    /// @notice The bridge on the paired chain, as a party; zero until `setCounterpart`, then permanent.
     bytes32 public counterpartBridge;
+    /// @notice The XFN token on the paired chain, as a party.
     bytes32 public counterpartToken;
     /// @dev `ChainTypes` constant of the counterpart chain, copied from the token's registry at pairing.
     uint8 public counterpartChainType;
+    /// @notice Number of transfers locked here so far; the next one takes it as its nonce.
     uint256 public nonce;
+    /// @notice Counts the validator sets. A certificate is valid only for the epoch it names.
     uint256 public validatorEpoch;
+    /// @notice Signatures needed from group A, and below from group B.
     uint256 public quorumA;
     uint256 public quorumB;
+    /// @notice XFN held for transfers that are locked or processing. The bridge's balance above it is not escrow.
     uint256 public totalLocked;
+    /// @notice XFN burned here for transfers that left, in total.
     uint256 public totalBurned;
+    /// @notice XFN minted here for transfers that arrived for this bridge, before the bridge fee, in total.
     uint256 public totalMinted;
     /// @notice Minted for transfers that were addressed to `predecessor`; not part of `totalMinted`.
     uint256 public totalInherited;
+    /// @notice XFN returned to depositors, in total.
     uint256 public totalRefunded;
     address[] private _groupA;
     address[] private _groupB;
+    /// @notice A validator's group in the current set: 1 for A, 2 for B, zero for none.
     mapping(address => uint8) public validatorGroup;
+    /// @dev Transfers locked here, by ID.
     mapping(bytes32 => Transfer) private _transfers;
+    /// @notice State of a transfer locked here, by ID, and the registry receipt group B has to sign for its burn.
     mapping(bytes32 => Deposit) public deposits;
+    /// @dev Transfers arriving here, by ID.
     mapping(bytes32 => Registry) private _registries;
+    /// @notice The paired chain's total supply as last reported by `reportRemoteSupply`. Informational.
     SupplyCheckpoint public remoteSupply;
     /// @dev Validator rotation proposed by the administrator, waiting out `CONFIG_DELAY`.
     ValidatorConfig private _pendingValidators;
@@ -221,20 +234,34 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
     ///      rotation from an earlier epoch is void, so it never outlives the administrator that made it.
     uint64 private _proposalEpoch;
 
+    /// @dev A constructor argument, a pairing or a validator set that is not allowed, or no pairing yet.
     error InvalidConfiguration();
+    /// @dev An arriving transfer that is not for this bridge, this token or a recipient that can be minted to.
     error InvalidTransfer();
+    /// @dev Zero, less than asked for, nothing to recover, or above the controller's limit for one mint.
     error InvalidAmount();
+    /// @dev A recipient that is not an account of the paired chain's type, or is its bridge or token.
     error InvalidParty();
     /// @dev `responseCode` is a `HederaResponseCodes` value, e.g. 184 for an account that is not
     ///      associated with the token.
     error RecipientCannotReceive(address recipient, int64 responseCode);
+    /// @dev Bridge mints are paused, or this bridge is not the controller's bridge minter.
+    error MintingClosed();
+    /// @dev The bridge could not associate itself with the token when deployed.
     error AssociationFailed();
+    /// @dev Too early or too late for this step, or deadlines that are not in order.
     error InvalidDeadline();
+    /// @dev The transfer is not at the step this call needs.
     error InvalidState();
+    /// @dev A receipt or checkpoint with an empty field, or a checkpoint that is not newer.
     error InvalidReceipt();
+    /// @dev A certificate of another validator epoch, expired, or without exactly the quorum of signatures.
     error InvalidCertificate();
+    /// @dev A signer outside the group, or signatures not in ascending order of address.
     error InvalidSignature();
+    /// @dev No hashlock, or a secret that does not match it.
     error InvalidPreimage();
+    /// @dev The chain's ID is not the one the bridge was deployed on.
     error WrongChain();
     error NoPendingValidators();
     error ProposalNotReady(uint48 readyAt);
@@ -442,6 +469,7 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
         emit ProposalsInvalidated(epoch);
     }
 
+    /// @notice The current validators of both groups.
     function validators() external view returns (address[] memory groupA, address[] memory groupB) {
         return (_groupA, _groupB);
     }
@@ -502,8 +530,10 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
 
     /// @notice Step 2 (destination chain, anyone relaying): open the transfer's registry once validator
     ///         group A attests the source lock is final. This never authorizes a mint.
-    /// @dev Reverts with `RecipientCannotReceive` if the recipient could not be paid now. Once they can,
-    ///      the same registration may be sent again until `refundAfter`; after that the source refunds.
+    /// @dev Reverts if the transfer could not be minted now: `MintingClosed` while bridge mints are paused
+    ///      or this bridge is not the bridge minter, `InvalidAmount` above the limit for one mint, and
+    ///      `RecipientCannotReceive` if the recipient could not be paid. Once the cause is gone, the same
+    ///      registration may be sent again until `refundAfter`; after that the source refunds.
     function registerTransfer(Transfer calldata transfer, Receipt calldata receipt, Certificate calldata certificate)
         external
         nonReentrant
@@ -735,32 +765,21 @@ contract InterledgerBridgeHedera is AccessControlDefaultAdminRules, EIP712, Reen
         emit TransferRefunded(id, depositor, transfer.amount, wasProcessing);
     }
 
-    /// @dev Whether escrow must pass through the controller to avoid the transfer fee. A bridge that is no
-    ///      longer the appointed minter has lost the exemption: its refunds still work, less the fee.
-    function _usesExemption() private view returns (bool) {
-        return controller.getTransferFee() != 0 && controller.hasRole(controller.FEE_EXEMPT_ROLE(), address(this));
-    }
-
-    /// @dev Takes `amount` from `from`, using the allowance `from` gave this bridge.
+    /// @dev Takes `amount` from `from`, using the allowance `from` gave this bridge. XFN on Hedera has no
+    ///      transfer fee and can never have one, so what is sent is what arrives.
     function _pullEscrow(address from, uint256 amount) private {
-        if (_usesExemption()) {
-            token.safeTransferFrom(from, address(controller), amount);
-            controller.claimExempt(amount);
-        } else {
-            token.safeTransferFrom(from, address(this), amount);
-        }
+        token.safeTransferFrom(from, address(this), amount);
     }
 
     function _sendEscrow(address to, uint256 amount) private {
-        if (_usesExemption()) {
-            token.forceApprove(address(controller), amount);
-            controller.transferExempt(to, amount);
-        } else {
-            token.safeTransfer(to, amount);
-        }
+        token.safeTransfer(to, amount);
     }
 
+    /// @dev What would stop the mint later is refused here, while the sender can still be refunded.
     function _checkRecipient(address recipient, uint256 amount) private {
+        uint256 limit = controller.mintableBy(address(this));
+        if (limit == 0) revert MintingClosed();
+        if (amount > limit) revert InvalidAmount();
         int64 responseCode = controller.checkDelivery(recipient, amount);
         if (responseCode != HederaResponseCodes.SUCCESS) revert RecipientCannotReceive(recipient, responseCode);
     }

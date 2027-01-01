@@ -24,6 +24,7 @@ jobs:
           - project: token/hedera
             format: true
             deploy-tests: deploy/*.test.mjs
+            npm: true
           - project: wallet_registry
     defaults:
       run:
@@ -46,6 +47,10 @@ jobs:
         if: matrix.deploy-tests
         with:
           node-version: ${{ env.NODE_VERSION }}
+      # The Hedera scripts sign with a library; the others need nothing installed.
+      - name: Install what the deployment scripts use
+        if: matrix.npm
+        run: npm ci --ignore-scripts
       - name: Test deployment scripts
         if: matrix.deploy-tests
         run: node --test ${{ matrix.deploy-tests }}

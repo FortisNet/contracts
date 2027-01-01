@@ -24,6 +24,8 @@ abstract contract ControllerFixture is Test {
     uint128 internal constant UNIT = 10 ** 6;
     uint256 internal constant GENESIS = 10_000_000 * UNIT;
     uint256 internal constant PAID = 100 * 10 ** 8;
+    /// @dev A compressed secp256k1 public key, as the deployer gives its own.
+    bytes internal constant TOKEN_ADMIN_KEY = hex"02b1bf61085c9f4e0a4d1e3c6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b";
 
     Controller internal controller;
     HtsTokenMock internal token;
@@ -56,7 +58,7 @@ abstract contract ControllerFixture is Test {
     function _deploy(uint256 supply) internal returns (Controller) {
         vm.deal(deployer, PAID);
         vm.prank(deployer);
-        return new Controller{value: PAID}(admin, supply);
+        return new Controller{value: PAID}(admin, supply, TOKEN_ADMIN_KEY);
     }
 
     function _openBridge() internal {
@@ -69,12 +71,19 @@ abstract contract ControllerFixture is Test {
         controller.activateChain(CHAIN);
     }
 
-    function _setFees(uint256 transferFee, uint256 bridgeFee) internal {
+    /// @dev Names the treasury and sets the bridge fee: a raise by proposal and two days, the rest at once.
+    function _setBridgeFee(uint256 bridgeFee) internal {
         vm.startPrank(admin);
-        controller.setTreasury(fees);
-        controller.setTransferFee(transferFee);
-        controller.setBridgeFee(bridgeFee);
-        vm.stopPrank();
+        if (controller.getTreasury() != fees) controller.setTreasury(fees);
+        if (bridgeFee > controller.getBridgeFee()) {
+            controller.proposeBridgeFee(bridgeFee);
+            vm.stopPrank();
+            vm.warp(block.timestamp + controller.CONFIG_DELAY());
+            controller.activateBridgeFee();
+        } else {
+            controller.setBridgeFee(bridgeFee);
+            vm.stopPrank();
+        }
     }
 
     function _mint(uint256 id, address to, uint128 gross) internal {
@@ -97,6 +106,8 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         IHts.HederaToken memory d = HTS.definition(address(token));
         assertEq(d.name, "FortisNet Token");
         assertEq(d.symbol, "XFN");
+        // Where HIP-405 has wallets look for the description and logos.
+        assertEq(d.memo, "https://token.fortisnet.io/hedera");
         assertEq(token.decimals(), 6);
         assertTrue(d.tokenSupplyType);
         assertEq(uint64(d.maxSupply), controller.MAX_SUPPLY());
@@ -107,15 +118,49 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         assertEq(d.expiry.autoRenewPeriod, 90 days);
     }
 
-    /// @dev Only supply (bit 4) and fee schedule (bit 5), each a plain contractId key.
+    /// @dev The supply key (bit 4), a plain contractId key, and the admin key (bit 0), the deployer's own.
+    ///      Without a fee-schedule key (bit 5) the token can never be given a transfer fee, and the other
+    ///      keys can never be added either.
     function testTokenKeys() public view {
         IHts.TokenKey[] memory keys = HTS.definition(address(token)).tokenKeys;
-        assertEq(keys.length, 1);
-        assertEq(keys[0].keyType, 48);
+        assertEq(keys.length, 2);
+        assertEq(keys[0].keyType, 16);
         assertEq(keys[0].key.contractId, address(controller));
         assertEq(keys[0].key.delegatableContractId, address(0));
         assertFalse(keys[0].key.inheritAccountKey);
         assertEq(keys[0].key.ed25519.length + keys[0].key.ECDSA_secp256k1.length, 0);
+        assertEq(keys[1].keyType, 1);
+        assertEq(keys[1].key.ECDSA_secp256k1, TOKEN_ADMIN_KEY);
+        assertEq(keys[1].key.contractId, address(0));
+        assertEq(keys[1].key.delegatableContractId, address(0));
+        assertFalse(keys[1].key.inheritAccountKey);
+        assertEq(keys[1].key.ed25519.length, 0);
+    }
+
+    /// @dev Without an admin key the token is immutable from the start: the supply key is its only key.
+    function testTokenWithoutAnAdminKey() public {
+        vm.deal(deployer, PAID);
+        vm.prank(deployer);
+        Controller plain = new Controller{value: PAID}(admin, GENESIS, "");
+        IHts.TokenKey[] memory keys = HTS.definition(plain.token()).tokenKeys;
+        assertEq(keys.length, 1);
+        assertEq(keys[0].keyType, 16);
+        assertEq(keys[0].key.contractId, address(plain));
+    }
+
+    /// @dev Only a compressed secp256k1 public key: 33 bytes that start with 0x02 or 0x03.
+    function testTokenAdminKeyMustBeACompressedPublicKey() public {
+        bytes memory uncompressed = abi.encodePacked(hex"04", bytes32(uint256(1)), bytes32(uint256(2)));
+        bytes memory wrongPrefix = abi.encodePacked(hex"05", bytes32(uint256(1)));
+        bytes[4] memory bad = [abi.encodePacked(bytes32(uint256(1))), uncompressed, wrongPrefix, bytes(hex"02")];
+        vm.deal(deployer, PAID);
+        vm.startPrank(deployer);
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(Controller.InvalidTokenAdminKey.selector);
+            new Controller{value: PAID}(admin, 0, bad[i]);
+        }
+        new Controller{value: PAID}(admin, 0, abi.encodePacked(hex"03", bytes32(uint256(1))));
+        vm.stopPrank();
     }
 
     function testConstructorRefundsUnusedHbar() public view {
@@ -126,11 +171,11 @@ contract FortisNetTokenControllerTest is ControllerFixture {
     function testConstructorRejectsBadInput() public {
         uint256 cap = controller.MAX_SUPPLY();
         vm.expectRevert(abi.encodeWithSelector(Controller.CapExceeded.selector, cap + 1, cap));
-        new Controller(admin, cap + 1);
+        new Controller(admin, cap + 1, TOKEN_ADMIN_KEY);
         vm.expectRevert(_htsFailure(IHts.createFungibleToken.selector, Codes.INSUFFICIENT_TX_FEE));
-        new Controller(admin, 0);
+        new Controller(admin, 0, TOKEN_ADMIN_KEY);
         vm.expectRevert();
-        new Controller(address(0), 0);
+        new Controller(address(0), 0, TOKEN_ADMIN_KEY);
     }
 
     function testGenesisOnceToTheOriginalAdministrator() public {
@@ -172,17 +217,11 @@ contract FortisNetTokenControllerTest is ControllerFixture {
     function testEveryHtsFailureReverts() public {
         _openBridge();
         controller.mintGenesis();
-        _setFees(100, 0);
         vm.prank(admin);
         token.approve(address(controller), 1);
 
-        bytes4[5] memory selectors = [
-            IHts.mintToken.selector,
-            IHts.transferToken.selector,
-            IHts.transferFrom.selector,
-            IHts.burnToken.selector,
-            IHts.updateFungibleTokenCustomFees.selector
-        ];
+        bytes4[4] memory selectors =
+            [IHts.mintToken.selector, IHts.transferToken.selector, IHts.transferFrom.selector, IHts.burnToken.selector];
         for (uint256 i; i < selectors.length; ++i) {
             for (uint256 f = 1; f <= uint256(type(HtsMock.Fault).max); ++f) {
                 HtsMock.Fault fault = HtsMock.Fault(f);
@@ -194,18 +233,14 @@ contract FortisNetTokenControllerTest is ControllerFixture {
                 );
                 if (i < 2) {
                     _mint(1, bob, 1);
-                } else if (i < 4) {
-                    vm.prank(admin);
-                    controller.burn(1);
                 } else {
                     vm.prank(admin);
-                    controller.setTransferFee(50);
+                    controller.burn(1);
                 }
             }
         }
         HTS.setFault(bytes4(0), HtsMock.Fault.None);
         assertEq(token.totalSupply(), GENESIS);
-        assertEq(controller.getTransferFee(), 100);
         assertEq(controller.getBridgeMintRecords(bytes32(uint256(1))).grossAmount, 0);
         _mint(1, bob, 1);
     }
@@ -214,7 +249,7 @@ contract FortisNetTokenControllerTest is ControllerFixture {
 
     function testBridgeMintRecordsAndDelivers() public {
         _openBridge();
-        _setFees(200, 200);
+        _setBridgeFee(200);
         _mint(1, bob, 100 * UNIT);
         assertEq(token.balanceOf(bob), 98 * UNIT);
         assertEq(token.balanceOf(fees), 2 * UNIT);
@@ -228,7 +263,7 @@ contract FortisNetTokenControllerTest is ControllerFixture {
 
     function testBridgeMintToTreasuryPaysNoFee() public {
         _openBridge();
-        _setFees(0, 200);
+        _setBridgeFee(200);
         _mint(1, fees, 100 * UNIT);
         assertEq(token.balanceOf(fees), 100 * UNIT);
     }
@@ -326,9 +361,8 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         assertEq(token.totalSupply(), 0);
     }
 
-    function testHolderBurnIsExactDespiteTransferFee() public {
+    function testHolderBurnIsExact() public {
         controller.mintGenesis();
-        _setFees(200, 0);
         vm.startPrank(admin);
         token.transfer(alice, 100 * UNIT);
         vm.stopPrank();
@@ -337,7 +371,7 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         vm.expectEmit(address(controller));
         emit Controller.HolderBurn(alice, 50 * UNIT);
         controller.burn(50 * UNIT);
-        assertEq(token.balanceOf(alice), 48 * UNIT);
+        assertEq(token.balanceOf(alice), 50 * UNIT);
         assertEq(token.totalSupply(), GENESIS - 50 * UNIT);
         vm.expectRevert(Controller.InvalidAmount.selector);
         controller.burn(0);
@@ -349,125 +383,117 @@ contract FortisNetTokenControllerTest is ControllerFixture {
 
     // ---------------------------------------------------------------- fees
 
-    function testFeeRules() public {
+    function testTreasuryRules() public {
         vm.startPrank(admin);
-        vm.expectRevert(Controller.TreasuryRequiredForNonZeroFees.selector);
-        controller.setTransferFee(1);
-        vm.expectRevert(Controller.TreasuryRequiredForNonZeroFees.selector);
-        controller.setBridgeFee(1);
-        controller.setTransferFee(0);
         vm.expectRevert(Controller.InvalidAddress.selector);
         controller.setTreasury(address(controller));
+        vm.expectRevert(Controller.InvalidAddress.selector);
+        controller.setTreasury(address(token));
+        vm.expectEmit(address(controller));
+        emit Controller.TreasuryUpdated(address(0), fees);
         controller.setTreasury(fees);
-        vm.expectRevert(abi.encodeWithSelector(Controller.FeeTooHigh.selector, 201, 200));
-        controller.setTransferFee(201);
-        vm.expectRevert(abi.encodeWithSelector(Controller.FeeTooHigh.selector, 201, 200));
-        controller.setBridgeFee(201);
-        controller.setTransferFee(200);
+        assertEq(controller.getTreasury(), fees);
+        controller.setTreasury(address(0));
+        vm.stopPrank();
+        _setBridgeFee(100);
+        vm.startPrank(admin);
         vm.expectRevert(Controller.TreasuryRequiredForNonZeroFees.selector);
         controller.setTreasury(address(0));
-        assertEq(token.feeCollector(), fees);
         controller.setTreasury(bob);
-        assertEq(token.feeCollector(), bob);
-        controller.setTransferFee(0);
-        assertEq(token.feeNumerator(), 0);
-        controller.setTreasury(address(0));
+        assertEq(controller.getTreasury(), bob);
         vm.stopPrank();
     }
 
-    function testFuzzQuoteMatchesTheNativeFee(uint256 value, uint16 bps) public {
+    /// @dev A raise is announced two days ahead, so that a transfer on its way can finish at the old fee.
+    function testBridgeFeeLowersNowAndRaisesLater() public {
+        vm.startPrank(admin);
+        vm.expectRevert(abi.encodeWithSelector(Controller.BridgeFeeIncreaseRequiresProposal.selector, 1, 0));
+        controller.setBridgeFee(1);
+        vm.expectRevert(Controller.TreasuryRequiredForNonZeroFees.selector);
+        controller.proposeBridgeFee(100);
+        controller.setTreasury(fees);
+        vm.expectRevert(abi.encodeWithSelector(Controller.FeeTooHigh.selector, 201, 200));
+        controller.proposeBridgeFee(201);
+        vm.expectRevert(abi.encodeWithSelector(Controller.InvalidBridgeFee.selector, 0));
+        controller.proposeBridgeFee(0);
+
+        uint48 readyAt = uint48(block.timestamp) + controller.CONFIG_DELAY();
+        vm.expectEmit(address(controller));
+        emit Controller.BridgeFeeProposed(100, readyAt);
+        controller.proposeBridgeFee(100);
+        (uint256 pending, uint48 ready, uint48 expires) = controller.getPendingBridgeFee();
+        assertEq(pending, 100);
+        assertEq(ready, readyAt);
+        assertEq(expires, readyAt + controller.PROPOSAL_WINDOW());
+        vm.stopPrank();
+
+        vm.expectRevert(abi.encodeWithSelector(Controller.ProposalNotReady.selector, readyAt));
+        controller.activateBridgeFee();
+        assertEq(controller.getBridgeFee(), 0);
+        vm.warp(readyAt);
+        // The treasury was removed since: there is nobody to pay a fee to.
+        vm.prank(admin);
+        controller.setTreasury(address(0));
+        vm.expectRevert(Controller.TreasuryRequiredForNonZeroFees.selector);
+        controller.activateBridgeFee();
+        vm.prank(admin);
+        controller.setTreasury(fees);
+        vm.expectEmit(address(controller));
+        emit Controller.BridgeFeeUpdated(0, 100);
+        vm.prank(alice);
+        controller.activateBridgeFee();
+        assertEq(controller.getBridgeFee(), 100);
+        (pending, ready, expires) = controller.getPendingBridgeFee();
+        assertEq(pending + ready + expires, 0);
+        vm.expectRevert(Controller.NoPendingBridgeFee.selector);
+        controller.activateBridgeFee();
+
+        vm.startPrank(admin);
+        vm.expectRevert(abi.encodeWithSelector(Controller.InvalidBridgeFee.selector, 100));
+        controller.proposeBridgeFee(100);
+        // A second proposal replaces the first, and lowering the fee withdraws what is waiting.
+        controller.proposeBridgeFee(150);
+        vm.expectEmit(address(controller));
+        emit Controller.BridgeFeeProposalCancelled(150);
+        controller.proposeBridgeFee(200);
+        vm.expectEmit(address(controller));
+        emit Controller.BridgeFeeProposalCancelled(200);
+        vm.expectEmit(address(controller));
+        emit Controller.BridgeFeeUpdated(100, 50);
+        controller.setBridgeFee(50);
+        assertEq(controller.getBridgeFee(), 50);
+        vm.expectRevert(Controller.NoPendingBridgeFee.selector);
+        controller.activateBridgeFee();
+        vm.expectRevert(Controller.NoPendingBridgeFee.selector);
+        controller.cancelBridgeFeeProposal();
+
+        controller.proposeBridgeFee(200);
+        vm.stopPrank();
+        vm.warp(block.timestamp + controller.CONFIG_DELAY() + controller.PROPOSAL_WINDOW() + 1);
+        vm.expectRevert();
+        controller.activateBridgeFee();
+        assertEq(controller.getBridgeFee(), 50);
+    }
+
+    /// @dev XFN on Hedera has no transfer fee and no key that could add one: what is sent arrives.
+    function testFuzzTransfersArriveInFull(uint256 value) public {
         controller.mintGenesis();
         value = bound(value, 0, GENESIS);
-        _setFees(bound(bps, 0, 200), 0);
-        (uint256 net, uint256 fee) = controller.quoteTransfer(admin, bob, value);
+        _setBridgeFee(200);
         vm.prank(admin);
         token.transfer(bob, value);
-        assertEq(token.balanceOf(bob), net);
-        assertEq(token.balanceOf(fees), fee);
-        assertEq(net + fee, value);
-        (, fee) = controller.quoteTransfer(admin, fees, value);
-        assertEq(fee, 0);
+        assertEq(token.balanceOf(bob), value);
+        assertEq(token.balanceOf(fees), 0);
     }
 
     function testFuzzBridgeFeeSplitIsLossless(uint128 gross, uint16 bps) public {
         _openBridge();
         gross = uint128(bound(gross, 1, controller.DEFAULT_MAX_BRIDGE_MINT_AMOUNT()));
-        _setFees(200, bound(bps, 0, 200));
+        _setBridgeFee(bound(bps, 0, 200));
         _mint(1, bob, gross);
         assertEq(token.balanceOf(bob) + token.balanceOf(fees), gross);
         assertEq(token.balanceOf(fees), uint256(gross) * controller.getBridgeFee() / 10_000);
         assertEq(token.totalSupply(), gross);
-    }
-
-    function testExemptMovesPayNoFee() public {
-        _openBridge();
-        controller.mintGenesis();
-        _setFees(200, 200);
-        // The administrator holds the role from deployment.
-        vm.startPrank(admin);
-        token.approve(address(controller), 100);
-        controller.transferExempt(alice, 100);
-        vm.stopPrank();
-        assertEq(token.balanceOf(alice), 100);
-
-        // The bridge received the role on appointment: payer to controller, then controller to bridge.
-        vm.prank(alice);
-        token.transfer(address(controller), 100);
-        bridge.claimExempt(100);
-        assertEq(token.balanceOf(address(bridge)), 100);
-        bridge.approve(100);
-        bridge.transferExempt(bob, 100);
-        assertEq(token.balanceOf(bob), 100);
-        assertEq(token.balanceOf(fees), 0);
-        _mint(1, address(bridge), 100);
-        assertEq(token.balanceOf(address(bridge)), 100);
-    }
-
-    /// @dev An approval given to the controller, for burning, must be of no use to a role holder.
-    function testExemptRoleCannotSpendOtherPeoplesApprovals() public {
-        _openBridge();
-        controller.mintGenesis();
-        vm.prank(admin);
-        token.approve(address(controller), GENESIS);
-        vm.expectRevert(_htsFailure(IHts.transferToken.selector, Codes.INSUFFICIENT_TOKEN_BALANCE));
-        bridge.claimExempt(1);
-        vm.expectRevert(_htsFailure(IHts.transferFrom.selector, Codes.SPENDER_DOES_NOT_HAVE_ALLOWANCE));
-        bridge.transferExempt(bob, 1);
-        assertEq(token.balanceOf(admin), GENESIS);
-    }
-
-    function testExemptInputChecks() public {
-        bytes32 role = controller.FEE_EXEMPT_ROLE();
-        vm.startPrank(alice);
-        vm.expectRevert(_missingRole(alice, role));
-        controller.transferExempt(bob, 1);
-        vm.expectRevert(_missingRole(alice, role));
-        controller.claimExempt(1);
-        vm.stopPrank();
-        vm.startPrank(admin);
-        vm.expectRevert(Controller.InvalidAmount.selector);
-        controller.transferExempt(bob, 0);
-        vm.expectRevert(Controller.InvalidAmount.selector);
-        controller.claimExempt(2 ** 64 + 1);
-        vm.expectRevert(Controller.InvalidAddress.selector);
-        controller.transferExempt(address(controller), 1);
-        vm.stopPrank();
-    }
-
-    function testMinterKeepsAndLosesTheExemptionWithTheOffice() public {
-        _openBridge();
-        bytes32 role = controller.FEE_EXEMPT_ROLE();
-        bytes memory refusal =
-            abi.encodeWithSelector(Controller.BridgeMinterMustStayFeeExempt.selector, address(bridge));
-        vm.prank(admin);
-        vm.expectRevert(refusal);
-        controller.revokeRole(role, address(bridge));
-        vm.prank(address(bridge));
-        vm.expectRevert(refusal);
-        controller.renounceRole(role, address(bridge));
-        vm.prank(admin);
-        controller.clearBridgeMinter();
-        assertFalse(controller.hasRole(role, address(bridge)));
     }
 
     function testCheckDelivery() public {
@@ -487,41 +513,6 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         controller.simulateDelivery(bob, 5);
     }
 
-    function testAnyoneCanDisableABrokenTransferFeeOnly() public {
-        controller.mintGenesis();
-        vm.expectRevert(abi.encodeWithSelector(Controller.TransferFeeNotBroken.selector, Codes.SUCCESS));
-        controller.disableBrokenTransferFee();
-        _setFees(100, 0);
-        vm.expectRevert(abi.encodeWithSelector(Controller.TransferFeeNotBroken.selector, Codes.SUCCESS));
-        controller.disableBrokenTransferFee();
-        // A failed check is not evidence that the treasury is broken.
-        HTS.setFault(IHts.mintToken.selector, HtsMock.Fault.RevertEmpty);
-        vm.expectRevert(abi.encodeWithSelector(Controller.TransferFeeNotBroken.selector, Codes.UNKNOWN));
-        controller.disableBrokenTransferFee();
-        HTS.setFault(bytes4(0), HtsMock.Fault.None);
-
-        vm.prank(fees);
-        token.dissociate();
-        vm.prank(admin);
-        vm.expectRevert();
-        token.transfer(bob, 100);
-        vm.prank(alice);
-        controller.disableBrokenTransferFee();
-        assertEq(controller.getTransferFee(), 0);
-        vm.prank(admin);
-        token.transfer(bob, 100);
-        assertEq(token.balanceOf(bob), 100);
-    }
-
-    /// @dev No amount of gas may make a working fee look broken.
-    function testFuzzGasCannotDisableAWorkingFee(uint256 gasLimit) public {
-        _setFees(100, 0);
-        gasLimit = bound(gasLimit, 30_000, 600_000);
-        (bool ok,) = address(controller).call{gas: gasLimit}(abi.encodeCall(controller.disableBrokenTransferFee, ()));
-        assertFalse(ok);
-        assertEq(controller.getTransferFee(), 100);
-    }
-
     // ---------------------------------------------------------------- governance
 
     function testEveryAdministratorFunctionIsGated() public {
@@ -533,8 +524,8 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         calls[4] = abi.encodeCall(controller.proposeChain, (5, 1));
         calls[5] = abi.encodeCall(controller.unpauseBridge, ());
         calls[6] = abi.encodeCall(controller.setTreasury, (bob));
-        calls[7] = abi.encodeCall(controller.setTransferFee, (1));
-        calls[8] = abi.encodeCall(controller.setBridgeFee, (1));
+        calls[7] = abi.encodeCall(controller.proposeBridgeFee, (1));
+        calls[8] = abi.encodeCall(controller.setBridgeFee, (0));
         for (uint256 i; i < calls.length; ++i) {
             vm.prank(alice);
             (bool ok, bytes memory reason) = address(controller).call(calls[i]);
@@ -550,6 +541,8 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         controller.pauseBridge();
         vm.expectRevert(_missingRole(alice, pauseRole));
         controller.cancelBridgeMinterProposal();
+        vm.expectRevert(_missingRole(alice, pauseRole));
+        controller.cancelBridgeFeeProposal();
         vm.expectRevert(_missingRole(alice, recoveryRole));
         controller.recoverERC20(IERC20(address(token)), alice, 1);
         vm.expectRevert(_missingRole(alice, recoveryRole));
@@ -624,6 +617,8 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         controller.proposeBridgeMinter(address(bridge));
         controller.proposeChain(CHAIN, ChainTypes.EVM);
         controller.proposeMaxBridgeMintAmount(controller.MAX_SUPPLY());
+        controller.setTreasury(fees);
+        controller.proposeBridgeFee(100);
         controller.beginDefaultAdminTransfer(bob);
         vm.stopPrank();
         vm.warp(block.timestamp + 2 days + 1);
@@ -631,7 +626,8 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         controller.acceptDefaultAdminTransfer();
         assertFalse(controller.hasRole(pauseRole, admin));
         assertFalse(controller.hasRole(recoveryRole, admin));
-        assertFalse(controller.hasRole(controller.FEE_EXEMPT_ROLE(), admin));
+        vm.expectRevert(Controller.NoPendingBridgeFee.selector);
+        controller.activateBridgeFee();
         vm.expectRevert(Controller.NoPendingBridgeMinter.selector);
         controller.activateBridgeMinter();
         vm.expectRevert(abi.encodeWithSelector(Controller.NoPendingChain.selector, CHAIN));
@@ -663,8 +659,13 @@ contract FortisNetTokenControllerTest is ControllerFixture {
         controller.proposeBridgeMinter(address(bridge));
         controller.proposeChain(CHAIN, ChainTypes.EVM);
         controller.proposeMaxBridgeMintAmount(controller.MAX_SUPPLY());
+        controller.setTreasury(fees);
+        controller.proposeBridgeFee(100);
         vm.stopPrank();
         vm.startPrank(alice);
+        vm.expectEmit(address(controller));
+        emit Controller.BridgeFeeProposalCancelled(100);
+        controller.cancelBridgeFeeProposal();
         controller.cancelBridgeMinterProposal();
         controller.cancelChainProposal(CHAIN);
         controller.cancelMaxBridgeMintAmountProposal();
@@ -747,7 +748,7 @@ contract ControllerHandler is ControllerFixture {
         _openBridge();
         controller.mintGenesis();
         minted = GENESIS;
-        _setFees(0, 0);
+        _setBridgeFee(0);
         address[3] memory holders = [admin, alice, bob];
         for (uint256 i; i < holders.length; ++i) {
             vm.prank(holders[i]);
@@ -782,8 +783,8 @@ contract ControllerHandler is ControllerFixture {
         token.transfer(_holder(to), amount);
     }
 
-    function changeFees(uint256 transferFee, uint256 bridgeFee) external {
-        _setFees(bound(transferFee, 0, 200), bound(bridgeFee, 0, 200));
+    function changeFees(uint256 bridgeFee) external {
+        _setBridgeFee(bound(bridgeFee, 0, 200));
     }
 
     function _holder(uint256 seed) private view returns (address) {
