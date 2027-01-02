@@ -69,6 +69,13 @@ const untouched = await (await fetch(`${NETWORK.horizon}/accounts/${address.issu
 check('nothing is sent while the info file is not published',
   /stellar\.toml/.test(unpublished) && !fs.existsSync(records) && !untouched.home_domain);
 
+// Likewise the build has to be attested by GitHub there (SEP-55). XFN_ATTESTATION_API switches that check on, at
+// an address where nothing answers: a build whose attestation cannot be read is not deployed.
+const unattested = await promisify(execFile)(process.execPath,
+  [script('deploy.mjs'), ...tokenArgs, '--broadcast', '--wasm', wasm, '--records', records],
+  { env: { ...env, XFN_ATTESTATION_API: 'http://127.0.0.1:1' } }).then(() => 'deployed', (error) => error.stderr);
+check('nothing is sent while the build\'s attestation cannot be read', /attestation/.test(unattested) && !fs.existsSync(records));
+
 // XFN issued before the deployment would exist outside the controller's count, also where no trustline shows it.
 await stellar('keys', 'generate', 'early', '--fund');
 const earlyIssuer = await stellar('keys', 'address', 'early');

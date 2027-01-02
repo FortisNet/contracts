@@ -14,6 +14,10 @@
 // The issuer's home domain is locked in with it. On the public network the script therefore first requires that
 // https://token.fortisnet.io/.well-known/stellar.toml serves ../metadata/stellar.toml, which metadata.mjs writes.
 //
+// The contracts cannot be replaced once deployed. On the public network the script therefore deploys only a build
+// that GitHub has attested it made from this repository (SEP-55): push a tag xfn-stellar-v<version> first, which
+// runs the release workflow, and deploy from that commit.
+//
 // It needs Node.js 22+, Rust and the Stellar CLI 30+, and has no npm dependencies. `--issuer` and `--deployer`
 // are names of identities in the Stellar CLI; the CLI signs, and the script never sees a secret key.
 import child from 'node:child_process';
@@ -169,6 +173,50 @@ export async function issued(options, issuer) {
 /** On the public network, the info file has to be online before anything permanent names its address. */
 const mustPublish = (options) => options.networkName === 'mainnet' || Boolean(process.env.XFN_STELLAR_TOML_URL);
 
+const SOURCE_REPO = 'FortisNet/contracts';
+
+/**
+ * GitHub's attestation that one of its workflow runs built the Wasm with this SHA-256 from this repository, as
+ * SEP-55 has explorers look it up. Returns the commit and the ref it was built from, or null if there is none.
+ * GitHub keeps only attestations that workflows of the repository made; their signatures are not checked here,
+ * which `gh attestation verify FILE --repo FortisNet/contracts` does. XFN_ATTESTATION_API is for the tests.
+ */
+export async function attestation(hash) {
+  const base = process.env.XFN_ATTESTATION_API || 'https://api.github.com';
+  const response = await fetch(`${base}/repos/${SOURCE_REPO}/attestations/sha256:${hash}`, {
+    headers: { accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20_000),
+  }).catch((error) => refuse(`GitHub could not be asked for the build's attestation: ${error.cause?.code ?? error.message}`));
+  if (response.status === 404) return null;
+  if (!response.ok) refuse(`GitHub answered HTTP ${response.status} when asked for the build's attestation`);
+  for (const { bundle } of (await response.json()).attestations ?? []) {
+    let statement;
+    try { statement = JSON.parse(Buffer.from(bundle.dsseEnvelope.payload, 'base64').toString()); } catch { continue; }
+    const source = statement.predicate?.buildDefinition?.resolvedDependencies?.[0];
+    const [uri, ref] = String(source?.uri ?? '').split('@');
+    if (statement.subject?.some((s) => s.digest?.sha256 === hash) && uri === `git+https://github.com/${SOURCE_REPO}` && source.digest?.gitCommit) {
+      return { commit: source.digest.gitCommit, ref: ref ?? '' };
+    }
+  }
+  return null;
+}
+
+/**
+ * On the public network, only a build that GitHub attested is deployed, from the commit it was built from.
+ * Returns what to record of it.
+ */
+async function attested(options, code, source) {
+  if (options.networkName !== 'mainnet' && !process.env.XFN_ATTESTATION_API) return {};
+  const found = await attestation(code.hash);
+  // A plan may be made before the tag is pushed; it says what is missing.
+  if (!options.broadcast) return { attestedBuild: found, missing: !found };
+  if (!found) {
+    refuse(`GitHub has not attested this build (${code.hash}).\nPush a tag xfn-stellar-v<version> of this commit, which runs the `
+      + 'release workflow, and try again.\nIf the workflow built another hash from the same commit, the build is not reproducible here: do not deploy.');
+  }
+  if (found.commit !== source.commit) refuse(`GitHub attested this build from commit ${found.commit}, not from the one checked out. Check that commit out first`);
+  return { attestedBuild: found };
+}
+
 // ---------------------------------------------------------------- records and source
 
 const readRecords = (options) => (fs.existsSync(options.records) ? JSON.parse(fs.readFileSync(options.records, 'utf8')) : {});
@@ -234,9 +282,10 @@ async function deployToken(options) {
   const asset = `XFN:${issuer}`;
   const token = stellar(options, 'contract', 'id', 'asset', '--asset', asset);
   const code = build(options, 'controller');
+  const proof = await attested(options, code, source);
   const account = await horizon(options, `/accounts/${issuer}`);
   if (!account) refuse('The issuer account does not exist yet. Fund it first');
-  const entry = recorded(options).token ?? { issuer, token, admin: options.admin, genesisSupply: String(options.genesisUnits), ...source };
+  const entry = recorded(options).token ?? { issuer, token, admin: options.admin, genesisSupply: String(options.genesisUnits), ...source, ...proof };
   if (entry.issuer !== issuer || entry.admin !== options.admin || entry.genesisSupply !== String(options.genesisUnits)) {
     refuse('deployments.json already describes another XFN on this network. A second one would be a separate token');
   }
@@ -246,7 +295,8 @@ async function deployToken(options) {
     ['network', `${options.networkName} (chain ${options.network.chainId})`], ['asset', asset], ['asset contract', token],
     ['administrator', `${options.admin} (${adminKind})`], ['deployer', deployer],
     ['genesis supply', `${BigInt(options.genesis).toLocaleString('en-US')} XFN, permanent`],
-    ['controller code', code.hash], ['commit', `${source.commit.slice(0, 12)}${source.dirtyTree ? ', with uncommitted changes' : ''}`],
+    ['controller code', `${code.hash}${proof.attestedBuild ? `, attested by GitHub from ${proof.attestedBuild.ref}` : proof.missing ? ', NOT attested by GitHub yet' : ''}`],
+    ['commit', `${source.commit.slice(0, 12)}${source.dirtyTree ? ', with uncommitted changes' : ''}`],
     ['home domain', `${HOME_DOMAIN}, permanent`], ['last step', 'lock the issuer account for good'],
   ]);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
@@ -347,6 +397,7 @@ async function deployBridge(options) {
   if (!known?.checkedAt) refuse('Deploy and check the token first');
   const adminKind = await checkAdmin(options);
   const code = build(options, 'bridge');
+  const proof = await attested(options, code, source);
   if (read(options, known.token, 'admin') !== known.controller) refuse('The recorded controller does not administer XFN');
   // A bridge that is already deployed keeps what it was deployed with.
   const predecessor = earlier ? earlier.predecessor ?? null : predecessorOf(options, known.controller, previousBridge);
@@ -357,12 +408,12 @@ async function deployBridge(options) {
     ['administrator', `${options.admin} (${adminKind})`], ['remote chain', options['remote-chain']],
     ['validators A', `${options.validators.quorum_a} of ${options.validators.group_a.map((v) => `0x${v}`).join(', ')}`],
     ['validators B', `${options.validators.quorum_b} of ${options.validators.group_b.map((v) => `0x${v}`).join(', ')}`],
-    ['bridge code', code.hash], ['commit', `${source.commit.slice(0, 12)}${source.dirtyTree ? ', with uncommitted changes' : ''}`],
+    ['bridge code', `${code.hash}${proof.attestedBuild ? `, attested by GitHub from ${proof.attestedBuild.ref}` : proof.missing ? ', NOT attested by GitHub yet' : ''}`], ['commit', `${source.commit.slice(0, 12)}${source.dirtyTree ? ', with uncommitted changes' : ''}`],
   ]);
   if (!options.broadcast) return console.log('\nNothing was sent. Add --broadcast to deploy.');
 
   const entry = earlier
-    ?? { controller: known.controller, remoteChainId: options['remote-chain'], admin: options.admin, predecessor, ...source };
+    ?? { controller: known.controller, remoteChainId: options['remote-chain'], admin: options.admin, predecessor, ...source, ...proof };
   if (!entry.address) {
     await confirm(options, 'This deploys to the public network.', 'mainnet');
     entry.address = stellar(options, 'contract', 'deploy', '--wasm', code.file, '--source-account', options.deployer, '--',

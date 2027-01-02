@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  DeployError, NETWORKS, build, horizon, isLocked, issued, read, recorded, report, show, stellar,
+  DeployError, NETWORKS, attestation, build, horizon, isLocked, issued, read, recorded, report, show, stellar,
 } from './deploy.mjs';
 import { HOME_DOMAIN, checkLive, isAccount, isContract } from './metadata.mjs';
 
@@ -98,6 +98,15 @@ export async function main(argv) {
   }
   let failed = false;
   try { report(checks); } catch (error) { if (!(error instanceof DeployError)) throw error; failed = true; }
+
+  // SEP-55: the contract names its repository, and GitHub says which commit of it the code was built from.
+  console.log('\nWhat GitHub attests of that code');
+  // A test network's build is made on the spot and never attested.
+  for (const [name, hash] of options.networkName === 'local' && !process.env.XFN_ATTESTATION_API ? [] : Object.entries(onNetwork)) {
+    const found = await attestation(hash).catch((error) => ({ failed: error.message }));
+    console.log(found?.commit ? `  yes  the ${name}: built by a workflow of FortisNet/contracts from commit ${found.commit} (${found.ref})`
+      : `  NO   the ${name}: ${found?.failed ?? 'GitHub has no attestation of a build with this hash'}`);
+  }
 
   if (!options['no-build']) {
     console.log('\nWhether this checkout builds that code');

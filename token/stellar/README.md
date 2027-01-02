@@ -6,6 +6,7 @@ XFN on Stellar is a classic Stellar asset, so every Stellar wallet, exchange and
 Two Soroban contracts, written in Rust, decide about new XFN:
 
 ```text
+build.sh        Builds both contracts exactly as they are deployed
 controller/     The only one that can create XFN: genesis supply, governance, and what a bridge may mint and burn
 bridge/         Moves XFN between Stellar and one other chain
 protocol/       The bridge protocol: hashes, certificates and parties
@@ -25,6 +26,7 @@ locked for good. After that the controller's code is the only way to create XFN.
 | know what the token is and who can change it | [The token](#the-token), [Who can do what](#who-can-do-what) |
 | see how wallets get its name and logo | [Metadata](#metadata) |
 | deploy it and check it | [Deploy](#deploy), [Checking it](#checking-it) |
+| tie the deployed code to this source | [Verified build](#verified-build) |
 | understand or connect the bridge | [What Stellar refuses before the burn](#what-stellar-refuses-before-the-burn), [Connecting to the hub](#connecting-to-the-hub), [Replacing the bridge](#replacing-the-bridge) |
 | know what it costs to keep | [Storage and rent](#storage-and-rent) |
 | judge how far it is tested | [Build and test](#build-and-test), [Known limits](#known-limits) |
@@ -149,14 +151,15 @@ Needs Rust, which installs the pinned version by itself, and the
 ```sh
 cargo test --locked
 node --test deploy/*.test.mjs
-stellar contract build --optimize --locked
+./build.sh
 ./integration/run.sh
 ```
 
 | Test | Covers |
 | --- | --- |
 | `controller/src/test.rs`, `bridge/src/test.rs`, `protocol/src/test.rs` | The contracts in the SDK's simulator: every rule of the controller and the bridge, with real signatures, and the protocol's hashes against the vectors the EVM bridge computes |
-| `deploy/metadata.test.mjs` | The info file, and that it is accepted only when a website serves exactly it to any other website |
+| `deploy/metadata.test.mjs` | The info file, and that it is accepted only when a website serves exactly it, and the logo, to any other website; Stellar addresses with their checksums |
+| `deploy/attestation.test.mjs` | The lookup of a build's attestation, against a stand-in for GitHub |
 | `integration/live.mjs` | The compiled contracts on a real Stellar network in Docker, deployed by `deploy.mjs` and checked by `verify.mjs`: the locked issuer, trustlines, both directions of the bridge with the largest validator groups, a bridge replacement, the refusals above, and XFN in one of the network's own liquidity pools: a deposit, a swap each way and a withdrawal |
 
 The unit tests reach every line, branch and function of the three contracts' code:
@@ -186,6 +189,7 @@ The Stellar CLI signs; the script never sees a key. `xfn-issuer` and `deployer` 
 ```sh
 stellar keys generate xfn-issuer && stellar keys generate deployer   # once; then send XLM to both
 node deploy/metadata.mjs --write $(stellar keys public-key xfn-issuer)   # the info file; publish it, see Metadata
+git tag xfn-stellar-v1.0.0 && git push origin xfn-stellar-v1.0.0          # has GitHub attest the build; see Verified build
 node deploy/deploy.mjs token testnet --admin G... --issuer xfn-issuer --deployer deployer
 node deploy/deploy.mjs bridge testnet --admin G... --deployer deployer --remote-chain 11155111 \
   --validators-a 0x...,0x...,0x... --quorum-a 2 --validators-b 0x...,0x...,0x... --quorum-b 2
@@ -227,6 +231,36 @@ Then the administrator:
 3. Proposes the other chain and the bridge (`Chain`, `BridgeMinter`) on the controller. On the other chain's token, proposes
    this chain with type 2 and its bridge.
 4. Two days later, activates all four and pairs both bridges. Pairing is permanent; check the addresses first.
+
+## Verified build
+
+Stellar has no service that compiles a contract's source for an explorer. Its way to tie the code on the network to
+its source is [SEP-55](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0055.md), still a draft:
+
+1. **The contract names its repository.** [`build.sh`](build.sh) writes two entries into each contract:
+   `source_repo=github:FortisNet/contracts` and `home_domain=token.fortisnet.io`. They are part of the Wasm and of
+   its hash, so every build goes through that script. `stellar contract info meta --contract-id C...` shows them.
+2. **GitHub attests the build.** Pushing a tag `xfn-stellar-v<version>` runs
+   [the release workflow](../../.github/workflows/stellar-release.yml). It builds both contracts with `build.sh`,
+   has GitHub sign an attestation that a workflow of this repository built these exact files from that commit, and
+   attaches them to a draft release.
+3. **Anyone looks it up by the hash.** An explorer, or anyone, takes the hash of the code on the network, reads
+   `source_repo` from it, and asks GitHub for the attestation of that hash:
+   `https://api.github.com/repos/FortisNet/contracts/attestations/sha256:<hash>`. It names the commit.
+
+The contracts cannot be replaced, so this is decided before deployment. On the public network `deploy.mjs` deploys a
+build only if GitHub has attested that hash, and only from the commit it was built from; the record keeps that
+commit and tag. So the order is: commit, push the tag, wait for the workflow, deploy from that commit. The build is
+pinned (compiler, SDK, CLI, lockfile), and CI prints the hashes of the same build on every change, so a build here
+and the workflow's give the same file; if they ever do not, the script refuses, and nothing is deployed.
+
+`verify.mjs` shows what GitHub attests of the code on the network. To check an attestation's signature as well,
+download the file from the release and run `gh attestation verify xfn_controller.wasm --repo FortisNet/contracts`.
+
+What this does and does not say: it shows which commit a GitHub workflow built the code from. It does not say the
+code is safe, and it rests on GitHub, which keeps attestations as long as the repository exists. Whether an
+explorer shows a "verified" mark is the explorer's doing; StellarExpert reads these attestations, and that has not
+been tried with this contract.
 
 ## Connecting to the hub
 
@@ -308,6 +342,8 @@ contracts, hold XFN through its asset contract; none has been tried.
   bridge that misbehaves.
 - The info file is not anchored on the ledger: the issuer holds its home domain, not a hash. Whoever controls
   `token.fortisnet.io` controls what wallets show for XFN, though not the asset.
+- SEP-55 is a draft, and the build's attestation has only been tried against a stand-in for GitHub. The first tag
+  pushed will show whether the release workflow and the lookup work as written; do that before the day of deployment.
 - That wallets and explorers take the name and logo from the info file is SEP-1 and their own documentation's word;
   it has not been tried with this asset. Try it on the test network first.
 - A bridge fee with a treasury that cannot hold XFN stops bridge mints until the fee or the treasury is changed.
