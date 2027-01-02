@@ -148,7 +148,7 @@ Needs Rust, which installs the pinned version by itself, and the
 
 ```sh
 cargo test --locked
-node --test deploy/
+node --test deploy/*.test.mjs
 stellar contract build --optimize --locked
 ./integration/run.sh
 ```

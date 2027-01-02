@@ -1,5 +1,5 @@
 // Tests of metadata.mjs: what the info file says, and that it is only accepted when the website serves exactly it.
-//   node --test deploy/
+//   node --test deploy/*.test.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';

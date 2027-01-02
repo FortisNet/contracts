@@ -163,7 +163,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: node --test deploy/
+      - run: node --test deploy/*.test.mjs
       - run: npm ci --ignore-scripts
         working-directory: token/protocol
       - name: Test on a Stellar network
