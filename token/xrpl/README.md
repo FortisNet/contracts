@@ -183,6 +183,11 @@ Every further character makes the search 58 times longer. On a 16-core Apple lap
 
 These are averages: a search can take a third of the time or three times as long.
 
+A search can be stopped and started again with the same command. It keeps its count in `<seed file>.progress` and
+goes on counting from there, and each progress line shows the chance that a search this long would have found an
+address by now. Every try is a fresh random key, so a restart loses nothing and gains nothing: it carries over the
+count, not a head start.
+
 ### Handing over the issuer
 
 ```sh

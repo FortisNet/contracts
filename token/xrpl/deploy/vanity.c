@@ -19,6 +19,11 @@
 //   search   looks until an address fits, writes the account's seed to the file, which must not exist and which only
 //            its owner can read, and prints the address. The seed is never printed. On standard error, every half
 //            minute, how far it is. `node deploy/wallet.mjs --issuer-from <file>` then makes deploy/.env with it
+//            A search can be stopped (Ctrl-C or kill) and started again with the same arguments. It keeps its count
+//            in <file>.progress, every half minute and when it stops, and goes on counting from there: tries so far
+//            over all runs, the time they took, and the chance that a search this long would have found one by now.
+//            It holds no secret. Every try is a fresh random key, so there is no place in a list to return to and
+//            no try is ever repeated or owed: what a restart carries over is the count, not a head start
 //   bench    tries for <seconds> and prints `rate <tries a second>`
 //   test     checks the arithmetic, the hashes and two accounts against published values and against xrpl.js;
 //            search does the same before it starts
@@ -31,6 +36,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -622,6 +628,29 @@ static double odds(const char *pattern, size_t length, size_t from, int is_prefi
     return tries;
 }
 
+static void interrupt(int signal_number) {
+    (void)signal_number;
+    atomic_store(&stop, 1);
+}
+
+/// Writes the count of a search next to its seed file: a new file that then takes the old one's place, so a stop in
+/// the middle leaves the old count.
+static void save_progress(const char *file, const char *mode, const char *first, const char *last, uint64_t tried, double seconds) {
+    char fresh[1110];
+    snprintf(fresh, sizeof fresh, "%s.new", file);
+    FILE *to = fopen(fresh, "w");
+    if (!to) return;
+    fprintf(to, "%s %s %s %" PRIu64 " %.0f\n", mode, first, last, tried, seconds);
+    if (fclose(to) == 0) rename(fresh, file);
+}
+
+/// The chance that a search has found an address after `ratio` times the average number of tries: 1 - e^-ratio.
+static double chance_by_now(double ratio) {
+    double y = ratio / 1024, e = 1 - y + y * y / 2 - y * y * y / 6;
+    for (int i = 0; i < 10; i++) e *= e;
+    return 1 - e;
+}
+
 static int thread_count(const char *text) {
     int threads = atoi(text);
     if (threads < 1 || threads > MAX_THREADS) fail("From 1 to 256 threads");
@@ -667,6 +696,27 @@ int main(int argc, char **argv) {
         fail(usage);
     }
 
+    // What earlier runs of this same search counted.
+    char progress[1100] = "", kind[32] = "", had_prefix[64] = "", had_suffix[64] = "";
+    uint64_t earlier_tried = 0;
+    double earlier_seconds = 0, expected = 1;
+    if (!is_bench) {
+        if (strlen(out) > 1000) fail("The file's name is too long");
+        snprintf(progress, sizeof progress, "%s.progress", out);
+        expected = odds(prefix, prefix_length, 1, 1) * odds(suffix, suffix_length, 0, 0);
+        FILE *kept = fopen(progress, "r");
+        if (kept) {
+            int read = fscanf(kept, "%31s %63s %63s %" SCNu64 " %lf", kind, had_prefix, had_suffix, &earlier_tried, &earlier_seconds);
+            fclose(kept);
+            if (read != 5 || strcmp(kind, mode) || strcmp(had_prefix, argv[2]) || strcmp(had_suffix, argv[3])) {
+                fail("The .progress file next to the seed file is of another search. Delete it, or name another file.");
+            }
+            fprintf(stderr, "Going on after %" PRIu64 " tries in %.0f minutes of earlier runs.\n", earlier_tried, earlier_seconds / 60);
+        }
+        signal(SIGINT, interrupt);
+        signal(SIGTERM, interrupt);
+    }
+
     double started = now(), reported = started;
     for (int i = 0; i < threads; i++)
         if (pthread_create(&workers[i].thread, NULL, work, &workers[i])) fail("No thread");
@@ -682,11 +732,22 @@ int main(int argc, char **argv) {
             printf("rate %.0f\n", (double)tried / (at - started));
         } else if (!is_bench && at - reported >= 30) {
             reported = at;
-            fprintf(stderr, "tried %" PRIu64 " rate %.0f minutes %.0f\n", tried, (double)tried / (at - started), (at - started) / 60);
+            uint64_t all = earlier_tried + tried;
+            save_progress(progress, mode, argv[2], argv[3], all, earlier_seconds + at - started);
+            fprintf(stderr, "tried %" PRIu64 " rate %.0f minutes %.0f chance-by-now %.1f%%\n", all, (double)tried / (at - started),
+                    (earlier_seconds + at - started) / 60, 100 * chance_by_now((double)all / expected));
         }
     }
     for (int i = 0; i < threads; i++) pthread_join(workers[i].thread, NULL);
     if (is_bench) return 0;
+    tried = 0;
+    for (int i = 0; i < threads; i++) tried += atomic_load(&workers[i].tried);
+    double total_seconds = earlier_seconds + now() - started;
+    if (!found) {
+        save_progress(progress, mode, argv[2], argv[3], earlier_tried + tried, total_seconds);
+        fprintf(stderr, "Stopped after %" PRIu64 " tries in %.0f minutes. The same command goes on from this count.\n", earlier_tried + tried, total_seconds / 60);
+        return 2;
+    }
 
     char address[64], secret[64];
     address_of(found_seed, address);
@@ -697,6 +758,8 @@ int main(int argc, char **argv) {
     dprintf(file, "# XFN on the XRP Ledger: an issuer found by deploy/vanity.c. Whoever has this seed can create XFN.\n# issuer address: %s\nXFN_ISSUER_SEED=%s\n", address, secret);
     close(file);
     memset(secret, 0, sizeof secret);
-    printf("Found after %.0f minutes.\nIssuer  %s\nIts seed is in %s, which only you can read.\n", (now() - started) / 60, address, out);
+    unlink(progress);
+    printf("Found after %" PRIu64 " tries in %.0f minutes.\nIssuer  %s\nIts seed is in %s, which only you can read.\n",
+           earlier_tried + tried, total_seconds / 60, address, out);
     return 0;
 }
