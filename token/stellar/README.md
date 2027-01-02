@@ -260,7 +260,7 @@ download the file from the release and run `gh attestation verify xfn_controller
 What this does and does not say: it shows which commit a GitHub workflow built the code from. It does not say the
 code is safe, and it rests on GitHub, which keeps attestations as long as the repository exists. Whether an
 explorer shows a "verified" mark is the explorer's doing; StellarExpert reads these attestations, and that has not
-been tried with this contract.
+been tried with this contract, which is not deployed yet.
 
 ## Connecting to the hub
 
@@ -342,8 +342,9 @@ contracts, hold XFN through its asset contract; none has been tried.
   bridge that misbehaves.
 - The info file is not anchored on the ledger: the issuer holds its home domain, not a hash. Whoever controls
   `token.fortisnet.io` controls what wallets show for XFN, though not the asset.
-- SEP-55 is a draft, and the build's attestation has only been tried against a stand-in for GitHub. The first tag
-  pushed will show whether the release workflow and the lookup work as written; do that before the day of deployment.
+- SEP-55 is a draft. The release workflow and the lookup were tried once with a trial tag, on 2 January 2027: GitHub
+  attested both files, they were byte for byte a build made on another machine, and `gh attestation verify`
+  accepted them. No explorer has been tried, because nothing is deployed.
 - That wallets and explorers take the name and logo from the info file is SEP-1 and their own documentation's word;
   it has not been tried with this asset. Try it on the test network first.
 - A bridge fee with a treasury that cannot hold XFN stops bridge mints until the fee or the treasury is changed.
