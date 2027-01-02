@@ -59,18 +59,60 @@ const deploy = async (...args) => {
 const tokenArgs = ['token', 'local', '--admin', address.admin, '--issuer', 'issuer', '--deployer', 'deployer'];
 const plan = await deploy(...tokenArgs);
 check('a plan sends nothing', plan.ok && plan.output.includes('Nothing was sent') && !fs.existsSync(records));
+// On the public network the asset's info file has to be online first, because the issuer's home domain is locked
+// in with it. XFN_STELLAR_TOML_URL switches that check on here, at an address where nothing answers.
+const script = (name) => path.join(PROJECT, 'deploy', name);
+const unpublished = await promisify(execFile)(process.execPath,
+  [script('deploy.mjs'), ...tokenArgs, '--broadcast', '--wasm', wasm, '--records', records],
+  { env: { ...env, XFN_STELLAR_TOML_URL: 'http://127.0.0.1:1/.well-known/stellar.toml' } }).then(() => 'deployed', (error) => error.stderr);
+const untouched = await (await fetch(`${NETWORK.horizon}/accounts/${address.issuer}`)).json();
+check('nothing is sent while the info file is not published',
+  /stellar\.toml/.test(unpublished) && !fs.existsSync(records) && !untouched.home_domain);
+
+// Likewise the build has to be attested by GitHub there (SEP-55). XFN_ATTESTATION_API switches that check on, at
+// an address where nothing answers: a build whose attestation cannot be read is not deployed.
+const unattested = await promisify(execFile)(process.execPath,
+  [script('deploy.mjs'), ...tokenArgs, '--broadcast', '--wasm', wasm, '--records', records],
+  { env: { ...env, XFN_ATTESTATION_API: 'http://127.0.0.1:1' } }).then(() => 'deployed', (error) => error.stderr);
+check('nothing is sent while the build\'s attestation cannot be read', /attestation/.test(unattested) && !fs.existsSync(records));
+
+// XFN issued before the deployment would exist outside the controller's count, also where no trustline shows it.
+await stellar('keys', 'generate', 'early', '--fund');
+const earlyIssuer = await stellar('keys', 'address', 'early');
+await stellar('tx', 'new', 'create-claimable-balance', '--source-account', 'early', '--asset', `XFN:${earlyIssuer}`,
+  '--amount', '10000000', '--claimant', address.alice);
+const preissued = await deploy('token', 'local', '--admin', address.admin, '--issuer', 'early', '--deployer', 'deployer',
+  '--records', path.join(work, 'early.json'), '--broadcast');
+check('an issuer that has issued XFN into a claimable balance is refused', !preissued.ok && /already issued XFN/.test(preissued.output));
+
+const xlm = async (who) => Number((await (await fetch(`${NETWORK.horizon}/accounts/${who}`)).json()).balances.find((b) => b.asset_type === 'native').balance);
+const xlmBefore = { deployer: await xlm(address.deployer), issuer: await xlm(address.issuer) };
 const deployed = await deploy(...tokenArgs, '--broadcast');
 check('the token deploys, passes its checks and locks the issuer', deployed.ok, deployed.ok ? '' : deployed.output);
+// What a deployment takes, at this network's fees: a guide to how much XLM the two accounts need.
+console.log(`     the token's deployment cost the deployer ${(xlmBefore.deployer - await xlm(address.deployer)).toFixed(4)} XLM and the issuer `
+  + `${(xlmBefore.issuer - await xlm(address.issuer)).toFixed(4)} XLM`);
 if (!deployed.ok) process.exit(1);
 const { token, controller, issuer } = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
+const recordedAt = () => JSON.parse(fs.readFileSync(records, 'utf8')).local.token.transactions ?? {};
+check('the record names the transactions that set the home domain, deployed, handed over and locked',
+  ['homeDomain', 'controller', 'assetHandover', 'issuerLock'].every((name) => /^[0-9a-f]{64}$/.test(recordedAt()[name] ?? '')), JSON.stringify(recordedAt()));
+check('the locked issuer names the home domain', (await (await fetch(`${NETWORK.horizon}/accounts/${issuer}`)).json()).home_domain === 'token.fortisnet.io');
+const verify = (...args) => run(process.execPath, script('verify.mjs'), 'local', '--records', records, '--wasm', wasm, ...args)
+  .then((output) => ({ ok: true, output }), (error) => ({ ok: false, output: `${error.stdout}${error.stderr}` }));
+const verified = await verify();
+check('anyone can verify the token without a key', verified.ok && verified.output.includes('Every check passed'),
+  verified.ok ? '' : verified.output.slice(-300));
 
 const groups = ['a', 'b'].map(() => Array.from({ length: 16 }, () => Wallet.createRandom()));
 const [groupA, groupB] = groups;
 const list = (group) => group.map((w) => w.address).join(',');
 const bridgeArgs = ['bridge', 'local', '--admin', address.admin, '--deployer', 'deployer', '--remote-chain', String(REMOTE),
   '--validators-a', list(groupA), '--quorum-a', '16', '--validators-b', list(groupB), '--quorum-b', '16', '--broadcast'];
+const beforeBridge = await xlm(address.deployer);
 const bridged = await deploy(...bridgeArgs);
 check('the bridge deploys and passes its checks', bridged.ok, bridged.ok ? '' : bridged.output);
+console.log(`     the bridge's deployment cost the deployer ${(beforeBridge - await xlm(address.deployer)).toFixed(4)} XLM`);
 if (!bridged.ok) process.exit(1);
 const { address: bridge, party } = JSON.parse(fs.readFileSync(records, 'utf8')).local.bridge;
 
@@ -126,6 +168,11 @@ await must('relayer', controller, 'mint_genesis');
 check('genesis is 10,000,000 XFN as a classic asset',
   (await horizon(`/accounts/${address.admin}`)).balances.some((b) => b.asset_code === 'XFN' && b.balance === '10000000.0000000'));
 check('and is minted once', (await call('relayer', controller, 'mint_genesis')).error === '4');
+// Running the deployment again sends nothing and adds the genesis transaction, which anyone could have sent.
+const again = await deploy(...tokenArgs, '--broadcast');
+const genesis = recordedAt().genesis;
+check('a second run finds the genesis mint and records it', again.ok && /^[0-9a-f]{64}$/.test(genesis?.hash ?? '') && genesis.ledger > 0,
+  again.ok ? JSON.stringify(genesis ?? null) : again.output.slice(-300));
 const issue = await stellar('tx', 'new', 'payment', '--source-account', 'issuer', '--destination', address.alice,
   '--asset', `XFN:${issuer}`, '--amount', '10000000').then(() => 'sent', (error) => error.stderr);
 check('the locked issuer cannot issue any more', /bad_?auth/i.test(issue), issue.match(/\w*bad_?auth\w*/i)?.[0] ?? issue.slice(0, 200));
@@ -136,7 +183,18 @@ await must('admin', controller, 'propose', { proposal: { BridgeMinter: bridge } 
 await sleep(4000);
 await must('relayer', controller, 'activate', { slot: { Chain: Number(REMOTE) } });
 await must('relayer', controller, 'activate', { slot: 'BridgeMinter' });
-await must('admin', controller, 'set_bridge_fee', { fee_bps: 200, treasury: JSON.stringify(address.treasury) });
+// Lowering the limit for one mint withdraws a raise that was waiting, as on the other chains.
+await must('admin', controller, 'propose', { proposal: { MaxBridgeMint: String(2_000_000n * XFN) } });
+await must('admin', controller, 'lower_max_bridge_mint', { limit: String(900_000n * XFN) });
+check('lowering the mint limit withdraws the raise that was waiting',
+  (await must('relayer', controller, 'pending', { slot: 'MaxBridgeMint' })) === null);
+// A treasury is named at once; a higher fee is announced and waits, like every change that takes from holders.
+await must('admin', controller, 'set_bridge_fee', { fee_bps: 0, treasury: JSON.stringify(address.treasury) });
+check('a higher bridge fee cannot be set at once',
+  (await call('admin', controller, 'set_bridge_fee', { fee_bps: 200, treasury: JSON.stringify(address.treasury) })).error === '24');
+await must('admin', controller, 'propose', { proposal: { BridgeFee: 200 } });
+await sleep(4000);
+await must('relayer', controller, 'activate', { slot: 'BridgeFee' });
 await must('admin', bridge, 'set_counterpart', { bridge: bare(remote.bridge), token: bare(remote.token) });
 await stellar('tx', 'new', 'payment', '--source-account', 'admin', '--destination', address.alice,
   '--asset', `XFN:${issuer}`, '--amount', String(1_000n * XFN * 10n));
@@ -184,6 +242,11 @@ const register = (t) => {
   });
 };
 check('a recipient without a trustline is refused before the source burn', (await register(incoming(address.stranger, 1))).error === '12');
+check('and so is the issuer, which would destroy it', (await register(incoming(issuer, 1))).error === '12');
+check('and an amount above the limit for one mint', (await register({ ...incoming(address.bob, 1), amount: 1_000_001n * XFN })).error === '4');
+await must('admin', controller, 'pause', { caller: address.admin });
+check('and any transfer while mints are paused', (await register(incoming(address.bob, 1))).error === '17');
+await must('admin', controller, 'unpause');
 // As large as the numbers of chains that use a hash.
 const arriving = incoming(address.bob, 2n ** 256n - 1n);
 const registered = await register(arriving);
@@ -246,6 +309,71 @@ if (!early.ok) {
 }
 check('an unused transfer is refunded in full', (await balance(address.alice)) - beforeRefund === 500n * XFN);
 check('nothing is left in escrow', (await balance(bridge)) === 0n);
+
+// ---------------------------------------------------------------- the network's own liquidity pools
+// A classic asset trades in Stellar's built-in pools without any help from the controller. The CLI has no command
+// for a pool-share trustline, so that one transaction is an ordinary trustline with its line replaced.
+const pipe = (input, ...args) => execFileSync('stellar', args, { env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+const line = { credit_alphanum4: { asset_code: 'XFN', issuer } };
+const trust = JSON.parse(pipe(await stellar('tx', 'new', 'change-trust', '--source-account', 'admin', '--line', `XFN:${issuer}`, '--build-only'), 'tx', 'decode'));
+trust.tx.tx.operations[0].body.change_trust.line = { pool_share: { liquidity_pool_constant_product: { asset_a: 'native', asset_b: line, fee: 30 } } };
+pipe(pipe(pipe(JSON.stringify(trust), 'tx', 'encode'), 'tx', 'sign', '--sign-with-key', 'admin'), 'tx', 'send');
+const pool = async () => {
+  for (let i = 0; i < 20; i++) {
+    const found = (await horizon(`/liquidity_pools?reserves=native,XFN:${issuer}`))._embedded.records[0];
+    if (found) return found;
+    await sleep(1500);
+  }
+  throw new Error('The pool did not appear');
+};
+// A pool's address: base32 of a version byte, its 32-byte ID and a checksum, like an account's.
+const poolAddress = (id) => {
+  const bytes = [11 << 3, ...Buffer.from(id, 'hex')];
+  let crc = 0;
+  for (const byte of bytes) {
+    crc ^= byte << 8;
+    for (let i = 0; i < 8; i++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  const bits = [...bytes, crc & 0xff, crc >> 8].map((b) => b.toString(2).padStart(8, '0')).join('');
+  return bits.match(/.{1,5}/g).map((b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[parseInt(b.padEnd(5, '0'), 2)]).join('');
+};
+const poolId = poolAddress((await pool()).id);
+const reserves = async () => Object.fromEntries((await pool()).reserves.map((r) => [r.asset === 'native' ? 'xlm' : 'xfn', r.amount]));
+const settled = async (wanted) => {
+  for (let i = 0; i < 20; i++) {
+    const now = await reserves();
+    if (now.xlm === wanted.xlm && now.xfn === wanted.xfn) return true;
+    await sleep(1500);
+  }
+  return JSON.stringify(await reserves());
+};
+const existing = async () => {
+  const a = (await horizon(`/assets?asset_code=XFN&asset_issuer=${issuer}`))._embedded.records[0];
+  const units = (text) => BigInt(text.replace('.', ''));
+  return Object.values(a.balances).reduce((sum, b) => sum + units(b), 0n) + units(a.liquidity_pools_amount);
+};
+const supplyBefore = await existing();
+const swap = (send, receive) => stellar('tx', 'new', 'path-payment-strict-send', '--source-account', 'admin', '--send-asset', send,
+  '--send-amount', '10000000', '--destination', address.admin, '--dest-asset', receive, '--dest-min', '1');
+await stellar('tx', 'new', 'liquidity-pool-deposit', '--source-account', 'admin', '--liquidity-pool-id', poolId,
+  '--max-amount-a', '1000000000', '--max-amount-b', '1000000000');
+const deposited = await settled({ xlm: '100.0000000', xfn: '100.0000000' });
+check('XFN and XLM are deposited into a liquidity pool', deposited === true, deposited === true ? '' : deposited);
+await swap('native', `XFN:${issuer}`);
+const bought = await settled({ xlm: '101.0000000', xfn: '99.0128420' });
+check('XLM is swapped for XFN in the pool, at its 0.3% fee', bought === true, bought === true ? '' : bought);
+await swap(`XFN:${issuer}`, 'native');
+const sold = await settled({ xlm: '99.9931291', xfn: '100.0128420' });
+check('and XFN for XLM', sold === true, sold === true ? '' : sold);
+check('XFN in the pool is counted, and no XFN is made or lost by trading', (await existing()) === supplyBefore && supplyBefore === (await supply()) * 10n);
+await stellar('tx', 'new', 'liquidity-pool-withdraw', '--source-account', 'admin', '--liquidity-pool-id', poolId,
+  '--amount', '1000000000', '--min-amount-a', '1', '--min-amount-b', '1');
+const withdrawn = await settled({ xlm: '0.0000000', xfn: '0.0000000' });
+check('the liquidity is withdrawn in full', withdrawn === true && (await existing()) === supplyBefore, withdrawn === true ? '' : withdrawn);
+
+const atTheEnd = await verify('--admin', address.admin, '--bridge', next.address);
+check('the token still verifies, with the new bridge as the one that can mint', atTheEnd.ok, atTheEnd.ok ? '' : atTheEnd.output.slice(-300));
+check('and verification fails for another bridge than the one expected', !(await verify('--bridge', 'none')).ok);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

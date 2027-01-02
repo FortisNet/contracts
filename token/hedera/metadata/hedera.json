@@ -1,6 +1,9 @@
 {
+  "name": "FortisNet Token",
   "description": "FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy.",
   "creator": "FortisNet",
+  "image": "https://token.fortisnet.io/assets/xfn-token.svg",
+  "type": "image/svg+xml",
   "lightLogo": "https://token.fortisnet.io/assets/xfn-token.svg",
   "lightLogoType": "image/svg+xml",
   "darkLogo": "https://token.fortisnet.io/assets/xfn-token.svg",

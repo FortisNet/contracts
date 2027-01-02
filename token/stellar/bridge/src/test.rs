@@ -9,7 +9,7 @@ use soroban_sdk::{
 use std::vec::Vec as List;
 use xfn_controller::{
     Controller, ControllerClient as Governance, Error as ControllerError, Proposal as ControllerProposal,
-    Slot as ControllerSlot,
+    Slot as ControllerSlot, DEFAULT_MAX_BRIDGE_MINT,
 };
 use xfn_testkit::{account, asset, Asset};
 
@@ -77,6 +77,13 @@ impl World {
 
     fn now(&self) -> u64 {
         self.env.ledger().timestamp()
+    }
+    /// Names the treasury and raises the bridge fee, which takes two days.
+    fn raise_fee(&self, fee_bps: u32, treasury: &Address) {
+        self.controller.set_bridge_fee(&self.controller.config().bridge_fee_bps, &Some(treasury.clone()));
+        self.controller.propose(&ControllerProposal::BridgeFee(fee_bps));
+        self.wait(2 * DAY);
+        self.controller.activate(&ControllerSlot::BridgeFee);
     }
     fn wait(&self, seconds: u64) {
         self.env.ledger().set_timestamp(self.now() + seconds);
@@ -364,7 +371,7 @@ fn receives_from_the_other_chain() {
     let w = World::new();
     let bob = w.asset.holder(&w.env, 3);
     let treasury = w.asset.holder(&w.env, 4);
-    w.controller.set_bridge_fee(&200, &Some(treasury.clone()));
+    w.raise_fee(200, &treasury);
     w.env.set_auths(&[]);
     let transfer = w.incoming(&bob, 0);
     assert_eq!(w.mint(&transfer, 9, &[1, 2], &[1, 2]), Err(Error::InvalidState));
@@ -434,12 +441,44 @@ fn a_recipient_who_cannot_receive_is_refused_before_the_source_burn() {
     w.asset.trust(&w.env, &bob, stellar_amount(transfer.amount) as i64);
     w.bridge.mint(&transfer, &evidence, &certificate);
     assert_eq!(w.balance(&bob), transfer.amount);
-    // More than the supply cap leaves room for.
+    // A contract as recipient names an account that does not exist.
+    assert_eq!(w.register(&w.incoming(&w.controller.address, 1)), Err(Error::RecipientCannotReceive));
+    // The issuer would destroy what it is sent.
+    assert_eq!(w.register(&w.incoming(&w.asset.issuer, 1)), Err(Error::RecipientCannotReceive));
+    // More than the supply cap leaves room for, once the limit for one mint is out of the way.
+    w.controller.propose(&ControllerProposal::MaxBridgeMint(MAX_SUPPLY));
+    w.wait(2 * DAY);
+    w.controller.activate(&ControllerSlot::MaxBridgeMint);
     let mut large = w.incoming(&bob, 2);
     large.amount = MAX_SUPPLY - w.controller.supply() + 1;
     assert_eq!(w.register(&large), Err(Error::RecipientCannotReceive));
-    // A contract as recipient names an account that does not exist.
-    assert_eq!(w.register(&w.incoming(&w.controller.address, 1)), Err(Error::RecipientCannotReceive));
+}
+
+#[test]
+fn registration_refuses_what_the_controller_would_not_mint_now() {
+    let w = World::new();
+    let (bob, treasury) = (w.asset.holder(&w.env, 3), account(&w.env, 4));
+    w.raise_fee(100, &treasury);
+    let transfer = w.incoming(&bob, 0);
+    // While the fee has nowhere to go.
+    assert_eq!(w.register(&transfer), Err(Error::MintingClosed));
+    // While mints are paused.
+    w.controller.pause(&w.admin);
+    assert_eq!(w.register(&transfer), Err(Error::MintingClosed));
+    w.controller.unpause();
+    w.asset.trust(&w.env, &treasury, i64::MAX);
+    // More than one mint may carry.
+    let mut large = w.incoming(&bob, 1);
+    large.amount = DEFAULT_MAX_BRIDGE_MINT + 1;
+    assert_eq!(w.register(&large), Err(Error::InvalidAmount));
+    // Nothing was registered by the refusals, and the same transfer is accepted once the cause is gone.
+    let id = w.register(&transfer).unwrap();
+    assert_eq!(w.bridge.registry(&id), Some(RegistryStatus::AwaitingBurn));
+    assert_eq!(w.mint(&transfer, 9, &[1, 2], &[1, 2]), Ok(()));
+    assert_eq!((w.balance(&bob), w.balance(&treasury)), (99 * XFN, XFN));
+    // Once this bridge is no longer the appointed one.
+    w.controller.clear_bridge_minter();
+    assert_eq!(w.register(&w.incoming(&bob, 2)), Err(Error::MintingClosed));
 }
 
 #[test]
@@ -560,6 +599,10 @@ fn governance_is_restricted() {
     w.bridge.propose(&Proposal::Validators(validators(env)));
     assert_eq!(flat(w.bridge.try_cancel(&w.admin, &Slot::Validators)), Err(Error::NotAuthorizedRole));
     w.bridge.cancel(&guardian, &Slot::Validators);
+    // A handover is the administrator's alone to withdraw.
+    w.bridge.propose(&Proposal::Admin(account(env, 7)));
+    assert_eq!(flat(w.bridge.try_cancel(&guardian, &Slot::Admin)), Err(Error::NotAuthorizedRole));
+    w.bridge.cancel(&next, &Slot::Admin);
 
     env.set_auths(&[]);
     let calls: List<bool> = std::vec![
@@ -604,7 +647,7 @@ fn the_old_bridge_cannot_mint_once_replaced() {
 fn the_new_bridge_mints_what_was_burned_for_the_old_one() {
     let w = World::new();
     let (bob, treasury) = (w.asset.holder(&w.env, 3), w.asset.holder(&w.env, 4));
-    w.controller.set_bridge_fee(&200, &Some(treasury.clone()));
+    w.raise_fee(200, &treasury);
     let transfer = w.incoming(&bob, 0);
     let id = w.register(&transfer).unwrap();
     let next = w.replace();
@@ -835,4 +878,90 @@ fn a_predecessor_is_named_in_full_and_is_another_contract() {
 
 fn fails(call: impl FnOnce()) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err()
+}
+
+#[test]
+fn deployment_refuses_chain_ids_that_cannot_be() {
+    let w = World::new();
+    let deploys = |local: u64, remote: u64| {
+        let arguments = (&w.admin, &w.controller.address, local, remote, validators(&w.env), None::<Predecessor>);
+        !fails(|| drop(w.env.register(Bridge, arguments)))
+    };
+    assert!(deploys(LOCAL, REMOTE));
+    assert!(!deploys(1, REMOTE), "an EIP-155 ID for Stellar");
+    assert!(!deploys(LOCAL, 0), "no other chain");
+    assert!(!deploys(LOCAL, LOCAL), "paired with itself");
+}
+
+#[test]
+fn pairing_needs_a_bridge_and_a_token_of_the_other_chain() {
+    let w = World::new();
+    let fresh = w.successor();
+    let zero = BytesN::from_array(&w.env, &[0; 32]);
+    assert_eq!(fresh.counterpart(), None);
+    assert_eq!(flat(fresh.try_set_counterpart(&zero, &w.evm(2))), Err(Error::InvalidConfiguration));
+    assert_eq!(flat(fresh.try_set_counterpart(&w.evm(1), &zero)), Err(Error::InvalidConfiguration));
+    fresh.set_counterpart(&w.evm(1), &w.evm(2));
+    assert_eq!(fresh.counterpart(), Some(Counterpart { bridge: w.evm(1), token: w.evm(2), chain_type: EVM }));
+}
+
+#[test]
+fn a_transfer_is_not_taken_up_after_its_refund_deadline() {
+    let w = World::new();
+    let id = w.lock(100 * XFN);
+    let evidence = receipt_hash(&w.env, &w.receipt(7));
+    w.wait(HOUR);
+    let certificate = w.sign(Stage::RegistryFinalized, &id, &evidence, &[1, 2], &[]);
+    assert_eq!(flat(w.bridge.try_mark_processing(&id, &w.receipt(7), &certificate)), Err(Error::InvalidDeadline));
+    w.bridge.refund(&id);
+    assert_eq!(w.balance(&w.alice), 1_000 * XFN);
+}
+
+#[test]
+fn only_a_registration_that_awaits_its_burn_is_cancelled() {
+    let w = World::new();
+    let transfer = w.incoming(&w.asset.holder(&w.env, 3), 0);
+    let id = transfer_id(&w.env, &transfer);
+    let receipt = w.receipt(5);
+    w.wait(2 * HOUR);
+    let certificate = w.sign(Stage::RefundFinalized, &id, &receipt_hash(&w.env, &receipt), &[1, 2], &[1, 2]);
+    // Never registered.
+    assert_eq!(flat(w.bridge.try_cancel_registration(&transfer, &receipt, &certificate)), Err(Error::InvalidState));
+}
+
+#[test]
+fn receipts_name_a_transaction_and_a_block() {
+    let w = World::new();
+    let transfer = w.incoming(&w.asset.holder(&w.env, 3), 0);
+    let id = transfer_id(&w.env, &transfer);
+    let zero = BytesN::from_array(&w.env, &[0; 32]);
+    let refused = |change: &dyn Fn(&mut Receipt)| {
+        let mut receipt = w.receipt(1);
+        change(&mut receipt);
+        let certificate = w.sign(Stage::LockFinalized, &id, &receipt_hash(&w.env, &receipt), &[1, 3], &[]);
+        flat(w.bridge.try_register(&transfer, &receipt, &certificate))
+    };
+    assert_eq!(refused(&|r| r.transaction_reference = zero.clone()), Err(Error::InvalidReceipt));
+    assert_eq!(refused(&|r| r.block_hash = zero.clone()), Err(Error::InvalidReceipt));
+    assert_eq!(refused(&|r| r.block_number = 0), Err(Error::InvalidReceipt));
+    assert!(refused(&|_| ()).is_ok());
+}
+
+#[test]
+fn bridge_proposals_expire_and_a_guardian_of_its_own_stays() {
+    let w = World::new();
+    w.bridge.propose(&Proposal::Validators(validators(&w.env)));
+    assert_eq!(w.bridge.pending(&Slot::Validators).unwrap().ready_at, w.now() + 2 * DAY);
+    w.wait(9 * DAY + 1);
+    assert_eq!(flat(w.bridge.try_activate(&Slot::Validators)), Err(Error::ProposalExpired));
+    // A refused call changes nothing, so the expired proposal stays until it is cancelled or replaced.
+    w.bridge.cancel(&w.admin, &Slot::Validators);
+    assert_eq!(w.bridge.pending(&Slot::Validators), None);
+
+    let (next, guardian) = (account(&w.env, 5), account(&w.env, 6));
+    w.bridge.set_guardian(&guardian);
+    w.bridge.propose(&Proposal::Admin(next.clone()));
+    w.wait(2 * DAY);
+    w.bridge.activate(&Slot::Admin);
+    assert_eq!((w.bridge.config().admin, w.bridge.config().guardian), (next, guardian));
 }

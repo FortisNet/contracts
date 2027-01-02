@@ -95,6 +95,8 @@ fn parties_follow_chain_types() {
         (&party(&|b| (b[4], b[31]) = (7, 1)), [false, true, false]),
         (&party(&|b| (b[0], b[7], b[31]) = (1, 1, 1)), [false, true, false]),
         (&party(&|b| (b[0], b[4]) = (1, 7)), [false, true, false]),
+        // A flag that is neither set nor clear.
+        (&party(&|b| (b[0], b[31]) = (2, 1)), [false, true, false]),
     ] {
         assert_eq!([EVM, RAW32, TAGGED20].map(|t| is_valid_party(value, t)), expected);
         assert!(!is_valid_party(value, UNREGISTERED) && !is_valid_party(value, 4));

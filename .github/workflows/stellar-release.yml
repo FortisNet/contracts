@@ -1,0 +1,61 @@
+# Builds XFN's Stellar contracts and has GitHub attest the build (SEP-55), so that anyone can tie the code on the
+# network to a commit of this repository. See "Verified build" in token/stellar/README.md.
+#
+# Push a tag xfn-stellar-v<version> to run it. It builds with token/stellar/build.sh, the same script a deployment
+# uses, attests both Wasm files and attaches them to a draft release of that tag. Deploy only a build that this
+# workflow has attested: deploy.mjs checks it on the public network.
+name: Stellar release
+on:
+  push:
+    tags: ["xfn-stellar-v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build and attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # The release, and the attestation with its signing identity.
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        working-directory: token/stellar
+    env:
+      STELLAR_CLI: 30.1.0
+      STELLAR_CLI_SHA256: 3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Stellar CLI
+        run: |
+          file=stellar-cli-$STELLAR_CLI-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$file" "https://github.com/stellar/stellar-cli/releases/download/v$STELLAR_CLI/$file"
+          echo "$STELLAR_CLI_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin"
+          tar xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # rustup reads rust-toolchain.toml and installs exactly that version.
+      - run: rustup toolchain install
+      - name: Build as deployed
+        run: |
+          ./build.sh
+          mkdir "$RUNNER_TEMP/wasm"
+          cp target/wasm32v1-none/release/xfn_controller.wasm target/wasm32v1-none/release/xfn_bridge.wasm "$RUNNER_TEMP/wasm/"
+          (cd "$RUNNER_TEMP/wasm" && sha256sum xfn_controller.wasm xfn_bridge.wasm | tee SHA256SUMS)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/wasm/xfn_controller.wasm
+            ${{ runner.temp }}/wasm/xfn_bridge.wasm
+      - name: Attach the files to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --draft --latest=false \
+            --title "XFN on Stellar ${TAG#xfn-stellar-v}" --notes "Built and attested by the Stellar release workflow."
+          gh release upload "$TAG" --clobber "$RUNNER_TEMP/wasm/xfn_controller.wasm" "$RUNNER_TEMP/wasm/xfn_bridge.wasm" "$RUNNER_TEMP/wasm/SHA256SUMS"

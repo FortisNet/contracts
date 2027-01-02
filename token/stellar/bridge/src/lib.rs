@@ -10,8 +10,10 @@
 //!
 //! What differs from the EVM bridge:
 //! - Validators sign for this contract under an EIP-712 domain with `salt` in place of `verifyingContract`.
-//! - `register` refuses a recipient without an XFN trustline. That is the last step before the source burn,
-//!   so the sender is refunded instead of the XFN being stranded.
+//! - `register` refuses what the controller would not mint now: a recipient without an XFN trustline, an amount
+//!   above the limit for one mint, and any transfer while mints are paused or this bridge is not the appointed
+//!   one. That is the last step before the source burn, so the sender is refunded instead of the XFN being
+//!   stranded.
 //! - Recipients are accounts (`G...`), never contracts. There is no memo, so an exchange's shared deposit account
 //!   must not be used as a recipient.
 //!
@@ -51,6 +53,8 @@ pub enum Error {
     ProposalNotReady = 14,
     ProposalExpired = 15,
     NotAuthorizedRole = 16,
+    /// The controller would mint nothing for this bridge now.
+    MintingClosed = 17,
 }
 
 /// Validators by Ethereum address, because certificates carry the same signatures as on EVM chains.
@@ -477,12 +481,18 @@ impl Bridge {
             panic_with_error!(&env, Error::InvalidState);
         }
         authorize(&env, &config, Stage::LockFinalized, &id, &receipt_hash(&env, &lock_receipt), &certificate);
-        // The asset contract has no balance to report for an account without a trustline. This only reads: trying a
-        // mint and undoing it would tell more, but makes nodes underestimate the transaction and then reject it.
+        // This is the last step before the source burn, after which the sender can no longer be refunded there.
+        // So what the controller would not mint now is refused here: see `mintable_by` and `can_receive`.
+        let controller = ControllerClient::new(&env, &config.controller);
+        let limit = controller.mintable_by(&env.current_contract_address());
+        if limit == 0 {
+            panic_with_error!(&env, Error::MintingClosed);
+        }
+        if transfer.amount > limit {
+            panic_with_error!(&env, Error::InvalidAmount);
+        }
         let recipient = recipient_account(&env, &transfer.recipient);
-        let has_trustline = matches!(token(&env, &config).try_balance(&recipient), Ok(Ok(_)));
-        let supply = ControllerClient::new(&env, &config.controller).supply();
-        if !has_trustline || transfer.amount > MAX_SUPPLY - supply {
+        if !controller.can_receive(&recipient) || transfer.amount > MAX_SUPPLY - controller.supply() {
             panic_with_error!(&env, Error::RecipientCannotReceive);
         }
         put(&env, &Key::Registry(id.clone()), &RegistryStatus::AwaitingBurn);
@@ -583,10 +593,10 @@ impl Bridge {
         Proposed { slot, proposal, ready_at }.publish(&env);
     }
 
-    /// Withdraw a waiting proposal. Administrator or guardian.
+    /// Withdraw a waiting proposal. Administrator or guardian; a handover is the administrator's alone to withdraw.
     pub fn cancel(env: Env, caller: Address, slot: Slot) {
         let config = load(&env);
-        if caller != config.admin && caller != config.guardian {
+        if caller != config.admin && (caller != config.guardian || slot == Slot::Admin) {
             panic_with_error!(&env, Error::NotAuthorizedRole);
         }
         caller.require_auth();
