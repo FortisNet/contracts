@@ -164,6 +164,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: node --test deploy/*.test.mjs
+      # The same build as a deployment and a release make, and its hashes, to compare with a build elsewhere.
+      - name: Build as deployed
+        run: ./build.sh && sha256sum target/wasm32v1-none/release/xfn_controller.wasm target/wasm32v1-none/release/xfn_bridge.wasm
       - run: npm ci --ignore-scripts
         working-directory: token/protocol
       - name: Test on a Stellar network

@@ -190,7 +190,8 @@ function sourceState(options) {
 
 /** Builds the contracts and returns the path and hash of one of them. */
 export function build(options, name) {
-  if (!options.wasm) run('stellar', ['contract', 'build', '--optimize', '--locked']);
+  // One script builds what is deployed, attested and verified; see ../build.sh.
+  if (!options.wasm) run('sh', ['build.sh']);
   const file = path.join(options.wasm ?? path.join(PROJECT, 'target/wasm32v1-none/release'), `xfn_${name}.wasm`);
   return { file, hash: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') };
 }
