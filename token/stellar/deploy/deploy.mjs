@@ -123,8 +123,13 @@ export function run(command, args, { network } = {}) {
   });
   if (result.error) refuse(`Could not run ${command}: ${result.error.message}`);
   if (result.status !== 0) refuse(redact(`${command} ${args.slice(0, 3).join(' ')} failed\n${result.stderr}${result.stdout}`.trim()));
+  // The CLI names each transaction it signs; the last one is the one that did what was asked.
+  sentLast = [...result.stderr.matchAll(/Signing transaction: ([0-9a-f]{64})/g)].at(-1)?.[1] ?? null;
   return result.stdout.trim();
 }
+let sentLast = null;
+/** The hash of the transaction the last command sent, if it sent one. */
+const sent = () => sentLast;
 export const stellar = (options, ...args) => run('stellar', args, { network: options.network });
 
 /** Calls a contract function; `source` signs. Reading sends nothing. */
@@ -170,51 +175,105 @@ export async function issued(options, issuer) {
     a.liquidity_pools_amount, a.contracts_amount, a.archived_contracts_amount].reduce((part, b) => part + units(b), 0n), 0n);
 }
 
-/** On the public network, the info file has to be online before anything permanent names its address. */
-const mustPublish = (options) => options.networkName === 'mainnet' || Boolean(process.env.XFN_STELLAR_TOML_URL);
-
-const SOURCE_REPO = 'FortisNet/contracts';
-
 /**
- * GitHub's attestation that one of its workflow runs built the Wasm with this SHA-256 from this repository, as
- * SEP-55 has explorers look it up. Returns the commit and the ref it was built from, or null if there is none.
- * GitHub keeps only attestations that workflows of the repository made; their signatures are not checked here,
- * which `gh attestation verify FILE --repo FortisNet/contracts` does. XFN_ATTESTATION_API is for the tests.
+ * The transaction that minted the genesis supply: the first mint of XFN to the genesis recipient. Horizon lists it
+ * among the recipient's operations. Returns its hash, ledger and time, or null if it is not found, which is so for
+ * a recipient that is a contract.
  */
-export async function attestation(hash) {
-  const base = process.env.XFN_ATTESTATION_API || 'https://api.github.com';
-  const response = await fetch(`${base}/repos/${SOURCE_REPO}/attestations/sha256:${hash}`, {
-    headers: { accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20_000),
-  }).catch((error) => refuse(`GitHub could not be asked for the build's attestation: ${error.cause?.code ?? error.message}`));
-  if (response.status === 404) return null;
-  if (!response.ok) refuse(`GitHub answered HTTP ${response.status} when asked for the build's attestation`);
-  for (const { bundle } of (await response.json()).attestations ?? []) {
-    let statement;
-    try { statement = JSON.parse(Buffer.from(bundle.dsseEnvelope.payload, 'base64').toString()); } catch { continue; }
-    const source = statement.predicate?.buildDefinition?.resolvedDependencies?.[0];
-    const [uri, ref] = String(source?.uri ?? '').split('@');
-    if (statement.subject?.some((s) => s.digest?.sha256 === hash) && uri === `git+https://github.com/${SOURCE_REPO}` && source.digest?.gitCommit) {
-      return { commit: source.digest.gitCommit, ref: ref ?? '' };
+export async function genesisMint(options, issuer, recipient) {
+  if (!isAccount(recipient)) return null;
+  let route = `/accounts/${recipient}/operations?order=asc&limit=200`;
+  for (let page = 0; route && page < 10; page++) {
+    const answer = await horizon(options, route);
+    const records = answer?._embedded?.records ?? [];
+    const mint = records.find((operation) => (operation.asset_balance_changes ?? []).some((change) => change.type === 'mint'
+      && change.to === recipient && change.asset_code === 'XFN' && change.asset_issuer === issuer));
+    if (mint) {
+      const transaction = await horizon(options, `/transactions/${mint.transaction_hash}`);
+      return { hash: mint.transaction_hash, ledger: transaction?.ledger ?? null, time: mint.created_at };
     }
+    const next = records.length === 200 ? answer._links?.next?.href : null;
+    route = next ? next.slice(next.indexOf('/accounts/')) : null;
   }
   return null;
 }
 
+/** On the public network, the info file has to be online before anything permanent names its address. */
+const mustPublish = (options) => options.networkName === 'mainnet' || Boolean(process.env.XFN_STELLAR_TOML_URL);
+
+const SOURCE_REPO = 'FortisNet/contracts';
+const RELEASE_WORKFLOW = '.github/workflows/stellar-release.yml';
+const RELEASE_TAG = /^refs\/tags\/xfn-stellar-v/;
+
 /**
- * On the public network, only a build that GitHub attested is deployed, from the commit it was built from.
- * Returns what to record of it.
+ * Every attestation GitHub holds that its release workflow built the Wasm with this SHA-256 from a release tag of
+ * this repository, as SEP-55 has explorers look it up: the commit and the tag of each. Several commits can build
+ * the same Wasm, since a change to a README changes no contract, so there can be several.
+ *
+ * GitHub keeps only attestations that workflows of the repository made. Their signatures are not checked here;
+ * `signed` does that. A failure to ask is an error, never "no attestation". XFN_ATTESTATION_API is for the tests.
+ */
+export async function attestations(hash) {
+  const base = process.env.XFN_ATTESTATION_API || 'https://api.github.com';
+  const found = [];
+  let url = `${base}/repos/${SOURCE_REPO}/attestations/sha256:${hash}?per_page=100`;
+  for (let page = 0; url && page < 20; page++) {
+    const response = await fetch(url, {
+      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' }, signal: AbortSignal.timeout(20_000),
+    }).catch((error) => refuse(`GitHub could not be asked for the build's attestation: ${error.cause?.code ?? error.message}`));
+    if (response.status === 404) break;
+    if (!response.ok) refuse(`GitHub answered HTTP ${response.status} when asked for the build's attestation`);
+    for (const { bundle } of (await response.json()).attestations ?? []) {
+      let statement;
+      try { statement = JSON.parse(Buffer.from(bundle.dsseEnvelope.payload, 'base64').toString()); } catch { continue; }
+      const build = statement.predicate?.buildDefinition;
+      const [source, workflow] = [build?.resolvedDependencies?.[0], build?.externalParameters?.workflow];
+      const ref = String(workflow?.ref ?? '');
+      if (statement.subject?.some((subject) => subject.digest?.sha256 === hash)
+        && workflow?.repository === `https://github.com/${SOURCE_REPO}` && workflow.path === RELEASE_WORKFLOW && RELEASE_TAG.test(ref)
+        && source?.uri === `git+https://github.com/${SOURCE_REPO}@${ref}` && /^[0-9a-f]{40}$/.test(source.digest?.gitCommit ?? '')) {
+        found.push({ commit: source.digest.gitCommit, ref });
+      }
+    }
+    url = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get('link') ?? '')?.[1] ?? null;
+  }
+  return found;
+}
+
+/**
+ * Has GitHub's own tool check the signature of the attestation that `file` was built by the release workflow from
+ * `build.commit` at `build.ref`. Returns nothing when it holds and refuses otherwise, saying whether the check
+ * failed or could not be made.
+ */
+export function signed(file, build) {
+  const result = child.spawnSync('gh', ['attestation', 'verify', file, '--repo', SOURCE_REPO,
+    '--signer-workflow', `${SOURCE_REPO}/${RELEASE_WORKFLOW}`, '--source-digest', build.commit, '--source-ref', build.ref], { encoding: 'utf8' });
+  if (result.error) refuse(`The attestation's signature could not be checked: the GitHub CLI (gh) is needed for it (${result.error.code ?? result.error.message})`);
+  if (result.status !== 0) refuse(`The attestation's signature was not accepted:\n${(result.stderr || result.stdout).trim().split('\n').at(-1)}`);
+}
+
+/**
+ * On the public network, only a build that GitHub attested is deployed, from the commit it was built from, and only
+ * once the attestation's signature is checked. Returns what to record of it.
  */
 async function attested(options, code, source) {
-  if (options.networkName !== 'mainnet' && !process.env.XFN_ATTESTATION_API) return {};
-  const found = await attestation(code.hash);
+  const standIn = Boolean(process.env.XFN_ATTESTATION_API);
+  if (options.networkName !== 'mainnet' && !standIn) return {};
+  const all = await attestations(code.hash);
+  const found = all.find((build) => build.commit === source.commit);
   // A plan may be made before the tag is pushed; it says what is missing.
   if (!options.broadcast) return { attestedBuild: found, missing: !found };
+  if (!found && all.length) {
+    refuse(`GitHub attested this build from ${all.map((build) => `commit ${build.commit} (${build.ref})`).join(' and ')}, not from the commit `
+      + 'checked out.\nCheck one of them out, or push a release tag of this commit.');
+  }
   if (!found) {
     refuse(`GitHub has not attested this build (${code.hash}).\nPush a tag xfn-stellar-v<version> of this commit, which runs the `
       + 'release workflow, and try again.\nIf the workflow built another hash from the same commit, the build is not reproducible here: do not deploy.');
   }
-  if (found.commit !== source.commit) refuse(`GitHub attested this build from commit ${found.commit}, not from the one checked out. Check that commit out first`);
-  return { attestedBuild: found };
+  // A stand-in for GitHub cannot sign, so the tests stop at the lookup.
+  if (!standIn) signed(code.file, found);
+  return { attestedBuild: { ...found, signatureChecked: !standIn } };
 }
 
 // ---------------------------------------------------------------- records and source
@@ -309,8 +368,10 @@ async function deployToken(options) {
     if (Object.entries(account.flags).some(([, on]) => on)) refuse('The issuer has authorization or clawback flags set. Use a fresh account');
     if (account.signers.length !== 1) refuse('The issuer has additional signers. Use a fresh account');
     await confirm(options, 'This deploys to the public network.', 'mainnet');
+    entry.transactions = {};
     if (account.home_domain !== HOME_DOMAIN) {
       stellar(options, 'tx', 'new', 'set-options', '--source-account', options.issuer, '--home-domain', HOME_DOMAIN);
+      entry.transactions.homeDomain = sent();
       console.log(`\nHome domain set to ${HOME_DOMAIN}`);
     }
     try {
@@ -321,6 +382,7 @@ async function deployToken(options) {
     }
     entry.controller = stellar(options, 'contract', 'deploy', '--wasm', code.file, '--source-account', options.deployer, '--',
       '--admin', options.admin, '--token', token, '--genesis_supply', String(options.genesisUnits));
+    entry.transactions.controller = sent();
     entry.wasmHash = code.hash;
     record(options, 'token', entry);
     console.log(`Controller deployed at ${entry.controller}`);
@@ -341,6 +403,8 @@ async function deployToken(options) {
 
   if (read(options, token, 'admin') !== entry.controller) {
     call(options, token, options.issuer, 'set_admin', '--new_admin', entry.controller);
+    (entry.transactions ??= {}).assetHandover = sent();
+    record(options, 'token', entry);
     console.log('Asset handed over to the controller');
   }
   // Locking first would leave an asset that nobody can ever mint.
@@ -353,6 +417,8 @@ async function deployToken(options) {
     if (mustPublish(options)) await checkLive(issuer);
     await confirm(options, 'Next, the issuer account is locked. This cannot be undone.', 'lock');
     stellar(options, 'tx', 'new', 'set-options', '--source-account', options.issuer, '--master-weight', '0');
+    (entry.transactions ??= {}).issuerLock = sent();
+    record(options, 'token', entry);
     console.log('Issuer locked');
   }
 
@@ -370,10 +436,15 @@ async function deployToken(options) {
     ['the asset is XFN with 7 decimals', read(options, token, 'symbol') === 'XFN' && read(options, token, 'decimals') === 7],
     [`home domain is ${HOME_DOMAIN}`, locked.home_domain === HOME_DOMAIN],
   ]);
+  // The genesis mint is called later, by anyone. A run after it finds the transaction and adds it to the record.
+  const genesis = entry.transactions?.genesis ?? (read(options, entry.controller, 'config').pending_genesis === '0'
+    ? await genesisMint(options, issuer, config.genesis_recipient) : null);
+  if (genesis) (entry.transactions ??= {}).genesis = genesis;
+  if (genesis && !initial) console.log(`  The genesis supply was minted in transaction ${genesis.hash}`);
   record(options, 'token', { ...entry, checkedAt: new Date().toISOString() });
   console.log(`\nDone. Commit ${path.relative(process.cwd(), options.records)}. Next:
   1. Give the administrator a trustline to ${asset}
-  2. Call mint_genesis on ${entry.controller}
+  2. Call mint_genesis on ${entry.controller}, then run this command again: it adds that transaction to the record
   3. Appoint an emergency multisig with set_pauser
   4. Keep https://${HOME_DOMAIN}/.well-known/stellar.toml online for good: the issuer's home domain can never change
   Anyone can check the result without a key: node deploy/verify.mjs ${options.networkName}`);
@@ -420,6 +491,7 @@ async function deployBridge(options) {
       '--admin', options.admin, '--controller', known.controller, '--local_chain_id', String(options.network.chainId),
       '--counterpart_chain_id', options['remote-chain'], '--validators', JSON.stringify(options.validators),
       ...(predecessor ? ['--predecessor', JSON.stringify(predecessor)] : []));
+    entry.transactions = { bridge: sent() };
     entry.wasmHash = code.hash;
     record(options, 'bridge', entry);
     console.log(`\nBridge deployed at ${entry.address}`);

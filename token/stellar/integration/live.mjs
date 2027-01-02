@@ -89,6 +89,9 @@ const deployed = await deploy(...tokenArgs, '--broadcast');
 check('the token deploys, passes its checks and locks the issuer', deployed.ok, deployed.ok ? '' : deployed.output);
 if (!deployed.ok) process.exit(1);
 const { token, controller, issuer } = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
+const recordedAt = () => JSON.parse(fs.readFileSync(records, 'utf8')).local.token.transactions ?? {};
+check('the record names the transactions that set the home domain, deployed, handed over and locked',
+  ['homeDomain', 'controller', 'assetHandover', 'issuerLock'].every((name) => /^[0-9a-f]{64}$/.test(recordedAt()[name] ?? '')), JSON.stringify(recordedAt()));
 check('the locked issuer names the home domain', (await (await fetch(`${NETWORK.horizon}/accounts/${issuer}`)).json()).home_domain === 'token.fortisnet.io');
 const verify = (...args) => run(process.execPath, script('verify.mjs'), 'local', '--records', records, '--wasm', wasm, ...args)
   .then((output) => ({ ok: true, output }), (error) => ({ ok: false, output: `${error.stdout}${error.stderr}` }));
@@ -158,6 +161,11 @@ await must('relayer', controller, 'mint_genesis');
 check('genesis is 10,000,000 XFN as a classic asset',
   (await horizon(`/accounts/${address.admin}`)).balances.some((b) => b.asset_code === 'XFN' && b.balance === '10000000.0000000'));
 check('and is minted once', (await call('relayer', controller, 'mint_genesis')).error === '4');
+// Running the deployment again sends nothing and adds the genesis transaction, which anyone could have sent.
+const again = await deploy(...tokenArgs, '--broadcast');
+const genesis = recordedAt().genesis;
+check('a second run finds the genesis mint and records it', again.ok && /^[0-9a-f]{64}$/.test(genesis?.hash ?? '') && genesis.ledger > 0,
+  again.ok ? JSON.stringify(genesis ?? null) : again.output.slice(-300));
 const issue = await stellar('tx', 'new', 'payment', '--source-account', 'issuer', '--destination', address.alice,
   '--asset', `XFN:${issuer}`, '--amount', '10000000').then(() => 'sent', (error) => error.stderr);
 check('the locked issuer cannot issue any more', /bad_?auth/i.test(issue), issue.match(/\w*bad_?auth\w*/i)?.[0] ?? issue.slice(0, 200));
@@ -168,6 +176,11 @@ await must('admin', controller, 'propose', { proposal: { BridgeMinter: bridge } 
 await sleep(4000);
 await must('relayer', controller, 'activate', { slot: { Chain: Number(REMOTE) } });
 await must('relayer', controller, 'activate', { slot: 'BridgeMinter' });
+// Lowering the limit for one mint withdraws a raise that was waiting, as on the other chains.
+await must('admin', controller, 'propose', { proposal: { MaxBridgeMint: String(2_000_000n * XFN) } });
+await must('admin', controller, 'lower_max_bridge_mint', { limit: String(900_000n * XFN) });
+check('lowering the mint limit withdraws the raise that was waiting',
+  (await must('relayer', controller, 'pending', { slot: 'MaxBridgeMint' })) === null);
 // A treasury is named at once; a higher fee is announced and waits, like every change that takes from holders.
 await must('admin', controller, 'set_bridge_fee', { fee_bps: 0, treasury: JSON.stringify(address.treasury) });
 check('a higher bridge fee cannot be set at once',

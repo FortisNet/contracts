@@ -17,10 +17,11 @@
 // It needs Node.js 22+ and the Stellar CLI 30+. The CLI only simulates calls here, which needs an account that
 // exists but no signature: the issuer account serves, locked as it is.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  DeployError, NETWORKS, attestation, build, horizon, isLocked, issued, read, recorded, report, show, stellar,
+  DeployError, NETWORKS, attestations, build, horizon, isLocked, issued, read, recorded, report, show, signed, stellar,
 } from './deploy.mjs';
 import { HOME_DOMAIN, checkLive, isAccount, isContract } from './metadata.mjs';
 
@@ -99,14 +100,35 @@ export async function main(argv) {
   let failed = false;
   try { report(checks); } catch (error) { if (!(error instanceof DeployError)) throw error; failed = true; }
 
-  // SEP-55: the contract names its repository, and GitHub says which commit of it the code was built from.
+  // SEP-55: the contract names its repository, and GitHub says which commit of it the code was built from. Three
+  // answers are kept apart: GitHub has an attestation, its signature holds, and either could not be asked.
   console.log('\nWhat GitHub attests of that code');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'xfn-verify-'));
   // A test network's build is made on the spot and never attested.
   for (const [name, hash] of options.networkName === 'local' && !process.env.XFN_ATTESTATION_API ? [] : Object.entries(onNetwork)) {
-    const found = await attestation(hash).catch((error) => ({ failed: error.message }));
-    console.log(found?.commit ? `  yes  the ${name}: built by a workflow of FortisNet/contracts from commit ${found.commit} (${found.ref})`
-      : `  NO   the ${name}: ${found?.failed ?? 'GitHub has no attestation of a build with this hash'}`);
+    const record = name === 'controller' ? entry : bridge;
+    let builds;
+    try { builds = await attestations(hash); } catch (error) {
+      console.log(`  ??   the ${name}: could not be asked. ${error.message}`);
+      continue;
+    }
+    if (!builds.length) {
+      console.log(`  NO   the ${name}: GitHub has no attestation of a release build with this hash`);
+      continue;
+    }
+    for (const found of builds) console.log(`  yes  the ${name}: built by the release workflow from commit ${found.commit} (${found.ref})`);
+    // The signature is checked on the file itself, as the network holds it.
+    const found = builds.find((b) => b.commit === record.attestedBuild?.commit) ?? builds[0];
+    try {
+      const file = path.join(folder, `${name}.wasm`);
+      stellar(options, 'contract', 'fetch', '--id', name === 'controller' ? controller : bridge.address, '--out-file', file);
+      signed(file, found);
+      console.log(`  yes  the ${name}: the signature of the attestation for ${found.ref} holds`);
+    } catch (error) {
+      console.log(`  ${/not accepted/.test(error.message) ? 'NO  ' : '??  '} the ${name}: ${error.message.split('\n').join(' ')}`);
+    }
   }
+  fs.rmSync(folder, { recursive: true });
 
   if (!options['no-build']) {
     console.log('\nWhether this checkout builds that code');
@@ -116,6 +138,17 @@ export async function main(argv) {
       console.log(`  The source has changed since the deployment. To build the deployed code, check out commit ${entry.commit}`
         + `${bridge?.commit && bridge.commit !== entry.commit ? ` (the bridge: ${bridge.commit})` : ''}.`);
     }
+  }
+
+  const transactions = Object.entries({ ...entry.transactions, ...(bridge?.transactions ?? {}) }).filter(([, value]) => value);
+  if (transactions.length) {
+    console.log('\nThe transactions of the deployment, from the records');
+    const names = {
+      homeDomain: 'Home domain set', controller: 'Controller deployed', assetHandover: 'Asset handed to the controller',
+      issuerLock: 'Issuer locked', genesis: 'Genesis supply minted', bridge: 'Bridge deployed',
+    };
+    show(transactions.map(([name, value]) => [names[name] ?? name,
+      typeof value === 'string' ? value : `${value.hash}, ledger ${value.ledger}, ${value.time}`]).map(([name, value]) => [name.padEnd(30), value]));
   }
 
   console.log('\nWhat may change, as it is now');

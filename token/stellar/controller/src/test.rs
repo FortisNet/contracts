@@ -293,16 +293,64 @@ fn a_higher_bridge_fee_is_announced_two_days_ahead() {
     c.set_bridge_fee(&100, &Some(bob.clone()));
     c.set_bridge_fee(&50, &Some(treasury.clone()));
     assert_eq!(flat(c.try_set_bridge_fee(&51, &Some(treasury.clone()))), Err(Error::FeeRaiseNeedsProposal));
-    // A raise whose treasury was taken away in the meantime is not carried out; the pauser can withdraw one.
-    c.set_bridge_fee(&0, &Some(treasury.clone()));
+    // The pauser can withdraw a raise.
     proposed(100).unwrap();
-    c.set_bridge_fee(&0, &None);
-    w.wait(2 * DAY);
-    assert_eq!(flat(c.try_activate(&Slot::BridgeFee)), Err(Error::TreasuryRequired));
     let pauser = account(&w.env, 4);
     c.set_pauser(&pauser);
     c.cancel(&pauser, &Slot::BridgeFee);
     assert_eq!(c.pending(&Slot::BridgeFee), None);
+}
+
+#[test]
+fn a_fee_is_never_raised_without_a_treasury() {
+    // Taking the treasury away withdraws a waiting raise, so no call leads here. The check at activation is a
+    // second line, reached only by a proposal written straight into storage.
+    let w = World::new();
+    w.env.as_contract(&w.controller.address, || {
+        let pending = Pending { proposal: Proposal::BridgeFee(100), ready_at: START };
+        w.env.storage().persistent().set(&Key::Pending(Slot::BridgeFee), &pending);
+    });
+    assert_eq!(flat(w.controller.try_activate(&Slot::BridgeFee)), Err(Error::TreasuryRequired));
+    assert_eq!(w.controller.config().bridge_fee_bps, 0);
+}
+
+#[test]
+fn an_immediate_step_back_withdraws_the_raise_that_was_waiting() {
+    let (w, minter) = World::with_bridge();
+    let (c, treasury) = (&w.controller, w.asset.holder(&w.env, 3));
+    let waiting = |slot: Slot| c.pending(&slot).is_some();
+    c.set_bridge_fee(&0, &Some(treasury.clone()));
+    w.raise_fee(100, &treasury);
+
+    // A lower limit withdraws a higher one; other proposals stay.
+    c.propose(&Proposal::MaxBridgeMint(MAX_SUPPLY));
+    c.propose(&Proposal::Chain(2, EVM));
+    c.lower_max_bridge_mint(&XFN);
+    assert!(!waiting(Slot::MaxBridgeMint) && waiting(Slot::Chain(2)));
+    assert_eq!(flat(c.try_activate(&Slot::MaxBridgeMint)), Err(Error::NoSuchProposal));
+
+    // A lower fee withdraws a higher one. Keeping the fee while the treasury changes does not.
+    c.propose(&Proposal::BridgeFee(200));
+    c.set_bridge_fee(&100, &Some(w.admin.clone()));
+    assert!(waiting(Slot::BridgeFee));
+    c.set_bridge_fee(&50, &Some(treasury.clone()));
+    assert!(!waiting(Slot::BridgeFee));
+    // And so does taking the treasury away, with which a fee cannot be.
+    c.set_bridge_fee(&0, &Some(treasury.clone()));
+    c.propose(&Proposal::BridgeFee(200));
+    c.set_bridge_fee(&0, &None);
+    assert!(!waiting(Slot::BridgeFee));
+
+    // Removing the bridge withdraws the bridge that was to follow it.
+    let next = contract(&w.env);
+    c.propose(&Proposal::BridgeMinter(next));
+    c.clear_bridge_minter();
+    assert!(!waiting(Slot::BridgeMinter) && waiting(Slot::Chain(2)));
+    assert_eq!((c.config().bridge_minter, c.mintable_by(&minter)), (None, 0));
+    // With nothing waiting, the same steps work as before.
+    w.wait(2 * DAY);
+    c.activate(&Slot::Chain(2));
+    assert_eq!(flat(c.try_lower_max_bridge_mint(&XFN)), Err(Error::InvalidAmount));
 }
 
 #[test]
