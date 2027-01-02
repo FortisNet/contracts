@@ -1,0 +1,36 @@
+{
+  "mainnet": {
+    "chainId": "4294967444",
+    "token": {
+      "issuer": "GA2KTJXIQ5TK4COEDHDTGZQT3YMA5KXETQSHS5EL72QN3O56FOWI74N2",
+      "token": "CD6IPYMF6B6Z37POCRXCCMEGRU7NLBR4Q2EAZJVRTCH4QZ6OG7RBC464",
+      "admin": "GD5VGEX4KIJ3DFVZZT3RPBP3KKOGGMOHK7BK6EOYWQ3FSXJUKDR3WHZ4",
+      "genesisSupply": "10000000000000",
+      "commit": "dcd28bc9cbc21f3dfe2ef8000fccd22d17365be5",
+      "dirtyTree": false,
+      "tools": {
+        "rust": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+        "stellarCli": "stellar 30.1.0 (91ab0ef30cfe5c01264433970f496d54fac70b7a)"
+      },
+      "attestedBuild": {
+        "commit": "dcd28bc9cbc21f3dfe2ef8000fccd22d17365be5",
+        "ref": "refs/tags/xfn-stellar-v1.0.0",
+        "signatureChecked": true
+      },
+      "transactions": {
+        "homeDomain": "f55fddbd26e389477bb1a4ebd72bb49d69f4c4899830ea0665d4e472c3977083",
+        "controller": "e35425311a2fdce3eff4d4f3b8ea82d14e38ae0951fbc5ed54de93560982ed71",
+        "assetHandover": "009ec5147f4c8342993cd212e878ea439bf4e5caeb1babc74652f845a063e634",
+        "issuerLock": "b5e497745d6d29a81492c41e43bef29963813f65b082dfaf22f01fae83643e76",
+        "genesis": {
+          "hash": "cc609e4e86195829a7ea6bd78a298978d2a1f7fc8f6ccfb9bbdfa0e956f887d1",
+          "ledger": 66319780,
+          "time": "2027-01-02T11:47:26Z"
+        }
+      },
+      "controller": "CA7JRRTHJSWM2RDAEV5TTHLCC4NXVUOUUQQDU2BATMJVXLHOEPSDGBIX",
+      "wasmHash": "ed999b55deaa94d5dc1e2562562ef2e379b884a105c2b9c3816235a7acb3b399",
+      "checkedAt": "2027-01-02T11:47:59.707Z"
+    }
+  }
+}
