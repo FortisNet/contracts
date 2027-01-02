@@ -11,8 +11,9 @@ controller/     The only one that can create XFN: genesis supply, governance, an
 bridge/         Moves XFN between Stellar and one other chain
 protocol/       The bridge protocol: hashes, certificates and parties
 testkit/        Signing for the tests
-deploy/         Deployment scripts: the deployment's accounts, the deployment, the asset's info file, and
-                `verify.mjs`, which checks the token without a key
+deploy/         Deployment scripts: the deployment's accounts, the deployment, the asset's info file,
+                `verify.mjs`, which checks the token without a key, and `vanity.c`, which finds an issuer whose
+                asset contract has a chosen beginning and end
 metadata/       The asset's info file (`stellar.toml`), once the issuer is chosen
 integration/    The whole system on a real Stellar network in Docker
 ```
@@ -223,6 +224,32 @@ requires the info file to be online, twice: before it sets the home domain and a
 
 The administrator should be a multisig account or a contract. On the public network the script refuses an
 administrator that one key controls, unless given `--allow-single-key-admin`.
+
+### Choosing the asset contract's address
+
+The address of the asset's contract follows from the network, the code `XFN` and the issuer, and from nothing else:
+the deployer has no part in it. So the only way to choose how it looks is to make issuer keys until one gives the
+pattern. [`deploy/vanity.c`](deploy/vanity.c) does that. It is one C file with no dependencies.
+
+```sh
+cc -O3 -pthread -o vanity deploy/vanity.c
+./vanity test                                       # its arithmetic and hashes, against published values
+./vanity search CD6 BC464 16 deploy/.env.issuer     # beginning, end, threads, file for the secret key
+node deploy/wallet.mjs --issuer-from deploy/.env.issuer
+```
+
+An address is written in base 32, `A`-`Z` and `2`-`7`, so it has no `0`, `1`, `8` or `9`, and the `d608f...bc464`
+of XFN on other chains cannot be had exactly. A contract's address begins with `C` and then one of `A`-`D`. Every
+further character makes the search 32 times longer: `CD6...BC464` is one try in about 4 billion, which a laptop
+with 16 threads finds in about 45 minutes on average, at some 1.6 million tries a second.
+
+The search writes the issuer's secret key to the file, which only you can read and which git ignores, and prints
+only the issuer's address and the asset contract's. Before it starts it checks itself against the test vectors of
+RFC 8032 and FIPS 180-4 and against two addresses the Stellar CLI computed. What it finds is easy to check
+elsewhere, and `wallet.mjs --issuer-from` does: it gives the key to the Stellar CLI as the identity
+`xfn-issuer-vanity`, beside the issuer made before, and refuses a key whose address is not the one the file names.
+Deploy with `--issuer xfn-issuer-vanity`. Such an issuer has a secret key and no seed words, which it does not
+need: it is locked at the end of the deployment.
 
 ### Checking it
 

@@ -67,6 +67,36 @@ test('asking for the accounts before they are made, or with anything else, is re
   assert.match(script('--help').stderr, /Usage/);
 });
 
+test('it takes an issuer that a search found, under a name of its own, and replaces nothing', (t) => {
+  const { file, script, stellar } = sandbox(t);
+  assert.equal(script().status, 0);
+  const [env, issuer] = [fs.readFileSync(file, 'utf8'), stellar('keys', 'public-key', 'xfn-issuer').stdout.trim()];
+  // A key as deploy/vanity.c writes it: here one the CLI makes, which is then forgotten again.
+  stellar('keys', 'generate', 'found');
+  const [key, address] = [stellar('keys', 'secret', 'found').stdout.trim(), stellar('keys', 'public-key', 'found').stdout.trim()];
+  stellar('keys', 'rm', 'found', '--force');
+  const found = path.join(path.dirname(file), '.env.issuer');
+  const write = (text) => fs.writeFileSync(found, text, { mode: 0o600 });
+
+  write('XFN_ISSUER_KEY=not a key\n');
+  assert.match(script('--issuer-from', found).stderr, /not a file that deploy\/vanity\.c wrote/);
+  write(`# Address: ${issuer}\nXFN_ISSUER_KEY=${key}\n`);
+  assert.match(script('--issuer-from', found).stderr, /is not the key of/);
+  assert.ok(!stellar('keys', 'ls').stdout.includes('xfn-issuer-vanity'), 'a refused key leaves no identity');
+  assert.match(script('--issuer-from', path.join(path.dirname(file), 'missing')).stderr, /does not exist/);
+
+  write(`# Address: ${address}\nXFN_ISSUER_KEY=${key}\n`);
+  const taken = script('--issuer-from', found);
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.equal(stellar('keys', 'public-key', 'xfn-issuer-vanity').stdout.trim(), address);
+  assert.ok(taken.stdout.includes(address) && /Asset contract +C[A-Z2-7]{55}/.test(taken.stdout));
+  assert.ok(!`${taken.stdout}${taken.stderr}`.includes(key), 'the secret key was printed');
+  // The accounts made before are as they were, and a second issuer is not taken over the first.
+  assert.equal(fs.readFileSync(file, 'utf8'), env);
+  assert.equal(stellar('keys', 'public-key', 'xfn-issuer').stdout.trim(), issuer);
+  assert.match(script('--issuer-from', found).stderr, /already has the identity xfn-issuer-vanity/);
+});
+
 test('it says what the network knows of an account', () => {
   assert.match(describeAccount('deployer', null)[0], /No account yet\. Send XLM/);
   assert.deepEqual(describeAccount('deployer', { xlm: '12.5000000', locked: false, homeDomain: null }), ['  Holds        12.5000000 XLM']);

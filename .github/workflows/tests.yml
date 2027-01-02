@@ -164,6 +164,17 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: node --test deploy/*.test.mjs
+      # The search for an issuer with a chosen asset-contract address: its arithmetic and hashes against published
+      # values, and a short search whose result the Stellar CLI has to confirm.
+      - name: Test the vanity search
+        run: |
+          cc -O3 -pthread -Wall -Wextra -Werror -o "$RUNNER_TEMP/vanity" deploy/vanity.c
+          "$RUNNER_TEMP/vanity" test
+          "$RUNNER_TEMP/vanity" search CD BC 2 "$RUNNER_TEMP/issuer.env" | tee "$RUNNER_TEMP/found.txt"
+          issuer=$(awk '/^Issuer/ {print $2}' "$RUNNER_TEMP/found.txt")
+          contract=$(awk '/^Asset contract/ {print $3}' "$RUNNER_TEMP/found.txt")
+          [ "$(stellar contract id asset --asset "XFN:$issuer" --network-passphrase 'Public Global Stellar Network ; September 2015' --rpc-url https://mainnet.sorobanrpc.com)" = "$contract" ]
+          case "$contract" in CD*BC) ;; *) exit 1 ;; esac
       # The same build as a deployment and a release make, and its hashes, to compare with a build elsewhere.
       - name: Build as deployed
         run: ./build.sh && sha256sum target/wasm32v1-none/release/xfn_controller.wasm target/wasm32v1-none/release/xfn_bridge.wasm
