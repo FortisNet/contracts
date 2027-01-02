@@ -12,8 +12,9 @@ bridge/         Moves XFN between Stellar and one other chain
 protocol/       The bridge protocol: hashes, certificates and parties
 testkit/        Signing for the tests
 deploy/         Deployment scripts: the deployment's accounts, the deployment, the asset's info file,
-                `verify.mjs`, which checks the token without a key, and `vanity.c`, which finds an issuer whose
-                asset contract has a chosen beginning and end
+                `verify.mjs`, which checks the token without a key, `vanity.c`, which finds an issuer whose
+                asset contract has a chosen beginning and end, and the two scripts that open the liquidity pool
+                and add to it
 metadata/       The asset's info file (`stellar.toml`), once the issuer is chosen
 integration/    The whole system on a real Stellar network in Docker
 ```
@@ -96,6 +97,29 @@ administration over with `Proposal::Admin`, which the new administrator accepts 
 
 [`deploy/deployments.json`](deploy/deployments.json) holds the record, and `node deploy/verify.mjs mainnet` checks
 all of it against the network; it needs no key. See [Checking it](#checking-it).
+
+### The liquidity pool
+
+XFN trades against XLM in the Stellar network's own liquidity pool since 2 January 2027.
+
+| | |
+| --- | --- |
+| Pool | [`LCFUF2JFAGGGBA25ULKARAWXAFWWBU7MAQV4QIGNBEEKBLAXZUU4XLWD`](https://stellar.expert/explorer/public/liquidity-pool/8b42e925018c60835da2d40882d7016d60d3ec042bc820cd0908a0ac17cd29cb) |
+| Pool ID | `8b42e925018c60835da2d40882d7016d60d3ec042bc820cd0908a0ac17cd29cb` |
+| Pair | XLM and `XFN:GA2KTJXIQ5TK4COEDHDTGZQT3YMA5KXETQSHS5EL72QN3O56FOWI74N2` |
+| Fee | 0.3% of each trade, which goes to those who hold the pool's shares |
+| Created | 2 January 2027 at 12:54:11 UTC, in ledger 66320581, when the first trustline to its shares was opened |
+| Created by | the deployer, public address [`GD5VGEX4KIJ3DFVZZT3RPBP3KKOGGMOHK7BK6EOYWQ3FSXJUKDR3WHZ4`](https://stellar.expert/explorer/public/account/GD5VGEX4KIJ3DFVZZT3RPBP3KKOGGMOHK7BK6EOYWQ3FSXJUKDR3WHZ4), which is also the controller's administrator |
+| First deposit made | 2 January 2027 at 12:54:16 UTC, in ledger 66320582, by the same account |
+| First deposit | 1,000 XFN and 1,000 XLM, for 1,000 shares: an opening price of 1 XLM for 1 XFN |
+| Transaction that created it | [`2dcf8b9d…`](https://stellar.expert/explorer/public/tx/2dcf8b9d0fca3d7f133069b01698b334444013899ced7f5f86572cb1b2ae11a1) |
+| First deposit's transaction | [`767b9129…`](https://stellar.expert/explorer/public/tx/767b91296a8790d9f8c1ea608a7aa25078a0d48fdc58e59ecc0142478492dae9) |
+
+The pool belongs to the network, not to the contracts in this folder: the controller has no part in it and cannot
+stop, change or drain it. Anyone can trade in it or add to it at the price it has at that moment. What it holds and
+its price change with every trade, so only the first deposit is written here. The shares of that deposit are in the
+deployer's account, so its one key can take that liquidity out; move them with the rest of the governance. See
+[Liquidity pools](#liquidity-pools) for the two scripts.
 
 ## The token
 
@@ -231,8 +255,9 @@ node --test deploy/*.test.mjs
 | `controller/src/test.rs`, `bridge/src/test.rs`, `protocol/src/test.rs` | The contracts in the SDK's simulator: every rule of the controller and the bridge, with real signatures, and the protocol's hashes against the vectors the EVM bridge computes |
 | `deploy/metadata.test.mjs` | The info file, and that it is accepted only when a website serves exactly it, and the logo, to any other website; Stellar addresses with their checksums |
 | `deploy/attestation.test.mjs` | The lookup of a build's attestation, against a stand-in for GitHub |
+| `deploy/pool.test.mjs` | What the pool scripts compute before they send: amounts in seven decimals, the pool's address, prices that fit the network's numbers, and whether the account can pay |
 | `deploy/wallet.test.mjs` | The accounts script with the real CLI: two accounts, secrets in a private file and never printed, nothing overwritten |
-| `integration/live.mjs` | The compiled contracts on a real Stellar network in Docker, deployed by `deploy.mjs` and checked by `verify.mjs`: the locked issuer, trustlines, both directions of the bridge with the largest validator groups, a bridge replacement, the refusals above, and XFN in one of the network's own liquidity pools: a deposit, a swap each way and a withdrawal |
+| `integration/live.mjs` | The compiled contracts on a real Stellar network in Docker, deployed by `deploy.mjs` and checked by `verify.mjs`: the locked issuer, trustlines, both directions of the bridge with the largest validator groups, a bridge replacement, the refusals above, and XFN in the network's own liquidity pool, opened and topped up with the two pool scripts: a first deposit, a swap each way, a second deposit and a withdrawal |
 
 The unit tests reach every line, branch and function of the three contracts' code:
 
@@ -448,9 +473,34 @@ anyone can run `stellar contract extend --id C... --ledgers-to-extend N --source
 
 XFN is a classic asset, so it trades on Stellar's order book and in its built-in liquidity pools as it is: a pool
 needs nothing from the controller, and the controller cannot stop, change or drain one. Whoever adds to a pool needs
-a trustline to the pool's shares as well as to XFN. XFN in a pool counts as existing; `verify.mjs` includes it. The
-live test deposits XFN and XLM into a pool, swaps each way and withdraws. Pools of other protocols, built as Soroban
-contracts, hold XFN through its asset contract; none has been tried.
+a trustline to the pool's shares as well as to XFN. XFN in a pool counts as existing; `verify.mjs` includes it.
+Pools of other protocols, built as Soroban contracts, hold XFN through its asset contract; none has been tried.
+
+The network has one pool for a pair of assets, with a fee of 0.3%, and its address follows from the pair: it is
+known before the pool exists. Two scripts work with the pool of XFN and XLM from the deployer's account. Both show
+their plan and send nothing unless given `--broadcast`, and the Stellar CLI signs with the identity `xfn-deployer`.
+
+```sh
+node deploy/deployer_create_pool.mjs mainnet --xfn 1000 --xlm 1000 --broadcast   # once: opens the pool
+node deploy/deployer_topup_pool.mjs mainnet --xfn 500 --broadcast                # later: adds to it
+```
+
+**Opening it**, with [`deploy/deployer_create_pool.mjs`](deploy/deployer_create_pool.mjs). It gives the account a
+trustline to the pool's shares and makes the first deposit. That deposit sets the opening price: `--xlm` divided by
+`--xfn` is what one XFN costs in XLM, so choose both with care. It happens once: the script refuses when the record
+already has a pool, when the pool on the network already holds anything, or when the account lacks the XFN, the XLM
+or the reserve. A run that was interrupted after the trustline is finished by running it again.
+
+**Adding to it**, with [`deploy/deployer_topup_pool.mjs`](deploy/deployer_topup_pool.mjs). A pool takes both assets
+in the proportion it holds at that moment, so adding does not move its price. Only the XFN is named; the script
+works out the XLM that goes with it and shows both. The price can move between the plan and the deposit:
+`--slippage`, 0.5 unless told otherwise, is how many percent it may, and beyond that the network refuses the
+deposit and takes nothing. It adds only to the pool in the record, from the account that opened it.
+
+Both write to `deploy/deployments.json`: the pool, the account, and each deposit with its transaction and amounts.
+Taking liquidity out has no script here; any Stellar wallet does it, or
+`stellar tx new liquidity-pool-withdraw`. The live test opens a pool with the first script, swaps each way, adds to
+it with the second, and withdraws.
 
 ## Known limits
 
