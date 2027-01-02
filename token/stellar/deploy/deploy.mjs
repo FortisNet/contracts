@@ -442,11 +442,13 @@ async function deployToken(options) {
   if (genesis) (entry.transactions ??= {}).genesis = genesis;
   if (genesis && !initial) console.log(`  The genesis supply was minted in transaction ${genesis.hash}`);
   record(options, 'token', { ...entry, checkedAt: new Date().toISOString() });
+  // What is still to do depends on whether the genesis supply is minted yet.
+  const next = [...(genesis || !initial ? [] : [`Give the administrator a trustline to ${asset}`,
+    `Call mint_genesis on ${entry.controller}, then run this command again: it adds that transaction to the record`]),
+  'Appoint an emergency multisig with set_pauser',
+  `Keep https://${HOME_DOMAIN}/.well-known/stellar.toml online for good: the issuer's home domain can never change`];
   console.log(`\nDone. Commit ${path.relative(process.cwd(), options.records)}. Next:
-  1. Give the administrator a trustline to ${asset}
-  2. Call mint_genesis on ${entry.controller}, then run this command again: it adds that transaction to the record
-  3. Appoint an emergency multisig with set_pauser
-  4. Keep https://${HOME_DOMAIN}/.well-known/stellar.toml online for good: the issuer's home domain can never change
+${next.map((step, index) => `  ${index + 1}. ${step}`).join('\n')}
   Anyone can check the result without a key: node deploy/verify.mjs ${options.networkName}`);
 }
 

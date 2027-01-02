@@ -24,6 +24,7 @@ locked for good. After that the controller's code is the only way to create XFN.
 
 | To | Read |
 | --- | --- |
+| find the live token, its addresses and its links | [On the main network](#on-the-main-network) |
 | know what the token is and who can change it | [The token](#the-token), [Who can do what](#who-can-do-what) |
 | see how wallets get its name and logo | [Metadata](#metadata) |
 | deploy it and check it | [Deploy](#deploy), [Checking it](#checking-it) |
@@ -31,6 +32,70 @@ locked for good. After that the controller's code is the only way to create XFN.
 | understand or connect the bridge | [What Stellar refuses before the burn](#what-stellar-refuses-before-the-burn), [Connecting to the hub](#connecting-to-the-hub), [Replacing the bridge](#replacing-the-bridge) |
 | know what it costs to keep | [Storage and rent](#storage-and-rent) |
 | judge how far it is tested | [Build and test](#build-and-test), [Known limits](#known-limits) |
+
+## On the main network
+
+XFN is live on Stellar since 2 January 2027, deployed from the release
+[`xfn-stellar-v1.0.0`](https://github.com/FortisNet/contracts/releases/tag/xfn-stellar-v1.0.0), which is commit
+[`dcd28bc`](https://github.com/FortisNet/contracts/commit/dcd28bc9cbc21f3dfe2ef8000fccd22d17365be5) of `main`.
+
+### The asset
+
+| | |
+| --- | --- |
+| Asset, as wallets and exchanges know it | `XFN:GA2KTJXIQ5TK4COEDHDTGZQT3YMA5KXETQSHS5EL72QN3O56FOWI74N2` |
+| To add it in a wallet | code `XFN`, issuer `GA2KTJXIQ5TK4COEDHDTGZQT3YMA5KXETQSHS5EL72QN3O56FOWI74N2`, or home domain `token.fortisnet.io` |
+| Asset contract, as smart contracts know it | `CD6IPYMF6B6Z37POCRXCCMEGRU7NLBR4Q2EAZJVRTCH4QZ6OG7RBC464` |
+| Explorer | [the asset](https://stellar.expert/explorer/public/asset/XFN-GA2KTJXIQ5TK4COEDHDTGZQT3YMA5KXETQSHS5EL72QN3O56FOWI74N2) and [its contract](https://stellar.expert/explorer/public/contract/CD6IPYMF6B6Z37POCRXCCMEGRU7NLBR4Q2EAZJVRTCH4QZ6OG7RBC464) on StellarExpert |
+| Decimals | 7 on Stellar; the controller and the bridge count in 6 |
+| Cap | 2,000,000,000 XFN, enforced by the controller |
+| In existence | 10,000,000 XFN, the genesis supply, minted to the administrator |
+| Can be frozen or taken back | No: the issuer's flags are off and it is locked |
+| Name, description and logo | <https://token.fortisnet.io/.well-known/stellar.toml>, which must stay at that address for good |
+
+The asset contract's address begins `CD6` and ends `BC464`, after the `0xd608f...bc464` of XFN on EVM networks. A
+Stellar address has no `0` or `8`, so it cannot match exactly. The address follows from the issuer alone, and
+[`deploy/vanity.c`](deploy/vanity.c) found an issuer that gives it; see
+[Choosing the asset contract's address](#choosing-the-asset-contracts-address).
+
+### The controller
+
+| | |
+| --- | --- |
+| Contract | [`CA7JRRTHJSWM2RDAEV5TTHLCC4NXVUOUUQQDU2BATMJVXLHOEPSDGBIX`](https://stellar.expert/explorer/public/contract/CA7JRRTHJSWM2RDAEV5TTHLCC4NXVUOUUQQDU2BATMJVXLHOEPSDGBIX) |
+| Code | SHA-256 `ed999b55deaa94d5dc1e2562562ef2e379b884a105c2b9c3816235a7acb3b399`; not upgradeable, and no key owns it |
+| Verified build | GitHub attests that its release workflow built this code from `xfn-stellar-v1.0.0`; see [Verified build](#verified-build) |
+| Administrator and pauser | `GD5VGEX4KIJ3DFVZZT3RPBP3KKOGGMOHK7BK6EOYWQ3FSXJUKDR3WHZ4`, one key |
+| Bridge | none appointed, so nothing more can be minted |
+| Bridge mints | not paused, at most 1,000,000 XFN in one mint |
+| Bridge fee | 0%, no treasury |
+
+### The accounts
+
+| Account | Address | State |
+| --- | --- | --- |
+| Issuer | [`GA2KTJXIQ5TK4COEDHDTGZQT3YMA5KXETQSHS5EL72QN3O56FOWI74N2`](https://stellar.expert/explorer/public/account/GA2KTJXIQ5TK4COEDHDTGZQT3YMA5KXETQSHS5EL72QN3O56FOWI74N2) | Locked on 2 January 2027: nobody can sign for it. Home domain `token.fortisnet.io`. It keeps the 3 XLM it holds, less fees |
+| Deployer and administrator | [`GD5VGEX4KIJ3DFVZZT3RPBP3KKOGGMOHK7BK6EOYWQ3FSXJUKDR3WHZ4`](https://stellar.expert/explorer/public/account/GD5VGEX4KIJ3DFVZZT3RPBP3KKOGGMOHK7BK6EOYWQ3FSXJUKDR3WHZ4) | One key, in `deploy/.env` and as the Stellar CLI identity `xfn-deployer`. Holds the genesis supply |
+
+Until the administration is handed to a multisig, that one key can appoint a bridge after two days, which could then
+mint up to the cap, and it holds all 10,000,000 XFN. Appoint an emergency pauser with `set_pauser`, and hand the
+administration over with `Proposal::Admin`, which the new administrator accepts in person.
+
+### Transactions
+
+| Step | Transaction | By | Cost |
+| --- | --- | --- | --- |
+| Home domain set on the issuer | [`f55fddbd…`](https://stellar.expert/explorer/public/tx/f55fddbd26e389477bb1a4ebd72bb49d69f4c4899830ea0665d4e472c3977083) | issuer | 0.00001 XLM |
+| Asset contract deployed | [`9198b2de…`](https://stellar.expert/explorer/public/tx/9198b2de0391df94d2b9f6114b993d26c4005fb7835d871d84b76f9453b50eee) | deployer | 0.08 XLM |
+| Controller's code stored | [`36bb3e18…`](https://stellar.expert/explorer/public/tx/36bb3e1805aa974ed9e830212d5458581fe7e1c757e1742e908476c7e002673e) | deployer | 30.49 XLM |
+| Controller deployed | [`e3542531…`](https://stellar.expert/explorer/public/tx/e35425311a2fdce3eff4d4f3b8ea82d14e38ae0951fbc5ed54de93560982ed71) | deployer | 0.11 XLM |
+| Asset handed to the controller | [`009ec514…`](https://stellar.expert/explorer/public/tx/009ec5147f4c8342993cd212e878ea439bf4e5caeb1babc74652f845a063e634) | issuer | 0.0004 XLM |
+| Issuer locked | [`b5e49774…`](https://stellar.expert/explorer/public/tx/b5e497745d6d29a81492c41e43bef29963813f65b082dfaf22f01fae83643e76) | issuer | 0.00001 XLM |
+| Administrator's trustline to XFN | [`00be83e4…`](https://stellar.expert/explorer/public/tx/00be83e41dfe7f711f15c593c25816bf0f205d090af23ebdf1bc2da1ffa69a34) | deployer | 0.00001 XLM |
+| Genesis supply minted, ledger 66319780 | [`cc609e4e…`](https://stellar.expert/explorer/public/tx/cc609e4e86195829a7ea6bd78a298978d2a1f7fc8f6ccfb9bbdfa0e956f887d1) | deployer | 0.0007 XLM |
+
+[`deploy/deployments.json`](deploy/deployments.json) holds the record, and `node deploy/verify.mjs mainnet` checks
+all of it against the network; it needs no key. See [Checking it](#checking-it).
 
 ## The token
 
@@ -197,9 +262,9 @@ and which is not part of the repository: keep a copy offline, and import a key i
 two addresses and never a secret, and it never overwrites a `.env` or an identity that is there.
 
 Both accounts need XLM. The issuer's XLM stays in it for good once it is locked, so give it little: it needs the
-network's minimum of 1 XLM and almost nothing for fees. On a local network with the test network's fees the token's
-deployment cost the deployer under 2 XLM and a bridge with the largest validator groups about 46 XLM; the live test
-prints both, and the public network's fees differ.
+network's minimum of 1 XLM and almost nothing for fees. On the public network the token's deployment cost the
+deployer 30.68 XLM, of which 30.49 XLM was the one transaction that stores the controller's code; the bridge's code
+is larger and will cost more. A local network is no guide to this: there the same deployment cost under 2 XLM.
 
 ```sh
 node deploy/wallet.mjs                    # once: makes both accounts and shows their addresses; send XLM to both
