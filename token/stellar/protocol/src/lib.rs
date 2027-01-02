@@ -110,6 +110,8 @@ pub trait ControllerInterface {
     fn token(env: Env) -> Address;
     fn chain_type(env: Env, chain_id: u64) -> u32;
     fn supply(env: Env) -> u128;
+    fn mintable_by(env: Env, bridge: Address) -> u128;
+    fn can_receive(env: Env, recipient: Address) -> bool;
     fn burn_for_bridge(env: Env, transfer_id: BytesN<32>, destination_chain_id: u64, amount: u128);
     #[allow(clippy::too_many_arguments)]
     fn mint_for_bridge(
@@ -249,12 +251,11 @@ pub fn signer(env: &Env, digest: &BytesN<32>, signature: &BytesN<65>) -> Option<
 
 /// A Stellar address as a RAW32 party: an account's public key or a contract's ID.
 pub fn party(address: &Address) -> BytesN<32> {
-    match AddressPayload::from_address(address) {
-        Some(AddressPayload::AccountIdPublicKeyEd25519(key)) => key,
-        Some(AddressPayload::ContractIdHash(id)) => id,
-        // Only accounts and contracts can hold a balance or authorize a call.
-        None => panic!("unsupported address"),
-    }
+    // Only accounts and contracts can hold a balance or authorize a call, and the network hands a contract no
+    // other kind of address. Should it ever, the call stops here.
+    let (AddressPayload::AccountIdPublicKeyEd25519(bytes) | AddressPayload::ContractIdHash(bytes)) =
+        AddressPayload::from_address(address).expect("unsupported address");
+    bytes
 }
 
 /// The account a RAW32 recipient names. A party does not say whether it is an account or a contract, so
