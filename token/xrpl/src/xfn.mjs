@@ -1,24 +1,28 @@
-// XFN on the XRP Ledger: every transaction that issues, burns or mints it, and the checks validators run on them.
+// XFN on the XRP Ledger: every transaction that issues, burns or mints it, and the checks signers run on them.
 //
-// The XRP Ledger has no smart contracts, so the rules of `FortisNetToken` and `InterledgerBridge` are divided
-// between the ledger and the validators:
+// The XRP Ledger's main network runs no smart contracts, so the rules of `FortisNetToken` and `InterledgerBridge`
+// are divided between the ledger and whoever signs for the issuing account:
 //
-// - XFN is a Multi-Purpose Token (XLS-33). The ledger enforces its 2 billion cap and that nobody can freeze it, take
-//   it back or change it.
-// - The issuing account has no key of its own. Only its signer list, the two validator groups together, can act.
+// - XFN is an issued token, the ledger's classic kind: a currency code and the account that issues it. Holders keep
+//   it on a trust line to that account. It trades on the ledger's exchange and in its liquidity pools.
+// - The ledger enforces that nobody can freeze one holder's XFN or take XFN back: the issuing account gave both up
+//   for good. The ledger does not cap the supply of an issued token. The 2 billion cap is a rule of the signers,
+//   which `undeliverable` checks and anyone can watch.
 // - Leaving the ledger, a transfer is an escrow of XFN to the issuer, locked with the same SHA-256 hashlock as on
-//   EVM chains. Finishing it returns the XFN to the issuer, which destroys it. If it is not finished in time, only
-//   the sender can get it. No validator signature is involved in either.
+//   EVM chains. Finishing it delivers the XFN to its issuer, which destroys it. If it is not finished in time, only
+//   the sender can get it. The issuer signs neither.
 // - Arriving on the ledger, each transfer is registered by creating a ticket, and is minted with that ticket.
 //   The ledger lets a ticket be used once, so a registration can never be minted twice.
 //
-// The functions named `verify...` take what a validator reads from its own node, in a validated ledger, and throw
-// unless every detail is right. A validator must run them itself and never sign on somebody else's word.
-import {
-  AccountSetAsfFlags, MPTokenIssuanceCreateFlags, convertStringToHex, decodeAccountID, encodeAccountID,
-  encodeMPTokenMetadata, isValidClassicAddress, validateMPTokenMetadata,
-} from 'xrpl';
+// The functions named `verify...` take what a signer reads from its own server, in a validated ledger, and throw
+// unless every detail is right. A signer must run them itself and never sign on somebody else's word.
+import { AccountSetAsfFlags, convertStringToHex, decodeAccountID, encodeAccountID, isValidClassicAddress } from 'xrpl';
 import * as p from '../../protocol/protocol.mjs';
+
+export const CURRENCY = 'XFN';
+export const DECIMALS = 6;
+/** Where the issuing account says its description is: https://token.fortisnet.io/.well-known/xrp-ledger.toml */
+export const DOMAIN = 'token.fortisnet.io';
 
 const RIPPLE_EPOCH = 946_684_800;
 /** Finishing with a hashlock costs 330 drops plus 10 for every 16 bytes of the 36-byte fulfillment. */
@@ -28,17 +32,6 @@ const MAX_SIGNERS = 32;
 const MAX_FEE_DROPS = 1_000_000n;
 const MEMO_TRANSFER = 'fortisnet.io/bridge-transfer-v1';
 const MEMO_MINT = 'fortisnet.io/bridge-mint-v1';
-
-/** XLS-89. Permanent, like everything else in the issuance. */
-export const METADATA = {
-  ticker: 'XFN',
-  name: 'FortisNet Token',
-  desc: 'The token of FortisNet, issued on several chains and moved between them by burning and minting.',
-  icon: 'https://fortisnet.io/assets/logos/fortis-favicon.svg',
-  asset_class: 'other',
-  issuer_name: 'FortisNet',
-  uris: [{ uri: 'https://fortisnet.io', category: 'website', title: 'FortisNet' }],
-};
 
 const need = (condition, message) => { if (!condition) throw new Error(message); };
 const hex = (bytes) => Buffer.from(bytes).toString('hex');
@@ -52,6 +45,47 @@ const readMemo = (tx, type) => {
   need(found.length === 1, `Expected one ${type} memo`);
   return word(found[0].Memo.MemoData);
 };
+
+// ---------------------------------------------------------------- amounts
+
+// The ledger keeps an issued token as a decimal number with 16 significant digits, not as a count of units. XFN
+// has six decimals everywhere, so here one unit is 0.000001 XFN, and every amount up to the cap is exact. Trading
+// can leave a holder with a remainder smaller than a unit; the bridge never moves one.
+const FINE = 90;
+const PER_UNIT = 10n ** BigInt(FINE - DECIMALS);
+
+/** A ledger amount, which may be written like 1.5 or 1e-7, as a whole number of 10^-90. */
+function fine(value) {
+  const found = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(value));
+  need(found, 'Not an amount');
+  const [, sign, whole, fraction = '', exponent = '0'] = found;
+  const shift = FINE + Number(exponent) - fraction.length;
+  need(shift >= 0 && shift <= 300, 'Amount out of range');
+  return (sign ? -1n : 1n) * BigInt(whole + fraction) * 10n ** BigInt(shift);
+}
+
+/** Units as the ledger writes them: 1500000 is "1.5". */
+export function valueOf(units) {
+  const n = BigInt(units);
+  need(n >= 0n, 'Not an amount');
+  const fraction = String(n % 10n ** BigInt(DECIMALS)).padStart(DECIMALS, '0').replace(/0+$/, '');
+  return `${n / 10n ** BigInt(DECIMALS)}${fraction ? `.${fraction}` : ''}`;
+}
+
+/** A ledger amount in units. Refuses one that is negative or not a whole number of units. */
+export function unitsOf(value) {
+  const n = fine(value);
+  need(n >= 0n && n % PER_UNIT === 0n, 'Not a whole number of XFN units');
+  return n / PER_UNIT;
+}
+
+const unitsUp = (n) => (n <= 0n ? n / PER_UNIT : (n + PER_UNIT - 1n) / PER_UNIT);
+/** A ledger amount in units, rounded up. For balances, which trading can leave between two units. */
+export const unitsRoundedUp = (value) => unitsUp(fine(value));
+
+export const xfn = (issuer, units) => ({ currency: CURRENCY, issuer, value: valueOf(units) });
+const isXfn = (r, amount, units) => amount?.currency === CURRENCY && amount.issuer === r.issuer
+  && fine(amount.value) === BigInt(units) * PER_UNIT;
 
 // ---------------------------------------------------------------- parties
 
@@ -67,51 +101,100 @@ export function accountOf(party) {
 }
 
 /**
- * One route: `chainId` of this ledger, the issuing account, the issuance, and the bridge at the other end.
- * The issuer both issues the token and operates the bridge, so it is both parties of this side.
+ * One route: `chainId` of this ledger, the issuing account, and the bridge at the other end. The issuer both issues
+ * the token and operates the bridge, so it is both parties of this side. `since` is the ledger in which the issuing
+ * account was made: its history from there on is what `wasRegistered` reads.
  */
-export function route({ chainId, issuer, issuanceId, remote }) {
-  need(/^[0-9A-F]{48}$/i.test(issuanceId) && same(issuanceId.slice(8), hex(decodeAccountID(issuer))), 'The issuance is not this issuer\'s');
+export function route({ chainId, issuer, since, remote }) {
+  need(isValidClassicAddress(issuer), 'Not an XRP Ledger address');
+  need(Number.isInteger(since) && since > 0, 'A route needs the ledger the issuer was made in');
   need(p.isValidParty(remote.bridge, remote.chainType) && p.isValidParty(remote.token, remote.chainType), 'Bad remote party');
   need(BigInt(remote.chainId) !== BigInt(chainId), 'A route needs two chains');
-  return { chainId: BigInt(chainId), issuer, issuanceId: issuanceId.toUpperCase(), party: partyOf(issuer), remote: { ...remote, chainId: BigInt(remote.chainId) } };
+  return { chainId: BigInt(chainId), issuer, since, party: partyOf(issuer), remote: { ...remote, chainId: BigInt(remote.chainId) } };
 }
 
 // ---------------------------------------------------------------- issuing
 
-/** The token. Without the lock, clawback and authorization flags, those powers never exist for XFN. */
-export function issuanceCreate(issuer) {
-  need(validateMPTokenMetadata(encodeMPTokenMetadata(METADATA)).length === 0, 'Bad metadata');
-  const f = MPTokenIssuanceCreateFlags;
-  return {
-    TransactionType: 'MPTokenIssuanceCreate', Account: issuer, AssetScale: 6, MaximumAmount: String(p.MAX_SUPPLY),
-    Flags: f.tfMPTCanTransfer | f.tfMPTCanTrade | f.tfMPTCanEscrow, MPTokenMetadata: encodeMPTokenMetadata(METADATA),
-  };
+/**
+ * What makes an account the issuer of XFN, one transaction each, in this order. The last is permanent: with it the
+ * issuer can never freeze a single holder, and can never turn on taking XFN back.
+ */
+export function issuerSettings(issuer) {
+  const f = AccountSetAsfFlags;
+  const set = (SetFlag) => ({ TransactionType: 'AccountSet', Account: issuer, SetFlag });
+  return [
+    { TransactionType: 'AccountSet', Account: issuer, Domain: convertStringToHex(DOMAIN).toUpperCase() },
+    // Lets holders send XFN to each other and trade it, which a new account's trust lines would refuse.
+    set(f.asfDefaultRipple),
+    // Lets XFN be put in escrow, which is how it leaves the ledger.
+    set(f.asfAllowTrustLineLocking),
+    set(f.asfNoFreeze),
+  ];
 }
 
 /**
- * The issuer's signer list. The ledger counts one total and knows no groups, so the quorum is set high enough that
- * reaching it always takes `quorumA` of group A and `quorumB` of group B, even if every member of the other signs.
- * With two of three required in each, that is five of six.
+ * Why an account is not a sound issuer of XFN, as a list; empty if it is. `info` is the result of `account_info`.
+ * A transfer fee, approval of holders and the taking back of XFN must all be off, and the three settings on.
+ */
+export function issuerFaults(info) {
+  const { account_data: data, account_flags: flags } = info;
+  const faults = [];
+  const fault = (wrong, text) => { if (wrong) faults.push(text); };
+  fault(!same(data.Domain ?? '', convertStringToHex(DOMAIN)), `its domain is not ${DOMAIN}`);
+  fault(!flags.defaultRipple, 'holders cannot send XFN to each other');
+  fault(!flags.allowTrustLineLocking, 'XFN cannot be put in escrow');
+  fault(!flags.noFreeze, 'it can freeze a holder');
+  fault(flags.allowTrustLineClawback, 'it can take XFN back');
+  fault(flags.requireAuthorization, 'holders need its approval');
+  fault(flags.globalFreeze, 'XFN is frozen');
+  fault(flags.depositAuth, 'XFN sent to it to be destroyed would be refused');
+  fault(flags.requireDestinationTag, 'XFN sent to it needs a destination tag');
+  fault(data.TransferRate !== undefined && data.TransferRate !== 0 && data.TransferRate !== 1_000_000_000, 'it takes a transfer fee');
+  fault(data.RegularKey !== undefined, 'it has a second key');
+  return faults;
+}
+
+/** A holder's trust line: without one an account cannot receive XFN. `limit` is the most it is willing to hold. */
+export const trustLine = (account, issuer, limit = p.MAX_SUPPLY) =>
+  ({ TransactionType: 'TrustSet', Account: account, LimitAmount: xfn(issuer, limit) });
+
+function signerEntries(issuer, signers, quorum) {
+  need(signers.every(isValidClassicAddress) && new Set([...signers, issuer]).size === signers.length + 1, 'Signers must be distinct accounts');
+  need(signers.length > 0 && signers.length <= MAX_SIGNERS, `From 1 to ${MAX_SIGNERS} signers`);
+  need(Number.isInteger(quorum) && quorum > 0 && quorum <= signers.length, 'Bad quorum');
+  return {
+    TransactionType: 'SignerListSet', Account: issuer, SignerQuorum: quorum,
+    SignerEntries: [...signers].sort((a, b) => Buffer.compare(decodeAccountID(a), decodeAccountID(b)))
+      .map((Account) => ({ SignerEntry: { Account, SignerWeight: 1 } })),
+  };
+}
+
+/** A plain multisig for the issuer: `quorum` of `signers`. */
+export const multisig = (issuer, { signers, quorum }) => signerEntries(issuer, signers, quorum);
+
+/**
+ * The issuer's signer list for two validator groups. The ledger counts one total and knows no groups, so the quorum
+ * is set high enough that reaching it always takes `quorumA` of group A and `quorumB` of group B, even if every
+ * member of the other signs. With two of three required in each, that is five of six.
  */
 export function signerList(issuer, { groupA, quorumA, groupB, quorumB }) {
-  const all = [...groupA, ...groupB];
-  need(all.every(isValidClassicAddress) && new Set([...all, issuer]).size === all.length + 1, 'Signers must be distinct accounts');
-  need(all.length <= MAX_SIGNERS, `At most ${MAX_SIGNERS} signers`);
   for (const [quorum, group] of [[quorumA, groupA], [quorumB, groupB]]) {
     need(Number.isInteger(quorum) && quorum > 0 && quorum <= group.length, 'Bad quorum');
   }
-  return {
-    TransactionType: 'SignerListSet', Account: issuer, SignerQuorum: Math.max(groupA.length + quorumB, groupB.length + quorumA),
-    SignerEntries: [...all].sort((a, b) => Buffer.compare(decodeAccountID(a), decodeAccountID(b)))
-      .map((Account) => ({ SignerEntry: { Account, SignerWeight: 1 } })),
-  };
+  return signerEntries(issuer, [...groupA, ...groupB], Math.max(groupA.length + quorumB, groupB.length + quorumA));
 }
 
 export const disableMasterKey = (issuer) =>
   ({ TransactionType: 'AccountSet', Account: issuer, SetFlag: AccountSetAsfFlags.asfDisableMaster });
 
-export const xfn = (issuanceId, amount) => ({ mpt_issuance_id: issuanceId, value: String(amount) });
+/**
+ * All XFN that exists, in units, from the result of `gateway_balances` for the issuer: what holders have and what
+ * is in escrow. Rounded up, so a remainder left by trading never hides a unit.
+ */
+export function supplyOf(balances) {
+  const of = (amounts) => fine(amounts?.[CURRENCY] ?? '0');
+  return unitsUp(of(balances.obligations) + of(balances.locked));
+}
 
 // ---------------------------------------------------------------- leaving the ledger
 
@@ -127,11 +210,12 @@ export function lock(r, { sender, sequence, recipient, amount, minimumRecipientA
     hashlock, refundAfter: BigInt(refundAfter), burnBefore: BigInt(burnBefore),
   };
   checkOutgoing(r, transfer);
+  need(sender !== r.issuer, 'The issuer has no XFN to send');
   return {
     transfer,
     id: p.transferId(transfer),
     transaction: {
-      TransactionType: 'EscrowCreate', Account: sender, Destination: r.issuer, Sequence: sequence, Amount: xfn(r.issuanceId, transfer.amount),
+      TransactionType: 'EscrowCreate', Account: sender, Destination: r.issuer, Sequence: sequence, Amount: xfn(r.issuer, transfer.amount),
       // Crypto-condition PREIMAGE-SHA-256 for a 32-byte secret: its fingerprint is exactly the hashlock.
       Condition: `A0258020${hashlock.slice(2).toUpperCase()}810120`,
       // The ledger refuses to finish after this time and refuses to cancel before it.
@@ -165,7 +249,7 @@ export const refund = ({ account, sender, sequence }) =>
 
 // ---------------------------------------------------------------- arriving on the ledger
 
-/** Step 2, signed by the validators: register a transfer they saw locked on the other chain, as one new ticket. */
+/** Step 2, signed for the issuer: register a transfer seen locked on the other chain, as one new ticket. */
 export function register(r, transfer) {
   const t = p.decodeTransfer(p.encodeTransfer(transfer));
   checkIncoming(r, t);
@@ -182,23 +266,23 @@ function checkIncoming(r, t) {
   need(BigInt(t.hashlock) !== 0n && t.refundAfter > 0n && t.burnBefore > t.refundAfter, 'Bad hashlock or deadlines');
 }
 
-/** Step 5, signed by the validators: mint a transfer they saw burned, with the ticket of its registration. */
+/** Step 5, signed for the issuer: mint a transfer seen burned, with the ticket of its registration. */
 export function mint(r, { transfer, ticket, burnReceipt, supplyAfterBurn }) {
   const t = p.decodeTransfer(p.encodeTransfer(transfer));
   checkIncoming(r, t);
   const { address, tag } = accountOf(t.recipient);
   return {
     TransactionType: 'Payment', Account: r.issuer, Destination: address, ...(tag === undefined ? {} : { DestinationTag: tag }),
-    Amount: xfn(r.issuanceId, t.amount), Sequence: 0, TicketSequence: ticket,
+    Amount: xfn(r.issuer, t.amount), Sequence: 0, TicketSequence: ticket,
     Memos: [memo(MEMO_MINT, p.transferId(t) + p.evidenceHash(burnReceipt, supplyAfterBurn).slice(2))],
   };
 }
 
-/** Signed by the validators once the other chain refunded: use up the ticket, so it can never mint. */
+/** Signed for the issuer once the other chain refunded: use up the ticket, so it can never mint. */
 export const cancelRegistration = (r, ticket) =>
   ({ TransactionType: 'AccountSet', Account: r.issuer, Sequence: 0, TicketSequence: ticket });
 
-// ---------------------------------------------------------------- what validators verify
+// ---------------------------------------------------------------- what signers verify
 
 /** `entry` is the result of the `tx` command, API version 2. Returns the receipt the other chain gets. */
 function finalized(entry, type) {
@@ -209,7 +293,6 @@ function finalized(entry, type) {
   return { transactionReference: word(entry.hash), index: 0, blockNumber: entry.ledger_index, blockHash: word(entry.ledger_hash) };
 }
 const nodes = (entry, kind, type) => entry.meta.AffectedNodes.map((n) => n[kind]).filter((n) => n?.LedgerEntryType === type);
-const isXfn = (r, amount, value) => same(amount?.mpt_issuance_id, r.issuanceId) && amount.value === String(value);
 
 /** Step 1: the escrow is exactly the transfer it claims to be. */
 export function verifyLock(r, entry) {
@@ -218,30 +301,36 @@ export function verifyLock(r, entry) {
   const transfer = p.decodeTransfer(readMemo(tx, MEMO_TRANSFER));
   checkOutgoing(r, transfer);
   const sequence = tx.TicketSequence ?? tx.Sequence;
-  need(tx.Destination === r.issuer && tx.FinishAfter === undefined, 'Not an escrow for this bridge');
+  need(tx.Destination === r.issuer && tx.Account !== r.issuer && tx.FinishAfter === undefined, 'Not an escrow for this bridge');
   need(isXfn(r, tx.Amount, transfer.amount), 'The escrow holds something else');
   need(same(transfer.depositor, partyOf(tx.Account)) && transfer.nonce === nonceOf(tx.Account, sequence), 'Not the sender\'s own transfer');
   need(same(tx.Condition, `A0258020${transfer.hashlock.slice(2)}810120`), 'Another hashlock');
   need(BigInt(tx.CancelAfter) + BigInt(RIPPLE_EPOCH) === transfer.burnBefore, 'Another deadline');
-  need(nodes(entry, 'CreatedNode', 'Escrow').length === 1, 'No escrow was created');
+  const [escrow, ...more] = nodes(entry, 'CreatedNode', 'Escrow');
+  // What the ledger holds, which a transfer fee would have made less than what was sent.
+  need(escrow && !more.length && isXfn(r, escrow.NewFields.Amount, transfer.amount), 'No escrow of that amount was created');
   return { transfer, id: p.transferId(transfer), sender: tx.Account, sequence, receipt };
 }
 
 function closedEscrow(r, entry, locked) {
   const [escrow, ...more] = nodes(entry, 'DeletedNode', 'Escrow');
   need(escrow && !more.length && entry.tx_json.Owner === locked.sender && entry.tx_json.OfferSequence === locked.sequence, 'Another escrow');
-  need(isXfn(r, escrow.FinalFields.Amount, locked.transfer.amount), 'Another amount');
+  need(escrow.FinalFields.Destination === r.issuer && isXfn(r, escrow.FinalFields.Amount, locked.transfer.amount), 'Another amount');
 }
 
-/** Step 4: the escrow of `locked`, from `verifyLock`, was burned. Returns the evidence both groups sign. */
-export function verifyBurn(r, entry, locked) {
+/**
+ * Step 4: the escrow of `locked`, from `verifyLock`, was burned. Returns the evidence both groups sign.
+ *
+ * The ledger keeps no running total of an issued token, so the supply comes from `balances`: the result of
+ * `gateway_balances` for the issuer, asked for the very ledger the burn is in. It is the supply when that ledger
+ * closed.
+ */
+export function verifyBurn(r, entry, locked, balances) {
   const receipt = finalized(entry, 'EscrowFinish');
   closedEscrow(r, entry, locked);
-  const issuance = nodes(entry, 'ModifiedNode', 'MPTokenIssuance');
-  need(issuance.length === 1, 'The supply did not change');
-  const [after, before] = [issuance[0].FinalFields.OutstandingAmount ?? 0, issuance[0].PreviousFields?.OutstandingAmount];
-  need(before !== undefined && BigInt(before) - BigInt(after) === locked.transfer.amount, 'The supply did not fall by the amount');
-  return { receipt, supplyAfterBurn: BigInt(after) };
+  need(balances?.account === r.issuer && balances.ledger_index === entry.ledger_index
+    && same(balances.ledger_hash, entry.ledger_hash), 'The balances are not the issuer\'s in the ledger of the burn');
+  return { receipt, supplyAfterBurn: supplyOf(balances) };
 }
 
 /** The escrow of `locked` went back to its sender. */
@@ -275,9 +364,17 @@ export function verifyMint(r, transaction, expected) {
 
 // ---------------------------------------------------------------- reading the ledger
 
+/** All XFN that exists at a ledger, in units, and the answer it was read from. */
+export async function supply(client, r, ledger = 'validated') {
+  const { result } = await client.request({ command: 'gateway_balances', account: r.issuer, ledger_index: ledger });
+  need(result.validated === true, 'Not a validated ledger');
+  return { units: supplyOf(result), balances: result };
+}
+
 /**
- * Before registering: why `transfer` could not be paid out right now, or null if it could. An account has to opt in
- * to XFN, and may insist on a destination tag. Refusing here is what lets the sender be refunded.
+ * Before registering, and again before signing the mint: why `transfer` could not be paid out right now, or null
+ * if it could. An account needs a trust line with room for the XFN, and may insist on a destination tag. Refusing
+ * here is what lets the sender be refunded. This is also where the 2 billion cap is kept.
  */
 export async function undeliverable(client, r, transfer) {
   const { address, tag } = accountOf(transfer.recipient);
@@ -292,20 +389,37 @@ export async function undeliverable(client, r, transfer) {
   if (account.account_flags.requireDestinationTag && tag === undefined) return 'the account requires a destination tag';
   if (account.account_flags.depositAuth) return 'the account accepts only payments it approved';
   if (account.pseudo_account) return 'the account belongs to the ledger itself';
-  if (!await ask({ command: 'ledger_entry', mptoken: { mpt_issuance_id: r.issuanceId, account: address } })) return 'the account has not opted in to XFN';
-  const { node } = await ask({ command: 'ledger_entry', mpt_issuance: r.issuanceId });
-  if (transfer.amount > p.MAX_SUPPLY - BigInt(node.OutstandingAmount ?? 0)) return 'the supply cap leaves no room';
+  const { lines } = await ask({ command: 'account_lines', account: address, peer: r.issuer });
+  const line = lines.find((l) => l.currency === CURRENCY);
+  if (!line) return 'the account has no trust line for XFN';
+  if (unitsUp(fine(line.balance)) + transfer.amount > unitsOf(line.limit)) return 'the account\'s trust line has no room';
+  if ((await supply(client, r)).units + transfer.amount > p.MAX_SUPPLY) return 'the supply cap leaves no room';
   return null;
+}
+
+/** Whether the server's own history has every ledger from `first` to `last`. */
+function covers(complete, first, last) {
+  return String(complete).split(',').some((range) => {
+    const [from, to = from] = range.trim().split('-').map(Number);
+    return from <= first && to >= last;
+  });
 }
 
 /**
  * Before registering: whether `id` was ever registered. The ledger would accept a second ticket for the same
- * transfer, so every validator must look, on a server with the issuer's full history.
+ * transfer, so every signer must look. It reads the issuer's history from the ledger the issuer was made in, and
+ * refuses a server that does not have all of it, because a missing ledger could hide a registration.
  */
 export async function wasRegistered(client, r, id) {
+  const { info } = (await client.request({ command: 'server_info' })).result;
+  const last = info.validated_ledger?.seq;
+  need(last >= r.since && covers(info.complete_ledgers, r.since, last), 'The server does not have the issuer\'s whole history');
   let marker;
   do {
-    const { result } = await client.request({ command: 'account_tx', account: r.issuer, ledger_index_min: -1, limit: 200, marker });
+    const { result } = await client.request({
+      command: 'account_tx', account: r.issuer, ledger_index_min: r.since, ledger_index_max: last, limit: 200, marker,
+    });
+    need(result.validated === true, 'Not validated history');
     for (const { tx_json: tx, meta } of result.transactions) {
       if (tx.TransactionType !== 'TicketCreate' || tx.Account !== r.issuer || meta.TransactionResult !== 'tesSUCCESS') continue;
       // A ticket without this memo was made for something else, such as a change of signers.

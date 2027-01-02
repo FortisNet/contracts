@@ -24,7 +24,7 @@ restore encrypted wallet backups and contacts on another device.
 | [**Token (Algorand)**](token/algorand/README.md) | Two applications that issue XFN as an Algorand Standard Asset and bridge it to an EVM chain. |
 | [**Token (Stellar)**](token/stellar/README.md) | Two Soroban contracts that issue XFN as a classic Stellar asset and bridge it to an EVM chain. |
 | [**Token (Cardano)**](token/cardano/README.md) | Two Plutus V3 scripts that issue XFN as a Cardano native token and bridge it to an EVM chain. |
-| [**Token (XRP Ledger)**](token/xrpl/README.md) | Issues XFN as a Multi-Purpose Token. The bridge's validators control it, because the ledger's main network runs no contracts. |
+| [**Token (XRP Ledger)**](token/xrpl/README.md) | Issues XFN as an issued token, which trades on the ledger's exchange and in its pools. Whoever signs for the issuing account controls it, because the ledger's main network runs no contracts. |
 | [**WalletRegistry (EVM)**](wallet_registry/src/WalletRegistry.sol) | Stores encrypted wallet backups and contacts separately. Each update requires an EIP-712 signature and a WOTS+ signature. |
 
 ## Live deployments

@@ -130,6 +130,16 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: token/protocol
       - run: npm test
+      # The search for an issuer with a chosen address: its arithmetic and hashes against published values, and a
+      # short search whose result xrpl.js has to confirm through the wallet script.
+      - name: Test the vanity search
+        run: |
+          cc -O3 -pthread -Wall -Wextra -Werror -o "$RUNNER_TEMP/vanity" deploy/vanity.c
+          "$RUNNER_TEMP/vanity" test
+          "$RUNNER_TEMP/vanity" search rD N 2 "$RUNNER_TEMP/issuer.seed" | tee "$RUNNER_TEMP/found.txt"
+          issuer=$(awk '/^Issuer/ {print $2}' "$RUNNER_TEMP/found.txt")
+          case "$issuer" in rD*N) ;; *) echo "not the pattern: $issuer"; exit 1 ;; esac
+          XFN_DEPLOY_ENV="$RUNNER_TEMP/.env" node deploy/wallet.mjs --issuer-from "$RUNNER_TEMP/issuer.seed" | grep -q "issuer *$issuer"
       - name: Test on an XRP Ledger server
         run: ./integration/run.sh
 
