@@ -85,8 +85,13 @@ const preissued = await deploy('token', 'local', '--admin', address.admin, '--is
   '--records', path.join(work, 'early.json'), '--broadcast');
 check('an issuer that has issued XFN into a claimable balance is refused', !preissued.ok && /already issued XFN/.test(preissued.output));
 
+const xlm = async (who) => Number((await (await fetch(`${NETWORK.horizon}/accounts/${who}`)).json()).balances.find((b) => b.asset_type === 'native').balance);
+const xlmBefore = { deployer: await xlm(address.deployer), issuer: await xlm(address.issuer) };
 const deployed = await deploy(...tokenArgs, '--broadcast');
 check('the token deploys, passes its checks and locks the issuer', deployed.ok, deployed.ok ? '' : deployed.output);
+// What a deployment takes, at this network's fees: a guide to how much XLM the two accounts need.
+console.log(`     the token's deployment cost the deployer ${(xlmBefore.deployer - await xlm(address.deployer)).toFixed(4)} XLM and the issuer `
+  + `${(xlmBefore.issuer - await xlm(address.issuer)).toFixed(4)} XLM`);
 if (!deployed.ok) process.exit(1);
 const { token, controller, issuer } = JSON.parse(fs.readFileSync(records, 'utf8')).local.token;
 const recordedAt = () => JSON.parse(fs.readFileSync(records, 'utf8')).local.token.transactions ?? {};
@@ -104,8 +109,10 @@ const [groupA, groupB] = groups;
 const list = (group) => group.map((w) => w.address).join(',');
 const bridgeArgs = ['bridge', 'local', '--admin', address.admin, '--deployer', 'deployer', '--remote-chain', String(REMOTE),
   '--validators-a', list(groupA), '--quorum-a', '16', '--validators-b', list(groupB), '--quorum-b', '16', '--broadcast'];
+const beforeBridge = await xlm(address.deployer);
 const bridged = await deploy(...bridgeArgs);
 check('the bridge deploys and passes its checks', bridged.ok, bridged.ok ? '' : bridged.output);
+console.log(`     the bridge's deployment cost the deployer ${(beforeBridge - await xlm(address.deployer)).toFixed(4)} XLM`);
 if (!bridged.ok) process.exit(1);
 const { address: bridge, party } = JSON.parse(fs.readFileSync(records, 'utf8')).local.bridge;
 

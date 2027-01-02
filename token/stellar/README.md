@@ -11,8 +11,8 @@ controller/     The only one that can create XFN: genesis supply, governance, an
 bridge/         Moves XFN between Stellar and one other chain
 protocol/       The bridge protocol: hashes, certificates and parties
 testkit/        Signing for the tests
-deploy/         Deployment scripts: the deployment, the asset's info file, and `verify.mjs`, which checks the token
-                without a key
+deploy/         Deployment scripts: the deployment's accounts, the deployment, the asset's info file, and
+                `verify.mjs`, which checks the token without a key
 metadata/       The asset's info file (`stellar.toml`), once the issuer is chosen
 integration/    The whole system on a real Stellar network in Docker
 ```
@@ -165,6 +165,7 @@ node --test deploy/*.test.mjs
 | `controller/src/test.rs`, `bridge/src/test.rs`, `protocol/src/test.rs` | The contracts in the SDK's simulator: every rule of the controller and the bridge, with real signatures, and the protocol's hashes against the vectors the EVM bridge computes |
 | `deploy/metadata.test.mjs` | The info file, and that it is accepted only when a website serves exactly it, and the logo, to any other website; Stellar addresses with their checksums |
 | `deploy/attestation.test.mjs` | The lookup of a build's attestation, against a stand-in for GitHub |
+| `deploy/wallet.test.mjs` | The accounts script with the real CLI: two accounts, secrets in a private file and never printed, nothing overwritten |
 | `integration/live.mjs` | The compiled contracts on a real Stellar network in Docker, deployed by `deploy.mjs` and checked by `verify.mjs`: the locked issuer, trustlines, both directions of the bridge with the largest validator groups, a bridge replacement, the refusals above, and XFN in one of the network's own liquidity pools: a deposit, a swap each way and a withdrawal |
 
 The unit tests reach every line, branch and function of the three contracts' code:
@@ -188,15 +189,24 @@ asset contract that does not answer like a classic asset's, and a bridge proposa
 
 ## Deploy
 
-The Stellar CLI signs; the script never sees a key. `xfn-issuer` and `deployer` are identities in the CLI, made with
-`stellar keys generate`. Both need XLM. The issuer's XLM stays in it for good once it is locked, so give it little.
+The Stellar CLI signs; the deployment script never sees a key. `node deploy/wallet.mjs` makes the two accounts a
+deployment needs, as identities of the CLI: `xfn-deployer`, which pays, and `xfn-issuer`, which the asset is named
+after. It also writes their secret keys and the 24 words each comes from to `deploy/.env`, which only you can read
+and which is not part of the repository: keep a copy offline, and import a key into a wallet from it. It shows the
+two addresses and never a secret, and it never overwrites a `.env` or an identity that is there.
+
+Both accounts need XLM. The issuer's XLM stays in it for good once it is locked, so give it little: it needs the
+network's minimum of 1 XLM and almost nothing for fees. On a local network with the test network's fees the token's
+deployment cost the deployer under 2 XLM and a bridge with the largest validator groups about 46 XLM; the live test
+prints both, and the public network's fees differ.
 
 ```sh
-stellar keys generate xfn-issuer && stellar keys generate deployer   # once; then send XLM to both
+node deploy/wallet.mjs                    # once: makes both accounts and shows their addresses; send XLM to both
+node deploy/wallet.mjs --account mainnet  # have they arrived? what each holds, and whether the issuer is locked
 node deploy/metadata.mjs --write $(stellar keys public-key xfn-issuer)   # the info file; publish it, see Metadata
 git tag xfn-stellar-v1.0.0 && git push origin xfn-stellar-v1.0.0          # has GitHub attest the build; see Verified build
-node deploy/deploy.mjs token testnet --admin G... --issuer xfn-issuer --deployer deployer
-node deploy/deploy.mjs bridge testnet --admin G... --deployer deployer --remote-chain 11155111 \
+node deploy/deploy.mjs token testnet --admin G... --issuer xfn-issuer --deployer xfn-deployer
+node deploy/deploy.mjs bridge testnet --admin G... --deployer xfn-deployer --remote-chain 11155111 \
   --validators-a 0x...,0x...,0x... --quorum-a 2 --validators-b 0x...,0x...,0x... --quorum-b 2
 ```
 
