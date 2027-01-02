@@ -17,8 +17,7 @@ trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 [ -d ../node_modules ] || (cd .. && npm ci --ignore-scripts)
 [ -d ../../protocol/node_modules ] || (cd ../../protocol && npm ci --ignore-scripts)
 
-# The amendments that are active on the main network and matter here. Nothing newer is switched on, so a test
-# cannot pass because of a feature the main network does not have.
+# Exactly the amendments that are enabled on the main network: see mainnet-amendments.txt.
 cat > "$work/xrpld.cfg" <<'CFG'
 [server]
 port_ws
@@ -33,20 +32,8 @@ path = /tmp/db
 [database_path]
 /tmp/db
 [features]
-MPTokensV1
-TokenEscrow
-fixTokenEscrowV1
-TicketBatch
-ExpandedSignerList
-MultiSignReserve
-Credentials
-DepositAuth
-DeletableAccounts
-fix1543
-fix1571
-fix1623
-Escrow
 CFG
+grep -v '^#' mainnet-amendments.txt >> "$work/xrpld.cfg"
 chmod 755 "$work"; chmod 644 "$work/xrpld.cfg"
 docker run -d --name "$NAME" --platform linux/amd64 -p 127.0.0.1:6006:6006 -v "$work/xrpld.cfg:/etc/xrpld/xrpld.cfg:ro" \
   "$IMAGE" --standalone --start --conf /etc/xrpld/xrpld.cfg >/dev/null
