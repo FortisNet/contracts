@@ -473,28 +473,33 @@ impl Controller {
         Activated { slot, proposal }.publish(&env);
     }
 
-    /// Lower the limit for one bridge mint at once. Raising it takes a proposal. Administrator only.
+    /// Lower the limit for one bridge mint at once. Raising it takes a proposal, and one that is waiting is
+    /// withdrawn. Administrator only.
     pub fn lower_max_bridge_mint(env: Env, limit: u128) {
         change(&env, |config| {
             if limit == 0 || limit >= config.max_bridge_mint {
                 panic_with_error!(&env, Error::InvalidAmount);
             }
             config.max_bridge_mint = limit;
+            withdraw(&env, Slot::MaxBridgeMint);
         });
     }
 
-    /// Stop the bridge from minting and burning at once. Administrator only.
+    /// Stop the bridge from minting and burning at once. A proposal for another bridge is withdrawn.
+    /// Administrator only.
     pub fn clear_bridge_minter(env: Env) {
         change(&env, |config| {
             if config.bridge_minter.take().is_none() {
                 panic_with_error!(&env, Error::NoBridgeMinter);
             }
+            withdraw(&env, Slot::BridgeMinter);
         });
     }
 
     /// Lower the fee on bridge mints, in basis points, or keep it, and name who receives it. Administrator only.
-    /// A higher fee takes a proposal, `Proposal::BridgeFee`, so that it is known two days ahead. The treasury
-    /// must have a trustline whenever the fee is not zero, or bridge mints fail until this is called again.
+    /// A higher fee takes a proposal, `Proposal::BridgeFee`, so that it is known two days ahead; one that is
+    /// waiting is withdrawn when the fee is lowered or the treasury is taken away. The treasury must have a
+    /// trustline whenever the fee is not zero, or bridge mints fail until this is called again.
     pub fn set_bridge_fee(env: Env, fee_bps: u32, treasury: Option<Address>) {
         change(&env, |config| {
             if fee_bps > MAX_FEE_BPS {
@@ -508,6 +513,10 @@ impl Controller {
             }
             if treasury.as_ref().is_some_and(|treasury| never_a_recipient(&env, config, treasury)) {
                 panic_with_error!(&env, Error::InvalidRecipient);
+            }
+            // Stepping back from a fee, or from having one at all, is not followed by a raise announced before.
+            if fee_bps < config.bridge_fee_bps || treasury.is_none() {
+                withdraw(&env, Slot::BridgeFee);
             }
             config.bridge_fee_bps = fee_bps;
             config.treasury = treasury.clone();
@@ -610,6 +619,15 @@ fn chain_type(env: &Env, chain_id: u64) -> u32 {
 
 fn slots(env: &Env) -> Vec<Slot> {
     env.storage().instance().get(&Key::Slots).unwrap_or(Vec::new(env))
+}
+
+/// Withdraws the proposal that waits in `slot`, if one does. What an immediate change takes away is not given
+/// back by a proposal that was made before it.
+fn withdraw(env: &Env, slot: Slot) {
+    if env.storage().persistent().has(&Key::Pending(slot.clone())) {
+        take_pending(env, &slot);
+        ProposalCancelled { slot }.publish(env);
+    }
 }
 
 fn take_pending(env: &Env, slot: &Slot) -> Pending {

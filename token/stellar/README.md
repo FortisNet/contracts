@@ -72,7 +72,12 @@ A fee is raised with `propose` and `Proposal::BridgeFee`, after the treasury is 
 days give transfers that are on their way time to finish at the old fee. They are notice, not a guarantee: a
 transfer that is still open when the raise takes effect is minted at the new fee, or not at all if that leaves less
 than the minimum its sender set. Only the administrator can withdraw a handover; a pauser that could would be able
-to keep the administration where it is. On a handover the administrator that leaves keeps nothing: its waiting proposals are
+to keep the administration where it is.
+
+An immediate step back also withdraws the raise that was waiting, as on Algorand and Hedera: lowering the limit
+withdraws a proposed higher limit, removing the bridge withdraws a proposed bridge, and lowering the fee or taking
+the treasury away withdraws a proposed higher fee. What was just taken away does not come back by a proposal made
+before it; it has to be proposed again and wait its two days. On a handover the administrator that leaves keeps nothing: its waiting proposals are
 void, and the pause role moves with it unless another pauser was appointed.
 
 ## Metadata
@@ -166,7 +171,7 @@ The unit tests reach every line, branch and function of the three contracts' cod
 
 | | Lines | Branches | Functions |
 | --- | --- | --- | --- |
-| Controller | 403 of 403 | 132 of 132 | 45 of 45 |
+| Controller | 414 of 414 | 138 of 138 | 46 of 46 |
 | Bridge | 478 of 478 | 154 of 154 | 44 of 44 |
 | Protocol | 124 of 124 | 10 of 10 | 18 of 18 |
 
@@ -199,7 +204,10 @@ Each shows its plan; add `--broadcast` to send. A run that was interrupted is fi
 genesis supply (`--genesis`, default 10,000,000) goes to the administrator, which should be a multisig.
 
 `token` ends by locking the issuer. **That cannot be undone**, so the script first proves that the controller already
-controls the asset. Before it sends anything it requires a fresh issuer: no flags, no other signers, and no XFN
+controls the asset. The record, `deploy/deployments.json`, names the transactions that set the home domain, deployed
+the controller, handed the asset over and locked the issuer. The genesis mint comes later and anyone may send it:
+running the same command again afterwards sends nothing, finds that transaction and adds it with its ledger and
+time. `verify.mjs` lists them. Before it sends anything it requires a fresh issuer: no flags, no other signers, and no XFN
 issued yet, counted in accounts, claimable balances, liquidity pools and contracts. On the public network it also
 requires the info file to be online, twice: before it sets the home domain and again before it locks.
 
@@ -249,13 +257,21 @@ its source is [SEP-55](https://github.com/stellar/stellar-protocol/blob/master/e
    `https://api.github.com/repos/FortisNet/contracts/attestations/sha256:<hash>`. It names the commit.
 
 The contracts cannot be replaced, so this is decided before deployment. On the public network `deploy.mjs` deploys a
-build only if GitHub has attested that hash, and only from the commit it was built from; the record keeps that
-commit and tag. So the order is: commit, push the tag, wait for the workflow, deploy from that commit. The build is
+build only if GitHub has attested that hash for the commit that is checked out, built by the release workflow from
+a release tag, and only once GitHub's own tool, `gh attestation verify`, has accepted the attestation's signature
+for that workflow, commit and tag. So the GitHub CLI is needed for a deployment to the public network. The record
+keeps the commit and tag.
+
+Several commits can build the same contract file, because a change to a README changes no contract, and each
+tagged build gets its own attestation. The script asks for all of them and takes the one of the commit it deploys,
+so their order at GitHub does not matter. If the file is attested only from other commits, it names them. So the order is: commit, push the tag, wait for the workflow, deploy from that commit. The build is
 pinned (compiler, SDK, CLI, lockfile), and CI prints the hashes of the same build on every change, so a build here
 and the workflow's give the same file; if they ever do not, the script refuses, and nothing is deployed.
 
-`verify.mjs` shows what GitHub attests of the code on the network. To check an attestation's signature as well,
-download the file from the release and run `gh attestation verify xfn_controller.wasm --repo FortisNet/contracts`.
+`verify.mjs` shows what GitHub attests of the code on the network: every release build of that file, and whether
+the signature holds for the file as the network has it. It keeps three answers apart: yes, no, and could not be
+asked, which is what a GitHub outage or a missing GitHub CLI gives. To check by hand, download the file from the
+release and run `gh attestation verify xfn_controller.wasm --repo FortisNet/contracts`.
 
 What this does and does not say: it shows which commit a GitHub workflow built the code from. It does not say the
 code is safe, and it rests on GitHub, which keeps attestations as long as the repository exists. Whether an
