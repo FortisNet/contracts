@@ -1,0 +1,23 @@
+# XFN on Stellar. Written by token/stellar/deploy/metadata.mjs in github.com/FortisNet/contracts; do not edit by hand.
+VERSION = "2.7.0"
+NETWORK_PASSPHRASE = "Public Global Stellar Network ; September 2015"
+ACCOUNTS = ["GCX375DTODEVQVJZT4WRGG622B5VZYSO33ZFLU2I35K7E4MBIYZEPYYB"]
+
+[DOCUMENTATION]
+ORG_NAME = "FortisNet"
+ORG_URL = "https://token.fortisnet.io"
+ORG_LOGO = "https://token.fortisnet.io/assets/xfn-token.png"
+ORG_TWITTER = "fortisnet"
+ORG_GITHUB = "FortisNet"
+
+[[CURRENCIES]]
+code = "XFN"
+issuer = "GCX375DTODEVQVJZT4WRGG622B5VZYSO33ZFLU2I35K7E4MBIYZEPYYB"
+status = "live"
+display_decimals = 2
+name = "FortisNet Token"
+desc = "FortisNet Token (XFN) is a multichain digital token designed for the AI agent economy."
+conditions = "At most 2,000,000,000 XFN can exist on Stellar. The issuer account is locked: only the controller contract creates XFN, for the genesis supply and for XFN burned on another network. XFN cannot be frozen or taken back."
+image = "https://token.fortisnet.io/assets/xfn-token.png"
+max_number = 2000000000
+is_asset_anchored = false
