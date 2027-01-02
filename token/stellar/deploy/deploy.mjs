@@ -280,7 +280,7 @@ async function attested(options, code, source) {
 
 const readRecords = (options) => (fs.existsSync(options.records) ? JSON.parse(fs.readFileSync(options.records, 'utf8')) : {});
 export const recorded = (options) => readRecords(options)[options.networkName] ?? {};
-function record(options, key, entry) {
+export function record(options, key, entry) {
   const records = readRecords(options);
   (records[options.networkName] ??= { chainId: String(options.network.chainId) })[key] = entry;
   fs.writeFileSync(`${options.records}.tmp`, `${JSON.stringify(records, null, 2)}\n`);
