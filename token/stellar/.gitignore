@@ -2,3 +2,4 @@ target/
 test_snapshots/
 node_modules/
 .env
+.env.*
